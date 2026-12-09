@@ -1137,7 +1137,7 @@ const DIENST_AUTOSTART: ai_brain_plattform::Eintrag = ai_brain_plattform::Eintra
     label: "de.peppermint.ai-brain-leitung",
     datei: "ai-brain-leitung",
     name: "AI Brain — Relay",
-    kommentar: "Holds the relay to AI Brain while a channel has granted this machine",
+    kommentar: "Keeps the relay to AI Brain open while a channel has granted this machine",
     run_wert: "ai-brain-leitung",
     args: &["leitung", "dienst"],
 };

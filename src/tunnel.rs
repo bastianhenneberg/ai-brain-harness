@@ -868,7 +868,7 @@ fn fern(von: &str, befehl: &str, port: u16) -> Result<String, String> {
     let fehlertext = String::from_utf8_lossy(&ausgabe.stderr).trim().to_string();
     let text = String::from_utf8_lossy(&ausgabe.stdout).to_string();
 
-    if fehlertext.contains("Unbekannter Befehl") || fehlertext.contains("Unknown command") {
+    if kennt_befehl_nicht(&fehlertext) {
         return Err(format!(
             "{von} runs a harness that does not know 'tunnel' yet.\n\
              Update it there: curl -fsSL <instance>/install.sh | sh"
@@ -887,6 +887,12 @@ fn fern(von: &str, befehl: &str, port: u16) -> Result<String, String> {
     }
 
     Ok(text)
+}
+
+/// Whether the remote harness rejected the command as unknown — older
+/// harnesses say it in German, newer ones in English.
+fn kennt_befehl_nicht(fehlertext: &str) -> bool {
+    fehlertext.contains("Unbekannter Befehl") || fehlertext.contains("Unknown command")
 }
 
 fn ueber_betreiber(wunsch: &Wunsch) -> Result<String, String> {
@@ -1427,6 +1433,13 @@ mod tests {
             !fremd(false, false),
             "antwortet nichts, ist auch nichts fremd"
         );
+    }
+
+    #[test]
+    fn an_outdated_remote_is_recognised_in_both_languages() {
+        assert!(kennt_befehl_nicht("Unbekannter Befehl: tunnel\n"));
+        assert!(kennt_befehl_nicht("Unknown command: tunnel\n"));
+        assert!(!kennt_befehl_nicht("ssh: connect to host laptop: refused"));
     }
 
     // -- Als MCP-Werkzeuge ---------------------------------------------------

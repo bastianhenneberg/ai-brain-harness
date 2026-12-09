@@ -1,35 +1,34 @@
-//! Repository-Synchronisation.
+//! Repository sync.
 //!
-//! Holt Skills und Agents aus dem Repository der Instanz und legt sie unter
-//! `~/.claude/skills/` bzw. `~/.claude/agents/` ab.
+//! Fetches skills and agents from the instance's repository and puts them in
+//! `~/.claude/skills/` and `~/.claude/agents/`.
 //!
-//! ## Die Regeln
+//! ## The rules
 //!
-//! * Nur im Repository, nicht lokal → wird installiert.
-//! * Nur lokal → bleibt unangetastet. Nicht löschen, nicht hochladen. Ein
-//!   Skill, den jemand für sich gebaut hat, geht die geteilte Ablage nichts an.
-//! * In beidem, gleich → nichts zu tun.
-//! * In beidem, verschieden → **nicht** still überschreiben. Anzeigen, und beim
-//!   Überschreiben die lokale Fassung als `.lokal` danebenlegen.
-//! * Hooks werden **nie** eingerichtet. Ein Hook ist kein Dateibestand, sondern
-//!   ein Befehl in der `settings.json`, der von selbst ausgeführt wird. „Ziehen
-//!   ist harmlos, weil es nur ergänzt" gilt für Dateien — hier nicht.
-//! * MCP-Server (Typ `mcp`) sind ebenfalls Befehle. Sie werden nur
-//!   eingetragen, wenn dieser Rechner sie **einzeln** gewählt hat — nie über
-//!   „alles". Die Regeln dafür stehen in `mcp_eintraege`.
+//! * Only in the repository, not local → installed.
+//! * Only local → left alone. Not deleted, not uploaded. A skill someone built
+//!   for themselves is none of the shared store's business.
+//! * In both, equal → nothing to do.
+//! * In both, different → **not** overwritten silently. Shown, and when
+//!   overwritten, the local version is backed up first.
+//! * Hooks are **never** set up. A hook is not a set of files but a command in
+//!   `settings.json` that runs on its own. "Pulling is harmless because it only
+//!   adds" holds for files — not here.
+//! * MCP servers (type `mcp`) are commands too. They are only registered when
+//!   this machine chose them **one by one** — never through "all". The rules
+//!   for that live in `mcp_eintraege`.
 //!
-//! ## Wie Änderungen erkannt werden
+//! ## How changes are detected
 //!
-//! Nicht durch Nachrechnen der Server-Prüfsumme: Zwei Sprachen müssten dann
-//! bis auf das letzte Escaping identisch serialisieren, und schon ein
-//! Unterschied ließe alles als „geändert" erscheinen.
+//! Not by recomputing the server's checksum: two languages would have to
+//! serialize identically down to the last escape, and a single difference
+//! would make everything look "changed".
 //!
-//! Stattdessen merkt sich die CLI bei jedem Schreiben zwei Dinge: die
-//! Prüfsumme, die der Server damals nannte, und einen selbst gebildeten Hash
-//! über die Dateien, wie er sie hingelegt hat. Beim nächsten Lauf wird der
-//! erste mit dem Server verglichen (hat sich dort etwas getan?) und der zweite
-//! mit der Platte (hat hier jemand Hand angelegt?). Beide Vergleiche laufen
-//! jeweils gegen den eigenen Wert — nie über die Sprachgrenze.
+//! Instead the CLI records two things on every write: the checksum the server
+//! named at the time, and its own hash over the files as it wrote them. On the
+//! next run the first is compared with the server (did anything change
+//! there?) and the second with the disk (did someone edit it here?). Each
+//! comparison runs against its own value — never across the language border.
 
 use crate::config::{self, Connection};
 use crate::mcp_eintraege::{self, Lage};
@@ -39,9 +38,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Je MCP-Server die Orte, an denen er ausgetragen werden soll: Pfad der
-/// Claude-Konfiguration, oder `None` für Codex.
-type McpOrte = Vec<(String, Option<PathBuf>)>;
+/// Per MCP server, the places to unregister it from: path of a Claude
+/// config, or `None` for Codex.
+type McpPlaces = Vec<(String, Option<PathBuf>)>;
 
 #[derive(Debug, Deserialize)]
 struct Manifest {
@@ -75,9 +74,9 @@ struct ItemDetail {
 struct ItemFile {
     path: String,
     content: String,
-    /// `utf-8` oder `base64`. Nicht jede Datei im Repository ist Text — kami
-    /// bringt eine 9 MB grosse ZIP mit. Ohne Kennzeichnung schriebe man deren
-    /// Base64-Text als Datei und haette Datenmuell auf der Platte.
+    /// `utf-8` or `base64`. Not every file in the repository is text — kami
+    /// ships a 9 MB ZIP. Without the marker its base64 text would be written
+    /// as the file, leaving garbage on disk.
     #[serde(default = "default_encoding")]
     encoding: String,
 }
@@ -96,36 +95,36 @@ impl ItemFile {
     }
 }
 
-/// Base64 ohne zusaetzliche Abhaengigkeit — die Aufgabe ist klein genug.
+/// Base64 without an extra dependency — the job is small enough.
 fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    const TABELLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-    let mut wert = [255u8; 256];
-    for (i, z) in TABELLE.iter().enumerate() {
-        wert[*z as usize] = i as u8;
+    let mut value = [255u8; 256];
+    for (i, c) in (0u8..).zip(TABLE.iter()) {
+        value[usize::from(*c)] = i;
     }
 
     let mut out = Vec::with_capacity(input.len() / 4 * 3);
-    let mut puffer = 0u32;
+    let mut buffer = 0u32;
     let mut bits = 0u32;
 
-    for z in input.bytes() {
-        if z == b'=' || z == b'\n' || z == b'\r' {
+    for c in input.bytes() {
+        if c == b'=' || c == b'\n' || c == b'\r' {
             continue;
         }
 
-        let v = wert[z as usize];
+        let v = value[usize::from(c)];
 
         if v == 255 {
             return None;
         }
 
-        puffer = (puffer << 6) | u32::from(v);
+        buffer = (buffer << 6) | u32::from(v);
         bits += 6;
 
         if bits >= 8 {
             bits -= 8;
-            out.push((puffer >> bits) as u8);
+            out.push((buffer >> bits).to_le_bytes()[0]);
         }
     }
 
@@ -134,7 +133,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct SyncState {
-    /// Schlüssel: `typ/slug`
+    /// Key: `kind/slug`
     #[serde(default)]
     items: BTreeMap<String, SyncedItem>,
 }
@@ -142,60 +141,59 @@ struct SyncState {
 #[derive(Debug, Serialize, Deserialize)]
 struct SyncedItem {
     remote_checksum: String,
-    /// Hash über das Verzeichnis — bei MCP-Servern leer, die stehen in `orte`.
+    /// Hash over the directory — empty for MCP servers, they are in `places`.
     #[serde(default)]
     local_hash: String,
-    /// Nur MCP-Server: je Ort (Pfad einer Claude-Konfiguration oder `codex`)
-    /// der eigene Hash über den Eintrag, wie der Harness ihn geschrieben hat.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    orte: BTreeMap<String, String>,
+    /// MCP servers only: per place (path of a Claude config, or `codex`) our
+    /// own hash over the entry as the harness wrote it.
+    #[serde(default, rename = "orte", skip_serializing_if = "BTreeMap::is_empty")]
+    places: BTreeMap<String, String>,
 }
 
-/// Ein MCP-Server und wie es an jedem Ort um ihn steht.
+/// An MCP server and how it stands in each place.
 struct McpPlan {
     item: ManifestItem,
     definition: mcp_eintraege::Definition,
-    orte: Vec<McpOrt>,
+    places: Vec<McpPlace>,
 }
 
-struct McpOrt {
-    /// Schlüssel im Abgleichstand: Pfad der Konfiguration oder `codex`.
-    ort: String,
-    /// `None` bei Codex.
-    pfad: Option<PathBuf>,
-    vorhanden: Option<serde_json::Value>,
-    gewuenscht: serde_json::Value,
-    lage: Lage,
+struct McpPlace {
+    /// Key in the sync state: path of the config, or `codex`.
+    key: String,
+    /// `None` for Codex.
+    path: Option<PathBuf>,
+    present: Option<serde_json::Value>,
+    wanted: serde_json::Value,
+    situation: Lage,
 }
 
-/// Was mit einem Eintrag zu tun ist.
+/// What to do with an entry.
 #[derive(Debug, PartialEq)]
 enum Verdict {
-    /// Liegt hier noch nicht.
-    Neu,
-    /// Instanz hat eine neuere Fassung, lokal wurde nichts angefasst.
-    Aktualisiert,
-    /// Lokal geändert, Instanz unverändert — bleibt in Ruhe.
-    LokalGeaendert,
-    /// Beide Seiten haben sich bewegt.
-    Konflikt,
-    /// Identisch.
-    Unveraendert,
-    /// Liegt lokal, die CLI hat es nie geschrieben, und der Inhalt
-    /// weicht ab.
-    Fremd,
-    /// Liegt lokal, die CLI hat es nie geschrieben — aber der Inhalt ist
-    /// identisch. Wird ohne Schreiben in den Stand übernommen.
-    Uebernommen,
-    /// Kein Dateibestand — wird grundsätzlich nicht angefasst.
-    KeinDateibestand,
+    /// Not here yet.
+    New,
+    /// The instance has a newer version, nothing was touched locally.
+    Updated,
+    /// Changed locally, instance unchanged — left alone.
+    ChangedLocally,
+    /// Both sides have moved.
+    Conflict,
+    /// Identical.
+    Unchanged,
+    /// Present locally, the CLI never wrote it, and the content differs.
+    Foreign,
+    /// Present locally, the CLI never wrote it — but the content is
+    /// identical. Taken into the state without writing.
+    Adopted,
+    /// Not a set of files — never touched.
+    NotFiles,
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut apply = false;
     let mut force = false;
-    let mut aufraeumen = false;
-    let mut zugestimmt = false;
+    let mut prune = false;
+    let mut consented = false;
     let mut only: Option<String> = None;
 
     let mut i = 0;
@@ -203,12 +201,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         match args[i].as_str() {
             "--apply" => apply = true,
             "--force" => force = true,
-            "--aufraeumen" => aufraeumen = true,
-            // Vorab geantwortet: nicht fragen, sondern die sichere Vorgabe
-            // nehmen. Anwenden ja — aber nichts überschreiben und nichts
-            // entfernen; dafür bleiben --force und --aufraeumen nötig.
+            "--aufraeumen" => prune = true,
+            // Answered in advance: do not ask, take the safe default. Apply
+            // yes — but overwrite nothing and remove nothing; that still
+            // needs --force and --prune.
             "--ja" | "--headless" => {
-                zugestimmt = true;
+                consented = true;
                 apply = true;
             }
             "--only" => {
@@ -232,10 +230,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let claude = claude_dir()?;
 
     let mut plan: Vec<(ManifestItem, Verdict, PathBuf)> = Vec::new();
-    // Einträge, die schon richtig auf der Platte liegen: nur in den Stand
-    // aufnehmen, nicht schreiben.
-    let mut uebernehmen: Vec<(String, ItemDetail, PathBuf)> = Vec::new();
-    let mut mcp_kandidaten: Vec<ManifestItem> = Vec::new();
+    // Entries that are on disk correctly already: only record them in the
+    // state, do not write.
+    let mut adopt: Vec<(String, ItemDetail, PathBuf)> = Vec::new();
+    let mut mcp_candidates: Vec<ManifestItem> = Vec::new();
 
     for item in &manifest.items {
         if let Some(filter) = &only {
@@ -244,10 +242,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
 
-        // Ein Eintrag ohne Slug hat kein Ziel — sein Pfad waere das
-        // Elternverzeichnis. Ueberspringen statt daran zu scheitern: ein
-        // einzelner fehlerhafter Datensatz auf der Instanz darf nicht jeden
-        // Rechner lahmlegen (erlebt mit Item 189).
+        // An entry without a slug has no target — its path would be the
+        // parent directory. Skip it instead of failing: one broken record on
+        // the instance must not stall every machine.
         if item.slug.trim().is_empty() {
             eprintln!(
                 "Skipped: an entry of type {} has no name — add it on the instance.",
@@ -256,20 +253,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             continue;
         }
 
-        // MCP-Server werden weiter unten geplant — erst muss feststehen, was
-        // dieser Rechner ausdrücklich gewählt hat.
+        // MCP servers are planned further down — first we need to know what
+        // this machine chose explicitly.
         if item.kind == "mcp" {
-            mcp_kandidaten.push(item.clone());
+            mcp_candidates.push(item.clone());
             continue;
         }
 
         let layout = manifest.layout.get(&item.kind);
 
-        // Alles, was keine Dateien sind — heute nur Hooks. Bewusst hart:
-        // lieber einen Typ zu viel aussparen als einen Befehl einrichten, den
-        // niemand angefordert hat.
+        // Everything that is not files — today only hooks. Strict on
+        // purpose: better to leave out one kind too many than to set up a
+        // command nobody asked for.
         if layout.map(|l| l.kind.as_str()) != Some("directory") {
-            plan.push((item.clone(), Verdict::KeinDateibestand, PathBuf::new()));
+            plan.push((item.clone(), Verdict::NotFiles, PathBuf::new()));
             continue;
         }
 
@@ -281,67 +278,64 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let key = format!("{}/{}", item.kind, item.slug);
 
         let verdict = match (target.exists(), state.items.get(&key)) {
-            (false, _) => Verdict::Neu,
-            // Verzeichnis da, aber die CLI kennt es nicht. Statt es
-            // pauschal als fremd zu behandeln, wird nachgesehen: Auf einem
-            // Rechner, der die Skills schon von Hand hat, sind sie meist
-            // identisch — dann gibt es nichts zu tun ausser sie zu übernehmen.
+            (false, _) => Verdict::New,
+            // Directory present, but the CLI does not know it. Instead of
+            // calling it foreign outright, look: on a machine that already has
+            // the skills by hand they are usually identical — then there is
+            // nothing to do but adopt them.
             //
-            // Verglichen werden die Dateien selbst, nicht Prüfsummen. Das ist
-            // der einzige Vergleich, der über die Sprachgrenze hinweg
-            // verlässlich ist.
-            (true, None) => match fetch_item_ueber(&connection, &token, &item.kind, &item.slug) {
+            // The files themselves are compared, not checksums. That is the
+            // only comparison that holds across the language border.
+            (true, None) => match fetch_item(&connection, &token, &item.kind, &item.slug) {
                 Ok(detail) => {
                     if files_match(&target, &detail)? {
-                        uebernehmen.push((key.clone(), detail, target.clone()));
-                        Verdict::Uebernommen
+                        adopt.push((key.clone(), detail, target.clone()));
+                        Verdict::Adopted
                     } else {
-                        Verdict::Fremd
+                        Verdict::Foreign
                     }
                 }
-                // Laesst sich der Eintrag nicht holen, ist das kein Grund den
-                // ganzen Lauf abzubrechen. Im Zweifel gilt: nicht anfassen.
+                // If the entry cannot be fetched, that is no reason to abort
+                // the whole run. When in doubt: do not touch.
                 Err(err) => {
                     eprintln!("Could not check {}/{}: {err}", item.kind, item.slug);
-                    Verdict::Fremd
+                    Verdict::Foreign
                 }
             },
             (true, Some(known)) => {
-                let lokal_gleich = hash_directory(&target)? == known.local_hash;
-                let fern_gleich = item.checksum == known.remote_checksum;
+                let local_same = hash_directory(&target)? == known.local_hash;
+                let remote_same = item.checksum == known.remote_checksum;
 
-                match (fern_gleich, lokal_gleich) {
-                    (true, true) => Verdict::Unveraendert,
-                    (false, true) => Verdict::Aktualisiert,
-                    (true, false) => Verdict::LokalGeaendert,
-                    // Laut Stand haben sich beide Seiten bewegt — ein Konflikt
-                    // ist das aber erst, wenn der Inhalt wirklich auseinander
-                    // laeuft. Wurde der Eintrag auf einem anderen Weg
-                    // geschrieben (serverseitig ueber das Install-Werkzeug, von
-                    // Hand, durch ein zweites Werkzeug), ist nur die
-                    // Buchfuehrung der CLI veraltet; die Dateien sind
-                    // laengst dieselben.
+                match (remote_same, local_same) {
+                    (true, true) => Verdict::Unchanged,
+                    (false, true) => Verdict::Updated,
+                    (true, false) => Verdict::ChangedLocally,
+                    // By the state both sides have moved — but it is only a
+                    // conflict if the content really differs. If the entry was
+                    // written some other way (server-side through the install
+                    // tool, by hand, by a second tool), only the CLI's
+                    // bookkeeping is stale; the files are the same.
                     //
-                    // Also erst nachsehen, dann urteilen — sonst meldet jeder
-                    // Lauf denselben Konflikt, der keiner ist, und die echten
-                    // gehen darin unter. Der Abruf kostet eine Anfrage, faellt
-                    // aber nur im seltenen Konfliktfall an.
+                    // So look first, then judge — otherwise every run reports
+                    // the same non-conflict and the real ones get lost in it.
+                    // The fetch costs a request, but only in the rare
+                    // conflict case.
                     (false, false) => {
-                        match fetch_item_ueber(&connection, &token, &item.kind, &item.slug) {
+                        match fetch_item(&connection, &token, &item.kind, &item.slug) {
                             Ok(detail) => {
                                 if files_match(&target, &detail)? {
-                                    uebernehmen.push((key.clone(), detail, target.clone()));
-                                    Verdict::Uebernommen
+                                    adopt.push((key.clone(), detail, target.clone()));
+                                    Verdict::Adopted
                                 } else {
-                                    Verdict::Konflikt
+                                    Verdict::Conflict
                                 }
                             }
-                            // Im Zweifel beim strengeren Urteil bleiben: lieber
-                            // einen Konflikt melden, den jemand ansieht, als
-                            // ungeprueft zu uebernehmen.
+                            // When in doubt, keep the stricter verdict: better
+                            // to report a conflict someone looks at than to adopt
+                            // unchecked.
                             Err(err) => {
                                 eprintln!("Could not check {}/{}: {err}", item.kind, item.slug);
-                                Verdict::Konflikt
+                                Verdict::Conflict
                             }
                         }
                     }
@@ -352,16 +346,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         plan.push((item.clone(), verdict, target));
     }
 
-    // Übernehmen kostet nichts und nimmt niemandem etwas weg — das passiert
-    // auch ohne --apply, sonst meldet jeder Lauf dieselben Einträge erneut.
-    if !uebernehmen.is_empty() {
-        for (key, detail, target) in &uebernehmen {
+    // Adopting costs nothing and takes nothing away — it happens without
+    // --apply too, otherwise every run reports the same entries again.
+    if !adopt.is_empty() {
+        for (key, detail, target) in &adopt {
             state.items.insert(
                 key.clone(),
                 SyncedItem {
                     remote_checksum: detail.checksum.clone(),
                     local_hash: hash_directory(target)?,
-                    orte: BTreeMap::new(),
+                    places: BTreeMap::new(),
                 },
             );
         }
@@ -369,18 +363,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
         save_state(&state)?;
     }
 
-    // ------------------------------------------------------ MCP-Server ----
+    // ----------------------------------------------------- MCP servers ----
     //
-    // Was ausdrücklich gewählt ist, fragt der Harness selbst noch einmal bei
-    // der Instanz nach, statt sich allein auf das Manifest zu verlassen: Ein
-    // Server, der über „alles" hereinrutscht, liefe auf diesem Rechner, ohne
-    // dass ihn hier jemand angefordert hat.
-    let mcp_bekannt = state.items.keys().any(|k| k.starts_with("mcp/"));
-    let mcp_im_manifest = manifest.items.iter().any(|i| i.kind == "mcp");
+    // The harness asks the instance itself what was chosen explicitly instead
+    // of relying on the manifest alone: a server that slipped in through
+    // "all" would run on this machine without anyone here asking for it.
+    let mcp_known = state.items.keys().any(|k| k.starts_with("mcp/"));
+    let mcp_in_manifest = manifest.items.iter().any(|i| i.kind == "mcp");
 
-    let gewaehlt: Option<crate::select::Auswahl> = if mcp_bekannt || mcp_im_manifest {
+    let chosen: Option<crate::select::Auswahl> = if mcp_known || mcp_in_manifest {
         match crate::select::ausdruecklich_gewaehlt(&connection, &token) {
-            Ok(liste) => Some(liste),
+            Ok(list) => Some(list),
             Err(err) => {
                 eprintln!("Cannot fetch this machine's choice — MCP servers stay untouched: {err}");
                 None
@@ -391,257 +384,260 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
 
     let browser = mcp_eintraege::browser_finden();
-    let claude_orte = mcp_eintraege::claude_konfigurationen(
+    let claude_configs = mcp_eintraege::claude_konfigurationen(
         &crate::config::heimat()?,
         std::env::var_os("CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
             .as_deref(),
     );
-    let codex_da = mcp_eintraege::codex_vorhanden();
+    let codex_present = mcp_eintraege::codex_vorhanden();
 
     let mut mcp_plan: Vec<McpPlan> = Vec::new();
-    let mut mcp_nicht_gewaehlt: Vec<ManifestItem> = Vec::new();
-    let mut mcp_fehlgeschlagen = 0usize;
+    let mut mcp_not_chosen: Vec<ManifestItem> = Vec::new();
+    let mut mcp_failed = 0usize;
 
-    for item in &mcp_kandidaten {
-        // Typgenau: Ein gleichnamiger Skill wählt den Server nicht mit.
-        let ausdruecklich = gewaehlt
+    for item in &mcp_candidates {
+        // Exact kind: a skill with the same name does not choose the server.
+        let explicit = chosen
             .as_ref()
             .is_some_and(|g| g.enthaelt("mcp", &item.slug));
 
-        if !ausdruecklich {
-            mcp_nicht_gewaehlt.push(item.clone());
+        if !explicit {
+            mcp_not_chosen.push(item.clone());
             continue;
         }
 
-        let definition = match fetch_bundle_roh(&connection, &token, &item.kind, &item.slug)
+        let definition = match fetch_bundle_raw(&connection, &token, &item.kind, &item.slug)
             .and_then(|b| {
                 mcp_eintraege::definition_lesen(&b).map_err(|e| format!("mcp/{}: {e}", item.slug))
             }) {
             Ok(d) => d,
             Err(err) => {
                 eprintln!("Skipped: {err}");
-                mcp_fehlgeschlagen += 1;
+                mcp_failed += 1;
                 continue;
             }
         };
 
         let key = format!("mcp/{}", item.slug);
-        let bekannt = state.items.get(&key);
-        let fern_gleich = bekannt.is_some_and(|b| b.remote_checksum == item.checksum);
+        let known = state.items.get(&key);
+        let remote_same = known.is_some_and(|b| b.remote_checksum == item.checksum);
 
-        let mut orte: Vec<McpOrt> = Vec::new();
+        let mut places: Vec<McpPlace> = Vec::new();
 
         if definition.fuer_claude() {
-            let gewuenscht = definition.claude_eintrag(browser.as_deref());
+            let wanted = definition.claude_eintrag(browser.as_deref());
 
-            for pfad in &claude_orte {
-                let ort = pfad.to_string_lossy().to_string();
-                let vorhanden = mcp_eintraege::claude_lesen(pfad, &item.slug)?;
-                let lage = mcp_eintraege::urteilen(
-                    vorhanden.as_ref(),
-                    &gewuenscht,
-                    bekannt.and_then(|b| b.orte.get(&ort)).map(String::as_str),
-                    fern_gleich,
+            for path in &claude_configs {
+                let place = path.to_string_lossy().to_string();
+                let present = mcp_eintraege::claude_lesen(path, &item.slug)?;
+                let situation = mcp_eintraege::urteilen(
+                    present.as_ref(),
+                    &wanted,
+                    known.and_then(|b| b.places.get(&place)).map(String::as_str),
+                    remote_same,
                 );
 
-                orte.push(McpOrt {
-                    ort,
-                    pfad: Some(pfad.clone()),
-                    vorhanden,
-                    gewuenscht: gewuenscht.clone(),
-                    lage,
+                places.push(McpPlace {
+                    key: place,
+                    path: Some(path.clone()),
+                    present,
+                    wanted: wanted.clone(),
+                    situation,
                 });
             }
         }
 
-        if definition.fuer_codex() && codex_da {
-            let gewuenscht = definition.codex_eintrag(browser.as_deref());
-            let vorhanden = mcp_eintraege::codex_lesen(&item.slug)?;
-            let lage = mcp_eintraege::urteilen(
-                vorhanden.as_ref(),
-                &gewuenscht,
-                bekannt
-                    .and_then(|b| b.orte.get(mcp_eintraege::CODEX))
+        if definition.fuer_codex() && codex_present {
+            let wanted = definition.codex_eintrag(browser.as_deref());
+            let present = mcp_eintraege::codex_lesen(&item.slug)?;
+            let situation = mcp_eintraege::urteilen(
+                present.as_ref(),
+                &wanted,
+                known
+                    .and_then(|b| b.places.get(mcp_eintraege::CODEX))
                     .map(String::as_str),
-                fern_gleich,
+                remote_same,
             );
 
-            orte.push(McpOrt {
-                ort: mcp_eintraege::CODEX.to_string(),
-                pfad: None,
-                vorhanden,
-                gewuenscht,
-                lage,
+            places.push(McpPlace {
+                key: mcp_eintraege::CODEX.to_string(),
+                path: None,
+                present,
+                wanted,
+                situation,
             });
         }
 
         mcp_plan.push(McpPlan {
             item: item.clone(),
             definition,
-            orte,
+            places,
         });
     }
 
-    // Wie bei Dateien: Was schon genau so dasteht, wird ohne Schreiben in den
-    // Stand übernommen — auch ohne --apply.
-    let mut mcp_uebernommen = false;
+    // As with files: what is there exactly like this already is taken into
+    // the state without writing — without --apply too.
+    let mut mcp_adopted = false;
 
     for plan in &mcp_plan {
-        for ort in plan.orte.iter().filter(|o| o.lage == Lage::Uebernommen) {
-            if let Some(vorhanden) = &ort.vorhanden {
-                stand_merken(&mut state, &plan.item, &ort.ort, vorhanden);
-                mcp_uebernommen = true;
+        for place in plan
+            .places
+            .iter()
+            .filter(|o| o.situation == Lage::Uebernommen)
+        {
+            if let Some(present) = &place.present {
+                record_state(&mut state, &plan.item, &place.key, present);
+                mcp_adopted = true;
             }
         }
     }
 
-    if mcp_uebernommen {
+    if mcp_adopted {
         save_state(&state)?;
     }
 
-    // Nicht mehr gewählte MCP-Server: nur was der Harness selbst geschrieben
-    // hat und was seither unverändert dasteht. Ohne verlässliche Auswahl wird
-    // hier gar nichts entschieden.
-    let mut mcp_ueberzaehlig: Vec<(String, McpOrte)> = Vec::new();
+    // MCP servers no longer chosen: only what the harness wrote itself and
+    // what is unchanged since. Without a reliable choice nothing is decided
+    // here at all.
+    let mut mcp_surplus: Vec<(String, McpPlaces)> = Vec::new();
 
-    if let Some(gewaehlt) = &gewaehlt {
-        let aktiv: BTreeSet<String> = manifest
+    if let Some(chosen) = &chosen {
+        let active: BTreeSet<String> = manifest
             .items
             .iter()
-            .filter(|i| i.kind == "mcp" && gewaehlt.enthaelt("mcp", &i.slug))
+            .filter(|i| i.kind == "mcp" && chosen.enthaelt("mcp", &i.slug))
             .map(|i| format!("mcp/{}", i.slug))
             .collect();
 
-        for (key, bekannt) in state.items.iter().filter(|(k, _)| k.starts_with("mcp/")) {
-            if aktiv.contains(key) {
+        for (key, known) in state.items.iter().filter(|(k, _)| k.starts_with("mcp/")) {
+            if active.contains(key) {
                 continue;
             }
 
             let slug = &key["mcp/".len()..];
-            let mut weg: McpOrte = Vec::new();
+            let mut removable: McpPlaces = Vec::new();
 
-            for (ort, hash) in &bekannt.orte {
-                let (vorhanden, pfad) = if ort == mcp_eintraege::CODEX {
-                    if !codex_da {
+            for (place, hash) in &known.places {
+                let (present, path) = if place == mcp_eintraege::CODEX {
+                    if !codex_present {
                         continue;
                     }
                     (mcp_eintraege::codex_lesen(slug)?, None)
                 } else {
-                    let pfad = PathBuf::from(ort);
-                    (mcp_eintraege::claude_lesen(&pfad, slug)?, Some(pfad))
+                    let path = PathBuf::from(place);
+                    (mcp_eintraege::claude_lesen(&path, slug)?, Some(path))
                 };
 
-                if vorhanden.is_none() {
+                if present.is_none() {
                     continue;
                 }
 
-                if mcp_eintraege::entfernbar(vorhanden.as_ref(), hash) {
-                    weg.push((ort.clone(), pfad));
+                if mcp_eintraege::entfernbar(present.as_ref(), hash) {
+                    removable.push((place.clone(), path));
                 } else {
                     println!();
-                    println!("No longer chosen, but changed here — stays: {key} in {ort}");
+                    println!("No longer chosen, but changed here — stays: {key} in {place}");
                 }
             }
 
-            mcp_ueberzaehlig.push((key.clone(), weg));
+            mcp_surplus.push((key.clone(), removable));
         }
     }
 
-    // Was die CLI einmal geschrieben hat, jetzt aber nicht mehr im
-    // Manifest steht: abgewaehlt oder aus dem Repository verschwunden.
+    // What the CLI once wrote but is no longer in the manifest: deselected
+    // or gone from the repository.
     //
-    // Entfernt wird NUR, was er selbst angelegt hat UND was seither unveraendert
-    // ist. Eigenbauten, veraenderte Fassungen und alles, was er nie geschrieben
-    // hat, bleibt liegen — auch mit --aufraeumen. Eine Synchronisation, die
-    // fremde Arbeit loeschen kann, ist keine Synchronisation mehr.
-    let im_manifest: std::collections::BTreeSet<String> = manifest
+    // Removed is ONLY what it created itself AND what is unchanged since. Own
+    // builds, changed versions and anything it never wrote stay — with
+    // --prune too. A sync that can delete other people's work is no longer a
+    // sync.
+    let in_manifest: std::collections::BTreeSet<String> = manifest
         .items
         .iter()
         .map(|i| format!("{}/{}", i.kind, i.slug))
         .collect();
 
-    let mut ueberzaehlig: Vec<(String, PathBuf)> = Vec::new();
+    let mut surplus: Vec<(String, PathBuf)> = Vec::new();
 
-    for (key, bekannt) in &state.items {
-        if im_manifest.contains(key) || key.starts_with("mcp/") {
+    for (key, known) in &state.items {
+        if in_manifest.contains(key) || key.starts_with("mcp/") {
             continue;
         }
 
-        let (kind, slug) = match key.split_once('/') {
-            Some(paar) => paar,
-            None => continue,
+        let Some((kind, slug)) = key.split_once('/') else {
+            continue;
         };
 
-        let verzeichnis = claude
+        let item_dir = claude
             .join(if kind == "agent" { "agents" } else { "skills" })
             .join(slug);
 
-        if !verzeichnis.exists() {
+        if !item_dir.exists() {
             continue;
         }
 
-        if hash_directory(&verzeichnis)? == bekannt.local_hash {
-            ueberzaehlig.push((key.clone(), verzeichnis));
+        if hash_directory(&item_dir)? == known.local_hash {
+            surplus.push((key.clone(), item_dir));
         } else {
             println!();
             println!("No longer chosen, but changed here — stays: {key}");
         }
     }
 
-    if !ueberzaehlig.is_empty() {
+    if !surplus.is_empty() {
         println!();
-        println!("No longer chosen ({})", ueberzaehlig.len());
+        println!("No longer chosen ({})", surplus.len());
 
-        if !aufraeumen {
+        if !prune {
             println!("  stays — remove with --prune");
         }
 
-        for (key, _) in ueberzaehlig.iter().take(20) {
+        for (key, _) in surplus.iter().take(20) {
             println!("  - {key}");
         }
     }
 
-    let mcp_weg: usize = mcp_ueberzaehlig.iter().map(|(_, w)| w.len()).sum();
+    let mcp_removable: usize = mcp_surplus.iter().map(|(_, w)| w.len()).sum();
 
-    if mcp_weg > 0 {
+    if mcp_removable > 0 {
         println!();
-        println!("MCP servers no longer chosen ({mcp_weg} entry/entries)");
+        println!("MCP servers no longer chosen ({mcp_removable} entry/entries)");
 
-        if !aufraeumen {
+        if !prune {
             println!("  stays registered — unregister with --prune");
         }
 
-        for (key, weg) in &mcp_ueberzaehlig {
-            for (ort, _) in weg {
-                println!("  - {key} in {ort}");
+        for (key, removable) in &mcp_surplus {
+            for (place, _) in removable {
+                println!("  - {key} in {place}");
             }
         }
     }
 
     report(&plan);
-    report_mcp(&mcp_plan, &mcp_nicht_gewaehlt);
+    report_mcp(&mcp_plan, &mcp_not_chosen);
 
-    // Ein ausdrückliches --apply beantwortet die Frage schon; gefragt wird nur,
-    // wenn jemand da ist, der antworten kann.
-    if !apply && crate::frage::darf_fragen(zugestimmt) {
-        let etwas_zu_tun = plan.iter().any(|(_, v, _)| {
+    // An explicit --apply answers the question already; we only ask when
+    // someone is there to answer.
+    if !apply && crate::frage::darf_fragen(consented) {
+        let has_work = plan.iter().any(|(_, v, _)| {
             matches!(
                 v,
-                Verdict::Neu | Verdict::Aktualisiert | Verdict::Konflikt | Verdict::Fremd
+                Verdict::New | Verdict::Updated | Verdict::Conflict | Verdict::Foreign
             )
-        }) || !ueberzaehlig.is_empty()
-            || mcp_weg > 0
+        }) || !surplus.is_empty()
+            || mcp_removable > 0
             || mcp_plan.iter().any(|p| {
-                p.orte.iter().any(|o| {
+                p.places.iter().any(|o| {
                     matches!(
-                        o.lage,
+                        o.situation,
                         Lage::Neu | Lage::Aktualisiert | Lage::Konflikt | Lage::Fremd
                     )
                 })
             });
 
-        if etwas_zu_tun {
+        if has_work {
             println!();
             apply = crate::frage::ja_nein("Apply?", false)?;
         }
@@ -653,55 +649,53 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let mut geschrieben = 0usize;
-    let mut uebersprungen = 0usize;
-    let mut fehlgeschlagen = 0usize;
-    let mut entfernt = 0usize;
+    let mut written = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut removed = 0usize;
 
     for (item, verdict, target) in &plan {
-        let strittig = matches!(verdict, Verdict::Konflikt | Verdict::Fremd);
-        let unstrittig = matches!(verdict, Verdict::Neu | Verdict::Aktualisiert);
+        let disputed = matches!(verdict, Verdict::Conflict | Verdict::Foreign);
+        let undisputed = matches!(verdict, Verdict::New | Verdict::Updated);
 
-        if !strittig && !unstrittig {
+        if !disputed && !undisputed {
             continue;
         }
 
-        // Strittig, kein --force, und niemand da zum Fragen: liegen lassen.
-        // Im Zweifel nichts anfassen — das ist die Vorgabe, die keinen Schaden
-        // anrichtet.
-        if strittig && !force && !crate::frage::darf_fragen(zugestimmt) {
-            uebersprungen += 1;
+        // Disputed, no --force, and nobody to ask: leave it. When in doubt,
+        // touch nothing — that default does no harm.
+        if disputed && !force && !crate::frage::darf_fragen(consented) {
+            skipped += 1;
             continue;
         }
 
-        let detail = match fetch_item_ueber(&connection, &token, &item.kind, &item.slug) {
+        let detail = match fetch_item(&connection, &token, &item.kind, &item.slug) {
             Ok(detail) => detail,
-            // Ein Eintrag, der sich nicht holen laesst, darf nicht die
-            // restlichen 160 verhindern. Genau das ist passiert: skill/kami
-            // antwortete mit 500, und der Lauf endete mittendrin.
+            // One entry that cannot be fetched must not block the other 160.
+            // That happened: skill/kami answered with 500 and the run ended
+            // halfway.
             Err(err) => {
                 eprintln!("Skipped: {err}");
-                fehlgeschlagen += 1;
+                failed += 1;
                 continue;
             }
         };
 
-        // Je Eintrag entscheiden statt pauschal --force: Wer --force setzt, um
-        // einen einzigen Eintrag loszuwerden, ueberschreibt im selben Zug alle
-        // anderen mit.
-        if strittig && !force && !entscheiden(item, verdict, target, &detail)? {
-            uebersprungen += 1;
+        // Decide per entry instead of a blanket --force: whoever sets --force
+        // to get rid of one entry overwrites all the others with it.
+        if disputed && !force && !decide(item, verdict, target, &detail)? {
+            skipped += 1;
             continue;
         }
 
-        // Vor dem Überschreiben die lokale Fassung sichern. Eine Entscheidung,
-        // die sich rückgängig machen lässt, ist nie die falsche.
+        // Back up the local version before overwriting. A decision that can
+        // be undone is never the wrong one.
         //
-        // Die Sicherung liegt bewusst NICHT neben dem Original: Claude Code
-        // durchsucht ~/.claude/skills/ und lud ein dort abgelegtes
-        // `pm-task.lokal` prompt als zweiten, gleichnamigen Skill. Eine
-        // Sicherung, die das System verwirrt, ist keine.
-        if target.exists() && matches!(verdict, Verdict::Konflikt | Verdict::Fremd) {
+        // The backup is deliberately NOT next to the original: Claude Code
+        // scans ~/.claude/skills/ and loaded a `pm-task.lokal` placed there as
+        // a second skill of the same name. A backup that confuses the system
+        // is no backup.
+        if target.exists() && matches!(verdict, Verdict::Conflict | Verdict::Foreign) {
             let backup = backup_dir()?.join(&item.kind).join(&item.slug);
 
             if backup.exists() {
@@ -719,60 +713,60 @@ pub fn run(args: &[String]) -> Result<(), String> {
             SyncedItem {
                 remote_checksum: detail.checksum.clone(),
                 local_hash: hash_directory(target)?,
-                orte: BTreeMap::new(),
+                places: BTreeMap::new(),
             },
         );
 
-        geschrieben += 1;
+        written += 1;
     }
 
-    // MCP-Server: je Ort entscheiden, aber je Server nur EINMAL fragen —
-    // drei Claude-Konten sollen nicht dreimal dieselbe Frage auslösen.
-    let mut gesichert: BTreeSet<PathBuf> = BTreeSet::new();
+    // MCP servers: decide per place, but ask only ONCE per server — three
+    // Claude accounts should not raise the same question three times.
+    let mut backed_up: BTreeSet<PathBuf> = BTreeSet::new();
 
     for plan in &mcp_plan {
-        let strittig: Vec<&McpOrt> = plan
-            .orte
+        let disputed: Vec<&McpPlace> = plan
+            .places
             .iter()
-            .filter(|o| matches!(o.lage, Lage::Konflikt | Lage::Fremd))
+            .filter(|o| matches!(o.situation, Lage::Konflikt | Lage::Fremd))
             .collect();
 
-        let strittige_schreiben = if strittig.is_empty() {
+        let write_disputed = if disputed.is_empty() {
             false
         } else if force {
             true
-        } else if !crate::frage::darf_fragen(zugestimmt) {
+        } else if !crate::frage::darf_fragen(consented) {
             false
         } else {
-            entscheiden_mcp(plan, &strittig)?
+            decide_mcp(plan, &disputed)?
         };
 
-        for ort in &plan.orte {
-            let schreiben = match ort.lage {
+        for place in &plan.places {
+            let write = match place.situation {
                 Lage::Neu | Lage::Aktualisiert => true,
-                Lage::Konflikt | Lage::Fremd => strittige_schreiben,
+                Lage::Konflikt | Lage::Fremd => write_disputed,
                 _ => false,
             };
 
-            if !schreiben {
-                if matches!(ort.lage, Lage::Konflikt | Lage::Fremd) {
-                    uebersprungen += 1;
+            if !write {
+                if matches!(place.situation, Lage::Konflikt | Lage::Fremd) {
+                    skipped += 1;
                 }
                 continue;
             }
 
-            let ergebnis = if let Some(pfad) = &ort.pfad {
+            let result = if let Some(path) = &place.path {
                 mcp_eintraege::claude_schreiben(
-                    pfad,
+                    path,
                     &plan.item.slug,
-                    Some(&ort.gewuenscht),
-                    &mut gesichert,
+                    Some(&place.wanted),
+                    &mut backed_up,
                 )
             } else {
-                // Codex hat keine Datei, die wir sichern koennten — die
-                // alte Angabe wird deshalb daneben abgelegt.
-                if let Some(alt) = &ort.vorhanden {
-                    mcp_sicherung_ablegen(&plan.item.slug, alt)?;
+                // Codex has no file we could back up — so the old entry is
+                // stored next to the backups.
+                if let Some(old) = &place.present {
+                    backup_codex_entry(&plan.item.slug, old)?;
                 }
                 mcp_eintraege::codex_schreiben(
                     &plan.item.slug,
@@ -781,87 +775,86 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 )
             };
 
-            match ergebnis {
+            match result {
                 Ok(()) => {
-                    // Nachlesen statt annehmen: Codex legt den Eintrag selbst
-                    // ab, und nur was wirklich dasteht, taugt als Vergleichswert.
-                    let steht = match &ort.pfad {
-                        Some(pfad) => mcp_eintraege::claude_lesen(pfad, &plan.item.slug)?,
+                    // Read back instead of assuming: Codex stores the entry
+                    // itself, and only what is really there is a valid
+                    // reference value.
+                    let actual = match &place.path {
+                        Some(path) => mcp_eintraege::claude_lesen(path, &plan.item.slug)?,
                         None => mcp_eintraege::codex_lesen(&plan.item.slug)?,
                     };
 
-                    stand_merken(
+                    record_state(
                         &mut state,
                         &plan.item,
-                        &ort.ort,
-                        steht.as_ref().unwrap_or(&ort.gewuenscht),
+                        &place.key,
+                        actual.as_ref().unwrap_or(&place.wanted),
                     );
-                    geschrieben += 1;
+                    written += 1;
                 }
                 Err(err) => {
-                    eprintln!("Skipped: mcp/{} in {}: {err}", plan.item.slug, ort.ort);
-                    fehlgeschlagen += 1;
+                    eprintln!("Skipped: mcp/{} in {}: {err}", plan.item.slug, place.key);
+                    failed += 1;
                 }
             }
         }
     }
 
-    fehlgeschlagen += mcp_fehlgeschlagen;
+    failed += mcp_failed;
 
-    // Entfernen ist die einzige Handlung, die etwas wegnimmt — dafür wird
-    // ausdrücklich gefragt, und die Vorgabe ist Nein.
-    if !aufraeumen
-        && (!ueberzaehlig.is_empty() || mcp_weg > 0)
-        && crate::frage::darf_fragen(zugestimmt)
+    // Removing is the only action that takes something away — so we ask
+    // explicitly, and the default is no.
+    if !prune && (!surplus.is_empty() || mcp_removable > 0) && crate::frage::darf_fragen(consented)
     {
         println!();
-        aufraeumen = crate::frage::ja_nein(
+        prune = crate::frage::ja_nein(
             &format!(
                 "Remove {} entries that are no longer chosen?",
-                ueberzaehlig.len() + mcp_weg
+                surplus.len() + mcp_removable
             ),
             false,
         )?;
     }
 
-    if aufraeumen {
-        for (key, verzeichnis) in &ueberzaehlig {
-            fs::remove_dir_all(verzeichnis)
-                .map_err(|e| format!("cannot remove {}: {e}", verzeichnis.display()))?;
+    if prune {
+        for (key, item_dir) in &surplus {
+            fs::remove_dir_all(item_dir)
+                .map_err(|e| format!("cannot remove {}: {e}", item_dir.display()))?;
 
             state.items.remove(key);
-            entfernt += 1;
+            removed += 1;
         }
 
-        for (key, weg) in &mcp_ueberzaehlig {
+        for (key, removable) in &mcp_surplus {
             let slug = &key["mcp/".len()..];
-            let mut alle_weg = true;
+            let mut all_removed = true;
 
-            for (ort, pfad) in weg {
-                let ergebnis = match pfad {
-                    Some(pfad) => mcp_eintraege::claude_schreiben(pfad, slug, None, &mut gesichert),
+            for (place, path) in removable {
+                let result = match path {
+                    Some(path) => mcp_eintraege::claude_schreiben(path, slug, None, &mut backed_up),
                     None => mcp_eintraege::codex_entfernen(slug),
                 };
 
-                match ergebnis {
+                match result {
                     Ok(()) => {
-                        if let Some(bekannt) = state.items.get_mut(key) {
-                            bekannt.orte.remove(ort);
+                        if let Some(known) = state.items.get_mut(key) {
+                            known.places.remove(place);
                         }
-                        entfernt += 1;
+                        removed += 1;
                     }
                     Err(err) => {
-                        eprintln!("cannot unregister {key} in {ort}: {err}");
-                        alle_weg = false;
+                        eprintln!("cannot unregister {key} in {place}: {err}");
+                        all_removed = false;
                     }
                 }
             }
 
-            // Was hier geaendert wurde, bleibt im Stand — sonst gilt es beim
-            // naechsten Lauf als fremd, obwohl der Harness es einmal schrieb.
-            let leer = state.items.get(key).is_none_or(|b| b.orte.is_empty());
+            // What was changed here stays in the state — otherwise the next
+            // run sees it as foreign, although the harness once wrote it.
+            let empty = state.items.get(key).is_none_or(|b| b.places.is_empty());
 
-            if alle_weg && leer {
+            if all_removed && empty {
                 state.items.remove(key);
             }
         }
@@ -870,19 +863,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     save_state(&state)?;
 
     println!();
-    println!("{geschrieben} written.");
+    println!("{written} written.");
 
-    if entfernt > 0 {
-        println!("{entfernt} removed.");
+    if removed > 0 {
+        println!("{removed} removed.");
     }
 
-    if fehlgeschlagen > 0 {
-        println!("{fehlgeschlagen} could not be fetched — see the messages above.");
+    if failed > 0 {
+        println!("{failed} could not be fetched — see the messages above.");
     }
 
-    if uebersprungen > 0 {
+    if skipped > 0 {
         println!(
-            "{uebersprungen} skipped, because they were changed here. At a terminal you are asked \
+            "{skipped} skipped, because they were changed here. At a terminal you are asked \
              for each entry; --force overwrites them all. The local version is backed up \
              first."
         );
@@ -891,24 +884,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Was mit einem strittigen Eintrag geschehen soll — einzeln gefragt.
+/// What to do with a disputed entry — asked one by one.
 ///
-/// Bisher gab es dafür nur `--force`, und das gilt für den ganzen Lauf: Wer
-/// einen einzigen Eintrag loswerden wollte, überschrieb alle anderen mit. Die
-/// Vorgabe ist deshalb „behalten" — die Antwort, die nichts kaputt macht.
-fn entscheiden(
+/// `--force` applies to the whole run: whoever wanted to get rid of one entry
+/// would overwrite all the others with it. So the default is "keep" — the
+/// answer that breaks nothing.
+fn decide(
     item: &ManifestItem,
     verdict: &Verdict,
     target: &Path,
     detail: &ItemDetail,
 ) -> Result<bool, String> {
-    let lage = match verdict {
-        Verdict::Konflikt => "changed here AND on the instance",
+    let situation = match verdict {
+        Verdict::Conflict => "changed here AND on the instance",
         _ => "is here, but did not come from ai-brain-harness",
     };
 
     println!();
-    println!("{} {} — {lage}", item.kind, item.slug);
+    println!("{} {} — {situation}", item.kind, item.slug);
 
     loop {
         match crate::frage::auswahl(
@@ -925,66 +918,65 @@ fn entscheiden(
         )? {
             'k' => return Ok(false),
             'o' => return Ok(true),
-            _ => unterschied_zeigen(target, detail)?,
+            _ => show_difference(target, detail)?,
         }
     }
 }
 
-/// Zeigt, worin sich die hiesige Fassung von der der Instanz unterscheidet.
+/// Shows how the local version differs from the instance's.
 ///
-/// Bewusst kein vollwertiger Diff: Verglichen wird Datei für Datei, und bei
-/// Textdateien werden abweichende Zeilen nach Zeilennummer gegenübergestellt.
-/// Das beantwortet die Frage, die vor der Entscheidung steht — „ist das meine
-/// Änderung oder etwas Fremdes?" — ohne eine Vergleichsmechanik, deren Ausgabe
-/// niemand nachprüfen kann.
-fn unterschied_zeigen(target: &Path, detail: &ItemDetail) -> Result<(), String> {
+/// Deliberately not a full diff: files are compared one by one, and for text
+/// files differing lines are set side by side by line number. That answers
+/// the question before the decision — "is this my change or something
+/// foreign?" — without a diff engine whose output nobody can check.
+fn show_difference(target: &Path, detail: &ItemDetail) -> Result<(), String> {
     println!();
 
-    let mut abweichend = 0usize;
-    let mut bekannt: BTreeSet<String> = BTreeSet::new();
+    let mut differing = 0usize;
+    let mut known: BTreeSet<String> = BTreeSet::new();
 
-    for datei in &detail.files {
-        bekannt.insert(datei.path.clone());
+    for file in &detail.files {
+        known.insert(file.path.clone());
 
-        let hier = target.join(&datei.path);
-        let dort = datei.bytes()?;
+        let here = target.join(&file.path);
+        let there = file.bytes()?;
 
-        if !hier.exists() {
-            println!("  only on the instance: {}", datei.path);
-            abweichend += 1;
+        if !here.exists() {
+            println!("  only on the instance: {}", file.path);
+            differing += 1;
             continue;
         }
 
-        let lokal = fs::read(&hier).map_err(|e| format!("cannot read {}: {e}", hier.display()))?;
+        let local = fs::read(&here).map_err(|e| format!("cannot read {}: {e}", here.display()))?;
 
-        if lokal == dort {
+        if local == there {
             continue;
         }
 
-        abweichend += 1;
-        println!("  different: {}", datei.path);
+        differing += 1;
+        println!("  different: {}", file.path);
 
-        // Binärdateien nicht auf den Schirm kippen — Größe sagt hier mehr.
-        match (String::from_utf8(lokal.clone()), String::from_utf8(dort)) {
-            (Ok(a), Ok(b)) => zeilen_gegenueberstellen(&a, &b),
-            _ => println!("      (not a text file, {} bytes here)", lokal.len()),
+        // Do not dump binary files on screen — the size says more here.
+        match (String::from_utf8(local.clone()), String::from_utf8(there)) {
+            (Ok(a), Ok(b)) => compare_lines(&a, &b),
+            _ => println!("      (not a text file, {} bytes here)", local.len()),
         }
     }
 
-    // Was nur hier liegt, ist oft der eigentliche Grund für den Konflikt.
-    let mut hiesige: Vec<(String, Vec<u8>)> = Vec::new();
+    // What is only here is often the real reason for the conflict.
+    let mut local_files: Vec<(String, Vec<u8>)> = Vec::new();
     if target.exists() {
-        sammle(target, target, &mut hiesige)?;
+        collect_files(target, target, &mut local_files)?;
     }
 
-    for (pfad, _) in hiesige {
-        if !bekannt.contains(&pfad) {
-            println!("  only here: {pfad}");
-            abweichend += 1;
+    for (path, _) in local_files {
+        if !known.contains(&path) {
+            println!("  only here: {path}");
+            differing += 1;
         }
     }
 
-    if abweichend == 0 {
+    if differing == 0 {
         println!("  No difference in the files.");
     }
 
@@ -993,11 +985,11 @@ fn unterschied_zeigen(target: &Path, detail: &ItemDetail) -> Result<(), String> 
     Ok(())
 }
 
-fn zeilen_gegenueberstellen(hier: &str, dort: &str) {
-    let a: Vec<&str> = hier.lines().collect();
-    let b: Vec<&str> = dort.lines().collect();
+fn compare_lines(here: &str, there: &str) {
+    let a: Vec<&str> = here.lines().collect();
+    let b: Vec<&str> = there.lines().collect();
 
-    let mut gezeigt = 0usize;
+    let mut shown = 0usize;
 
     for i in 0..a.len().max(b.len()) {
         let x = a.get(i).copied().unwrap_or("");
@@ -1007,24 +999,24 @@ fn zeilen_gegenueberstellen(hier: &str, dort: &str) {
             continue;
         }
 
-        if gezeigt == 0 {
+        if shown == 0 {
             println!("      differing lines  (- here  /  + instance):");
         }
 
-        println!("      {:>5} - {}", i + 1, kuerzen(x));
-        println!("      {:>5} + {}", i + 1, kuerzen(y));
+        println!("      {:>5} - {}", i + 1, shorten(x));
+        println!("      {:>5} + {}", i + 1, shorten(y));
 
-        gezeigt += 1;
+        shown += 1;
 
-        if gezeigt >= 8 {
+        if shown >= 8 {
             println!("      … more not shown");
             break;
         }
     }
 
-    // Wurde oben etwas eingefügt, verschiebt sich alles danach und erscheint
-    // als abweichend. Die Zeilenzahlen machen das erkennbar, statt einen
-    // falschen Eindruck zu hinterlassen.
+    // If something was inserted above, everything after it shifts and shows
+    // as differing. The line counts make that visible instead of leaving a
+    // wrong impression.
     println!(
         "      lines in total: here {}, instance {}",
         a.len(),
@@ -1032,56 +1024,61 @@ fn zeilen_gegenueberstellen(hier: &str, dort: &str) {
     );
 }
 
-fn kuerzen(zeile: &str) -> String {
-    let z = zeile.trim_end();
+fn shorten(line: &str) -> String {
+    let trimmed = line.trim_end();
 
-    if z.chars().count() <= 96 {
-        return z.to_string();
+    if trimmed.chars().count() <= 96 {
+        return trimmed.to_string();
     }
 
-    format!("{}…", z.chars().take(96).collect::<String>())
+    format!("{}…", trimmed.chars().take(96).collect::<String>())
 }
 
-/// Merkt sich für einen Ort, wie der Eintrag dort jetzt steht.
-fn stand_merken(state: &mut SyncState, item: &ManifestItem, ort: &str, wert: &serde_json::Value) {
-    let eintrag = state
+/// Records for a place how the entry stands there now.
+fn record_state(
+    state: &mut SyncState,
+    item: &ManifestItem,
+    place: &str,
+    value: &serde_json::Value,
+) {
+    let entry = state
         .items
         .entry(format!("mcp/{}", item.slug))
         .or_insert_with(|| SyncedItem {
             remote_checksum: item.checksum.clone(),
             local_hash: String::new(),
-            orte: BTreeMap::new(),
+            places: BTreeMap::new(),
         });
 
-    eintrag.remote_checksum = item.checksum.clone();
-    eintrag
-        .orte
-        .insert(ort.to_string(), mcp_eintraege::eintrag_hash(wert));
+    entry.remote_checksum.clone_from(&item.checksum);
+    entry
+        .places
+        .insert(place.to_string(), mcp_eintraege::eintrag_hash(value));
 }
 
-/// Legt eine Codex-Angabe, die gleich ersetzt wird, in die gesicherten Fassungen.
-fn mcp_sicherung_ablegen(slug: &str, wert: &serde_json::Value) -> Result<(), String> {
-    let ziel = backup_dir()?.join("mcp").join(format!("{slug}-codex.json"));
+/// Puts a Codex entry that is about to be replaced into the backups.
+fn backup_codex_entry(slug: &str, value: &serde_json::Value) -> Result<(), String> {
+    let target = backup_dir()?.join("mcp").join(format!("{slug}-codex.json"));
 
-    if let Some(eltern) = ziel.parent() {
-        fs::create_dir_all(eltern)
-            .map_err(|e| format!("cannot create {}: {e}", eltern.display()))?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
 
-    let json = serde_json::to_string_pretty(wert).unwrap_or_default();
-    fs::write(&ziel, json).map_err(|e| format!("cannot write {}: {e}", ziel.display()))?;
-    println!("  Previous Codex entry backed up: {}", ziel.display());
+    let json = serde_json::to_string_pretty(value).unwrap_or_default();
+    fs::write(&target, json).map_err(|e| format!("cannot write {}: {e}", target.display()))?;
+    println!("  Previous Codex entry backed up: {}", target.display());
 
     Ok(())
 }
 
-/// Was mit einem strittigen MCP-Server geschehen soll — einmal je Server.
-fn entscheiden_mcp(plan: &McpPlan, strittig: &[&McpOrt]) -> Result<bool, String> {
+/// What to do with a disputed MCP server — once per server.
+fn decide_mcp(plan: &McpPlan, disputed: &[&McpPlace]) -> Result<bool, String> {
     println!();
     println!(
         "mcp {} — differs in {} place(s) from what the instance intends",
         plan.item.slug,
-        strittig.len()
+        disputed.len()
     );
 
     loop {
@@ -1100,16 +1097,17 @@ fn entscheiden_mcp(plan: &McpPlan, strittig: &[&McpOrt]) -> Result<bool, String>
             'k' => return Ok(false),
             'o' => return Ok(true),
             _ => {
-                for ort in strittig {
+                for place in disputed {
                     println!();
-                    println!("  {}", ort.ort);
+                    println!("  {}", place.key);
                     println!(
                         "    here     : {}",
-                        ort.vorhanden
+                        place
+                            .present
                             .as_ref()
                             .map_or_else(|| "—".to_string(), std::string::ToString::to_string)
                     );
-                    println!("    instance : {}", ort.gewuenscht);
+                    println!("    instance : {}", place.wanted);
                 }
                 println!();
             }
@@ -1117,15 +1115,15 @@ fn entscheiden_mcp(plan: &McpPlan, strittig: &[&McpOrt]) -> Result<bool, String>
     }
 }
 
-fn report_mcp(plan: &[McpPlan], nicht_gewaehlt: &[ManifestItem]) {
-    let zeilen: Vec<(String, &str)> = plan
+fn report_mcp(plan: &[McpPlan], not_chosen: &[ManifestItem]) {
+    let rows: Vec<(String, &str)> = plan
         .iter()
         .flat_map(|p| {
-            p.orte
+            p.places
                 .iter()
-                .filter(|o| o.lage != Lage::Unveraendert)
+                .filter(|o| o.situation != Lage::Unveraendert)
                 .map(move |o| {
-                    let lage = match o.lage {
+                    let situation = match o.situation {
                         Lage::Neu => "new",
                         Lage::Aktualisiert => "updated",
                         Lage::LokalGeaendert => "changed here — stays",
@@ -1136,180 +1134,175 @@ fn report_mcp(plan: &[McpPlan], nicht_gewaehlt: &[ManifestItem]) {
                         Lage::Uebernommen => "was right already",
                         Lage::Unveraendert => "unchanged",
                     };
-                    (format!("{} in {}", p.item.slug, o.ort), lage)
+                    (format!("{} in {}", p.item.slug, o.key), situation)
                 })
         })
         .collect();
 
-    if !zeilen.is_empty() {
+    if !rows.is_empty() {
         println!();
-        println!("MCP servers ({})", zeilen.len());
+        println!("MCP servers ({})", rows.len());
 
-        for (wo, lage) in &zeilen {
-            println!("  - {wo}: {lage}");
+        for (location, situation) in &rows {
+            println!("  - {location}: {situation}");
         }
     }
 
-    let unveraendert: usize = plan
+    let unchanged: usize = plan
         .iter()
         .map(|p| {
-            p.orte
+            p.places
                 .iter()
-                .filter(|o| o.lage == Lage::Unveraendert)
+                .filter(|o| o.situation == Lage::Unveraendert)
                 .count()
         })
         .sum();
 
-    if unveraendert > 0 {
+    if unchanged > 0 {
         println!();
-        println!("MCP servers unchanged: {unveraendert} entry/entries");
+        println!("MCP servers unchanged: {unchanged} entry/entries");
     }
 
-    if !nicht_gewaehlt.is_empty() {
+    if !not_chosen.is_empty() {
         println!();
-        println!(
-            "MCP servers not chosen one by one ({})",
-            nicht_gewaehlt.len()
-        );
+        println!("MCP servers not chosen one by one ({})", not_chosen.len());
         println!("  not registered — MCP servers only through `select`, never through \"all\"");
 
-        for item in nicht_gewaehlt.iter().take(20) {
+        for item in not_chosen.iter().take(20) {
             println!("  - {}", item.name);
         }
     }
 }
 
 fn report(plan: &[(ManifestItem, Verdict, PathBuf)]) {
-    let zeige = |verdict: &Verdict, titel: &str, hinweis: &str| {
-        let treffer: Vec<&(ManifestItem, Verdict, PathBuf)> =
+    let show = |verdict: &Verdict, title: &str, hint: &str| {
+        let matches: Vec<&(ManifestItem, Verdict, PathBuf)> =
             plan.iter().filter(|(_, v, _)| v == verdict).collect();
 
-        if treffer.is_empty() {
+        if matches.is_empty() {
             return;
         }
 
         println!();
-        println!("{titel} ({})", treffer.len());
+        println!("{title} ({})", matches.len());
 
-        if !hinweis.is_empty() {
-            println!("  {hinweis}");
+        if !hint.is_empty() {
+            println!("  {hint}");
         }
 
-        for (item, _, _) in treffer.iter().take(20) {
+        for (item, _, _) in matches.iter().take(20) {
             println!("  - {} {}", item.kind, item.name);
         }
 
-        if treffer.len() > 20 {
-            println!("  … and {} more", treffer.len() - 20);
+        if matches.len() > 20 {
+            println!("  … and {} more", matches.len() - 20);
         }
     };
 
-    zeige(&Verdict::Neu, "New", "");
-    zeige(&Verdict::Aktualisiert, "Updated", "");
-    zeige(
-        &Verdict::Konflikt,
+    show(&Verdict::New, "New", "");
+    show(&Verdict::Updated, "Updated", "");
+    show(
+        &Verdict::Conflict,
         "Conflict",
         "changed here AND there — not touched without --force",
     );
-    zeige(
-        &Verdict::Uebernommen,
+    show(
+        &Verdict::Adopted,
         "Was right here already",
         "same content — known from now on, nothing written",
     );
-    zeige(
-        &Verdict::Fremd,
+    show(
+        &Verdict::Foreign,
         "Is here in another version",
         "not touched without --force",
     );
-    zeige(
-        &Verdict::LokalGeaendert,
+    show(
+        &Verdict::ChangedLocally,
         "Changed locally",
         "stays as it is, the instance has not moved",
     );
-    zeige(
-        &Verdict::KeinDateibestand,
+    show(
+        &Verdict::NotFiles,
         "Cannot be stored as a file",
         "hooks are commands in settings.json — the CLI does not set them up itself",
     );
 
-    let unveraendert = plan
+    let unchanged = plan
         .iter()
-        .filter(|(_, v, _)| *v == Verdict::Unveraendert)
+        .filter(|(_, v, _)| *v == Verdict::Unchanged)
         .count();
 
-    if unveraendert > 0 {
+    if unchanged > 0 {
         println!();
-        println!("Unchanged: {unveraendert}");
+        println!("Unchanged: {unchanged}");
     }
 }
 
-/// Holt einen Eintrag über MCP.
+/// Fetches an entry over MCP.
 ///
-/// **Nur noch dieser Weg** — siehe {@link `fetch_manifest`}. Der Rückfall auf
-/// `GET /api/v1/repository/items/{kind}/{slug}` ist am 14.10.2026 entfallen.
-fn fetch_item_ueber(
+/// **This is the only way** — see `fetch_manifest`. There is no REST fallback
+/// to `GET /api/v1/repository/items/{kind}/{slug}` any more.
+fn fetch_item(
     connection: &Connection,
     token: &str,
     kind: &str,
     slug: &str,
 ) -> Result<ItemDetail, String> {
-    let wert = fetch_bundle_roh(connection, token, kind, slug)?;
+    let value = fetch_bundle_raw(connection, token, kind, slug)?;
 
-    serde_json::from_value(wert).map_err(|e| format!("{kind}/{slug} cannot be read: {e}"))
+    serde_json::from_value(value).map_err(|e| format!("{kind}/{slug} cannot be read: {e}"))
 }
 
-/// Das Bundle eines Eintrags, ungedeutet — MCP-Server lesen es anders als
-/// Dateibestände.
-fn fetch_bundle_roh(
+/// The bundle of an entry, uninterpreted — MCP servers read it differently
+/// from sets of files.
+fn fetch_bundle_raw(
     connection: &Connection,
     token: &str,
     kind: &str,
     slug: &str,
 ) -> Result<serde_json::Value, String> {
-    let wert = crate::mcp::call_tool(
+    let value = crate::mcp::call_tool(
         connection,
         token,
         "get-repository-bundle-tool",
         serde_json::json!({ "type": kind, "slug": slug }),
     )?;
 
-    // Ein fehlender Eintrag kommt als Befund, nicht als Ausnahme — der Lauf
-    // soll daran nicht abbrechen, sondern ihn überspringen.
-    if let Some(fehler) = wert.get("error").and_then(|e| e.as_str()) {
-        return Err(format!("{kind}/{slug}: {fehler}"));
+    // A missing entry comes as a finding, not as an error — the run should
+    // not abort on it but skip it.
+    if let Some(error_text) = value.get("error").and_then(|e| e.as_str()) {
+        return Err(format!("{kind}/{slug}: {error_text}"));
     }
 
-    Ok(wert)
+    Ok(value)
 }
 
-/// Holt das Manifest über MCP.
+/// Fetches the manifest over MCP.
 ///
-/// **Es gibt nur noch diesen Weg.** Bis zum 14.10.2026 stand hier ein Rückfall
-/// auf `GET /api/v1/repository/manifest`, für Instanzen, die den MCP-Abgleich
-/// noch nicht kannten. Der Rückfall hat zuletzt Schaden angerichtet:
-/// Während die Octane-Worker der Instanz mit gemischten Fassungen liefen,
-/// scheiterte der MCP-Aufruf zeitweise, der Abgleich wich still auf REST aus —
-/// und die Zugriffszahlen auf der alten Route sahen danach aus, als brauche sie
-/// noch jemand. Ein Rückfall, der eine Stoerung ueberdeckt, verlaengert sie.
+/// **This is the only way.** There used to be a fallback to
+/// `GET /api/v1/repository/manifest` for instances that did not know the MCP
+/// sync yet. It did harm: while the instance's Octane workers ran mixed
+/// versions, the MCP call failed at times, the sync silently fell back to
+/// REST — and the traffic on the old route made it look as if someone still
+/// needed it. A fallback that hides an outage prolongs it.
 ///
-/// Scheitert MCP, soll der Lauf scheitern und es sagen.
+/// If MCP fails, the run should fail and say so.
 fn fetch_manifest(connection: &Connection, token: &str) -> Result<Manifest, String> {
-    let wert = crate::mcp::call_tool(
+    let value = crate::mcp::call_tool(
         connection,
         token,
         "get-repository-manifest-tool",
         serde_json::json!({}),
     )?;
 
-    serde_json::from_value(wert).map_err(|e| format!("The manifest from MCP cannot be read: {e}"))
+    serde_json::from_value(value).map_err(|e| format!("The manifest from MCP cannot be read: {e}"))
 }
 
 fn write_item(target: &Path, detail: &ItemDetail) -> Result<(), String> {
     for file in &detail.files {
-        // Pfade aus der Instanz landen im Dateisystem. Ein `..` darin wuerde
-        // ausserhalb des Zielverzeichnisses schreiben — das ist keine Theorie,
-        // sondern der klassische Weg, ueber eine Synchronisation fremde Dateien
-        // zu ueberschreiben.
+        // Paths from the instance end up in the file system. A `..` in them
+        // would write outside the target directory — not a theory, but the
+        // classic way to overwrite other files through a sync.
         if file.path.contains("..") || file.path.starts_with('/') {
             return Err(format!("Suspicious path refused: {}", file.path));
         }
@@ -1333,12 +1326,12 @@ fn copy_directory(from: &Path, to: &Path) -> Result<(), String> {
 
     for entry in fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))? {
         let entry = entry.map_err(|e| format!("cannot read an entry: {e}"))?;
-        let ziel = to.join(entry.file_name());
+        let target = to.join(entry.file_name());
 
         if entry.path().is_dir() {
-            copy_directory(&entry.path(), &ziel)?;
+            copy_directory(&entry.path(), &target)?;
         } else {
-            fs::copy(entry.path(), &ziel)
+            fs::copy(entry.path(), &target)
                 .map_err(|e| format!("cannot copy {}: {e}", entry.path().display()))?;
         }
     }
@@ -1346,12 +1339,11 @@ fn copy_directory(from: &Path, to: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Stimmt das, was auf der Platte liegt, mit dem Eintrag der Instanz überein?
+/// Does what is on disk match the instance's entry?
 ///
-/// Verglichen werden die Dateien der Instanz. Zusätzliche lokale Dateien
-/// (`.DS_Store`, Notizen, was auch immer) machen den Eintrag NICHT
-/// unterschiedlich — sie wären sonst der Grund, warum auf jedem zweiten
-/// Rechner ein Konflikt gemeldet wird, den niemand verursacht hat.
+/// The instance's files are compared. Extra local files (`.DS_Store`, notes,
+/// whatever) do NOT make the entry different — otherwise they would be why
+/// every second machine reports a conflict nobody caused.
 fn files_match(target: &Path, detail: &ItemDetail) -> Result<bool, String> {
     for file in &detail.files {
         let full = target.join(&file.path);
@@ -1360,10 +1352,10 @@ fn files_match(target: &Path, detail: &ItemDetail) -> Result<bool, String> {
             return Ok(false);
         }
 
-        let vorhanden =
+        let present =
             fs::read(&full).map_err(|e| format!("cannot read {}: {e}", full.display()))?;
 
-        if vorhanden != file.bytes()? {
+        if present != file.bytes()? {
             return Ok(false);
         }
     }
@@ -1371,63 +1363,64 @@ fn files_match(target: &Path, detail: &ItemDetail) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Hash über alle Dateien eines Verzeichnisses — Pfade eingeschlossen, sortiert.
+/// Hash over all files of a directory — paths included, sorted.
 ///
-/// Wird ausschließlich mit sich selbst verglichen, nie mit der Server-Seite.
+/// Only ever compared with itself, never with the server side.
 fn hash_directory(dir: &Path) -> Result<String, String> {
-    let mut dateien: Vec<(String, Vec<u8>)> = Vec::new();
-    sammle(dir, dir, &mut dateien)?;
-    dateien.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    collect_files(dir, dir, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
 
     let mut hasher = Sha256::new();
 
-    for (pfad, inhalt) in dateien {
-        hasher.update(pfad.as_bytes());
+    for (path, content) in files {
+        hasher.update(path.as_bytes());
         hasher.update([0u8]);
-        hasher.update(&inhalt);
+        hasher.update(&content);
         hasher.update([0u8]);
     }
 
     Ok(format!("{:x}", hasher.finalize()))
 }
 
-fn sammle(wurzel: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     if !dir.exists() {
         return Ok(());
     }
 
     for entry in fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
         let entry = entry.map_err(|e| format!("cannot read an entry: {e}"))?;
-        let pfad = entry.path();
+        let path = entry.path();
 
-        if pfad.is_dir() {
-            sammle(wurzel, &pfad, out)?;
+        if path.is_dir() {
+            collect_files(root, &path, out)?;
             continue;
         }
 
-        let relativ = pfad
-            .strip_prefix(wurzel)
+        let relative = path
+            .strip_prefix(root)
             .map_err(|_| "path outside the directory".to_string())?
             .to_string_lossy()
             .to_string();
 
-        let inhalt = fs::read(&pfad).map_err(|e| format!("cannot read {}: {e}", pfad.display()))?;
+        let content =
+            fs::read(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
-        out.push((relativ, inhalt));
+        out.push((relative, content));
     }
 
     Ok(())
 }
 
 fn claude_dir() -> Result<PathBuf, String> {
-    // Claude Code legt sein `.claude` auch unter Windows in den Heimatordner —
-    // nicht nach %APPDATA%. Deshalb hier `heimat()` und nicht `config_dir()`.
+    // Claude Code puts its `.claude` in the home directory on Windows too —
+    // not in %APPDATA%. Hence `heimat()` here and not `config_dir()`.
     Ok(crate::config::heimat()?.join(".claude"))
 }
 
-/// Wo überschriebene lokale Fassungen landen.
+/// Where overwritten local versions go.
 ///
-/// Ausserhalb von ~/.claude/, damit Claude Code sie nicht als Skills einliest.
+/// Outside ~/.claude/, so Claude Code does not load them as skills.
 fn backup_dir() -> Result<PathBuf, String> {
     Ok(config::config_dir()?.join("gesicherte-fassungen"))
 }
@@ -1463,23 +1456,23 @@ fn save_state(state: &SyncState) -> Result<(), String> {
     fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-// ---------------------------------------------------------------- geben ----
+// -------------------------------------------------------------- publish ----
 
-/// Einen lokal gebauten Eintrag ins Repository geben.
+/// Hands a locally built entry to the repository.
 ///
-/// Bewusst ein eigener Befehl und kein Nebeneffekt von `sync`: Ein Skill, den
-/// jemand fuer sich gebaut hat — mit Notizen, Pfaden oder Zugangswegen darin —
-/// landet sonst ungefragt in einer Ablage, die alle lesen koennen.
+/// Deliberately a command of its own and not a side effect of `sync`: a skill
+/// someone built for themselves — with notes, paths or access details in it —
+/// would otherwise end up unasked in a store everyone can read.
 pub fn publish(args: &[String]) -> Result<(), String> {
     let mut name: Option<String> = None;
-    let mut grund: Option<String> = None;
+    let mut reason: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--grund" => {
                 i += 1;
-                grund = Some(
+                reason = Some(
                     args.get(i)
                         .ok_or_else(|| "--reason needs a text.".to_string())?
                         .clone(),
@@ -1497,8 +1490,8 @@ pub fn publish(args: &[String]) -> Result<(), String> {
     let connection = config::load()?;
     let claude = claude_dir()?;
 
-    // Suchen statt raten lassen: der Nutzer tippt den Namen, nicht den Typ.
-    let (kind, verzeichnis, haupt) = if claude.join("skills").join(&name).exists() {
+    // Search instead of making the user say: they type the name, not the kind.
+    let (kind, item_dir, main_name) = if claude.join("skills").join(&name).exists() {
         ("skill", claude.join("skills").join(&name), "SKILL.md")
     } else if claude.join("agents").join(&name).exists() {
         ("agent", claude.join("agents").join(&name), "AGENTS.md")
@@ -1508,40 +1501,37 @@ pub fn publish(args: &[String]) -> Result<(), String> {
         ));
     };
 
-    let hauptdatei = verzeichnis.join(haupt);
+    let main_file = item_dir.join(main_name);
 
-    let inhalt = fs::read_to_string(&hauptdatei)
-        .map_err(|e| format!("cannot read {}: {e}", hauptdatei.display()))?;
+    let content = fs::read_to_string(&main_file)
+        .map_err(|e| format!("cannot read {}: {e}", main_file.display()))?;
 
-    let mut dateien: Vec<(String, Vec<u8>)> = Vec::new();
-    sammle(&verzeichnis, &verzeichnis, &mut dateien)?;
-    dateien.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    collect_files(&item_dir, &item_dir, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
 
-    let mut anhang = Vec::new();
-    let mut uebersprungen = Vec::new();
+    let mut attachments = Vec::new();
+    let mut skipped = Vec::new();
 
-    for (pfad, roh) in &dateien {
-        if pfad == haupt {
+    for (path, raw) in &files {
+        if path == main_name {
             continue;
         }
 
-        // Binaerdateien laesst dieser Weg bewusst aus: der Endpunkt nimmt Text
-        // entgegen, und stillschweigend etwas Kaputtes hochzuladen waere
-        // schlimmer, als es zu melden.
-        match String::from_utf8(roh.clone()) {
-            Ok(text) => anhang.push(serde_json::json!({ "path": pfad, "content": text })),
-            Err(_) => uebersprungen.push(pfad.clone()),
+        // This path leaves binary files out on purpose: the endpoint takes
+        // text, and silently uploading something broken would be worse than
+        // reporting it.
+        match String::from_utf8(raw.clone()) {
+            Ok(text) => attachments.push(serde_json::json!({ "path": path, "content": text })),
+            Err(_) => skipped.push(path.clone()),
         }
     }
 
     let token = crate::mcp::access_token(&connection)?;
 
-    // Seit 15.10.2026 ueber MCP. Hier stand der letzte REST-Aufruf des
-    // Komm-Layers; er blieb, weil `publish-repository-item-tool` weniger kann
-    // als dieser Weg braucht. Jetzt gibt es `sync-repository-item-tool`: Upsert
-    // nach (type, slug), Anhaenge werden ersetzt, Begruendung landet in der
-    // Versionshistorie.
-    let antwort = crate::mcp::call_tool(
+    // `sync-repository-item-tool`: upsert by (type, slug), attachments are
+    // replaced, the reason goes into the version history.
+    let response = crate::mcp::call_tool(
         &connection,
         &token,
         "sync-repository-item-tool",
@@ -1549,26 +1539,26 @@ pub fn publish(args: &[String]) -> Result<(), String> {
             "type": kind,
             "slug": name,
             "name": name,
-            "content": inhalt,
-            "files": anhang,
-            "change_reason": grund.unwrap_or_else(|| format!("Returned from machine {}", connection.device_name)),
+            "content": content,
+            "files": attachments,
+            "change_reason": reason.unwrap_or_else(|| format!("Returned from machine {}", connection.device_name)),
         }),
     )?;
 
-    let status = antwort
+    let status = response
         .get("status")
         .and_then(|v| v.as_str())
         .unwrap_or("transferred");
 
     println!("{name} ({kind}) — {status}.");
-    println!("  {} file(s) transferred", anhang.len() + 1);
+    println!("  {} file(s) transferred", attachments.len() + 1);
 
-    if !uebersprungen.is_empty() {
+    if !skipped.is_empty() {
         println!();
         println!("Not transferred, because they are not text files:");
 
-        for pfad in &uebersprungen {
-            println!("  - {pfad}");
+        for path in &skipped {
+            println!("  - {path}");
         }
     }
 

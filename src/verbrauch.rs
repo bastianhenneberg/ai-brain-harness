@@ -1,132 +1,127 @@
-//! Verbrauch der Sitzungen dieses Rechners melden.
+//! Report the usage of this machine's sessions.
 //!
-//! Claude Code und Codex schreiben, was sie verbraucht haben, in ihre
-//! Protokolldateien. Der Harness liest sie, bildet je Sitzung eine Summe und
-//! meldet den **Endstand** an AI Brain. Die Differenz bildet der Server, nicht
-//! dieser Code — zwei Zähler laufen irgendwann auseinander, und der Server ist
-//! der einzige, der alle Rechner sieht.
+//! Claude Code and Codex write what they used into their log files. The
+//! harness reads them, sums up each session and reports the **final total**
+//! to AI Brain. The server computes the difference, not this code — two
+//! counters drift apart sooner or later, and the server is the only one that
+//! sees every machine.
 //!
-//! **Nur Zahlen.** Kein Gesprächsinhalt verlässt diesen Rechner. Gelesen werden
-//! ausschliesslich `usage`-Objekte, Sitzungskennungen, Arbeitsverzeichnisse und
-//! Modellnamen.
+//! **Numbers only.** No conversation content leaves this machine. Only
+//! `usage` objects, session ids, working directories and model names are read.
 //!
-//! ## Zwei Messungen, ohne die das hier falsch wäre
+//! ## Two measurements this would be wrong without
 //!
-//! **Die Konten teilen sich ein Verzeichnis.** Unter
-//! `~/.local/state/imkr/accounts/claude/<konto>/` sind fast alle Einträge
-//! Symlinks auf `~/.claude` — `projects/` eingeschlossen. Wer über „alle
-//! Konfigurationen" läuft, liest dieselben Dateien mehrfach. Deshalb werden die
-//! Verzeichnisse über ihren aufgelösten Pfad entdoppelt. Aus demselben Grund
-//! steht in einem Transcript auch **kein Konto**: es ist aus der Datei nicht
-//! ableitbar, nur ein Hook im laufenden Gespräch kennt es.
+//! **The accounts share one directory.** Under
+//! `~/.local/state/imkr/accounts/claude/<account>/` almost every entry is a
+//! symlink to `~/.claude` — `projects/` included. Walking "all
+//! configurations" reads the same files several times, so the directories are
+//! deduplicated by their resolved path. For the same reason a transcript
+//! holds **no account**: it cannot be derived from the file, only a hook
+//! inside the running conversation knows it.
 //!
-//! **Codex nennt seinen Verbrauch anders als gedacht.** `turn.completed` gibt
-//! es nicht (0 von 20 Dateien am 15.10.2026); der Satz heisst
-//! `token_usage_record`. Dort steckt `input_tokens` **inklusive** der
-//! gecachten, anders als bei Claude.
+//! **Codex names its usage differently than expected.** There is no
+//! `turn.completed` (0 of 20 files had one); the record is called
+//! `token_usage_record`. Its `input_tokens` **include** the cached ones,
+//! unlike Claude's.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::config;
 
-/// Was eine Sitzung verbraucht hat — der Endstand, nicht ein Zuwachs.
+/// What a session used — the final total, not an increment.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Sitzung {
-    pub werkzeug: &'static str,
-    pub kennung: String,
-    pub ein: u64,
-    pub aus: u64,
+pub struct Session {
+    pub tool: &'static str,
+    pub id: String,
+    pub input: u64,
+    pub output: u64,
     pub cache: u64,
-    pub ein_frisch: Option<u64>,
-    pub cache_schreiben: Option<u64>,
-    pub modell: Option<String>,
-    pub verzeichnis: Option<String>,
-    pub dauer_ms: Option<u64>,
-    /// Die einzelnen Zaehlungen mit ihrem Zeitpunkt, damit sich der Endstand
-    /// auf die Konten aufteilen laesst, unter denen die Sitzung lief.
-    /// Nur gefuellt, wenn danach gefragt wurde (`mit_posten`): ueber alle
-    /// Protokolle eines Rechners waeren das Millionen.
-    pub posten: Vec<Posten>,
-    /// Die Datei, aus der die Sitzung gelesen wurde.
-    pub datei: Option<PathBuf>,
+    pub input_fresh: Option<u64>,
+    pub cache_write: Option<u64>,
+    pub model: Option<String>,
+    pub dir: Option<String>,
+    pub duration_ms: Option<u64>,
+    /// The single counts with their time, so the total can be split across
+    /// the accounts the session ran under. Only filled when asked for
+    /// (`with_entries`): across all logs of a machine these would be millions.
+    pub entries: Vec<Entry>,
+    /// The file the session was read from.
+    pub file: Option<PathBuf>,
 }
 
-/// Eine Zaehlung im Protokoll: wann, und wie viel.
+/// One count in the log: when, and how much.
 #[derive(Debug, Clone, PartialEq, Default)]
-pub struct Posten {
-    /// `2026-11-02T09:12:00` — die ersten 19 Zeichen des Zeitstempels, UTC.
-    pub zeit: String,
-    pub ein: u64,
-    pub aus: u64,
+pub struct Entry {
+    /// `2026-11-02T09:12:00` — the first 19 characters of the timestamp, UTC.
+    pub time: String,
+    pub input: u64,
+    pub output: u64,
     pub cache: u64,
-    pub dauer_ms: u64,
+    pub duration_ms: u64,
 }
 
-/// Die ersten 19 Zeichen eines ISO-Zeitstempels: so vergleichen sich
-/// `…T09:12:00.123Z` aus einem Protokoll und `…T09:12:00Z` aus imkr richtig.
-fn sekunde(zeit: &str) -> String {
-    zeit.chars().take(19).collect()
+/// The first 19 characters of an ISO timestamp: this makes
+/// `…T09:12:00.123Z` from a log and `…T09:12:00Z` from imkr compare right.
+fn to_second(time: &str) -> String {
+    time.chars().take(19).collect()
 }
 
-impl Sitzung {
-    /// Ein Fingerabdruck des Endstands.
+impl Session {
+    /// A fingerprint of the final total.
     ///
-    /// Danach entscheidet sich, ob gemeldet wird. Nur Zähler gehen ein — ein
-    /// geänderter Modellname allein ist kein Verbrauch und soll keine Meldung
-    /// auslösen.
-    fn fingerabdruck(&self) -> String {
+    /// It decides whether to report. Only counters go in — a changed model
+    /// name alone is no usage and must not trigger a report.
+    fn fingerprint(&self) -> String {
         format!(
             "{}/{}/{}/{}",
-            self.ein,
-            self.aus,
+            self.input,
+            self.output,
             self.cache,
-            self.dauer_ms.unwrap_or(0)
+            self.duration_ms.unwrap_or(0)
         )
     }
 
-    fn schluessel(&self) -> String {
-        format!("{}:{}", self.werkzeug, self.kennung)
+    fn key(&self) -> String {
+        format!("{}:{}", self.tool, self.id)
     }
 
-    fn leer(&self) -> bool {
-        self.ein == 0 && self.aus == 0 && self.cache == 0
+    fn is_empty(&self) -> bool {
+        self.input == 0 && self.output == 0 && self.cache == 0
     }
 }
 
 // ---------------------------------------------------------------------------
-// Einwilligung
+// Consent
 // ---------------------------------------------------------------------------
 
-fn schalter_pfad() -> Result<PathBuf, String> {
+fn off_switch_path() -> Result<PathBuf, String> {
     Ok(config::config_dir()?.join("verbrauch-aus"))
 }
 
-/// Ist die Erfassung auf diesem Rechner eingeschaltet?
+/// Is recording turned on on this machine?
 ///
-/// Standardmässig ja (Entscheidung 15.10.2026). Abgeschaltet wird durch eine
-/// Datei, nicht durch einen Eintrag in einer Konfiguration: so sieht man beim
-/// Nachsehen sofort, woran es liegt, und `verbrauch aus` lässt sich ohne
-/// JSON-Bearbeitung rückgängig machen.
-pub fn eingeschaltet() -> bool {
-    schalter_pfad().map_or(true, |p| !p.exists())
+/// Yes by default. It is turned off by a file, not by a config entry: a look
+/// shows right away why, and `usage on` undoes it without editing JSON.
+pub fn enabled() -> bool {
+    off_switch_path().map_or(true, |p| !p.exists())
 }
 
-fn hinweis_pfad() -> Result<PathBuf, String> {
+fn notice_path() -> Result<PathBuf, String> {
     Ok(config::config_dir()?.join("verbrauch-angesagt"))
 }
 
-/// Beim ersten Lauf einmal sichtbar sagen, dass gemessen wird.
+/// Say visibly once, on the first run, that usage is recorded.
 ///
-/// Eine Erfassung, die standardmässig läuft, muss sich wenigstens einmal
-/// zeigen. Danach schweigt sie — ein Hinweis bei jedem Lauf würde überlesen
-/// und wäre damit auch keine Ansage mehr.
-fn ansagen_falls_neu() {
-    let Ok(pfad) = hinweis_pfad() else {
+/// Recording that runs by default must show itself at least once. After that
+/// it stays quiet — a notice on every run would be skipped over and so no
+/// longer be a notice.
+fn announce_once() {
+    let Ok(path) = notice_path() else {
         return;
     };
 
-    if pfad.exists() {
+    if path.exists() {
         return;
     }
 
@@ -142,251 +137,250 @@ fn ansagen_falls_neu() {
     eprintln!("  └─ This notice appears only once.");
     eprintln!();
 
-    let _ = std::fs::write(&pfad, "announced\n");
+    let _ = std::fs::write(&path, "announced\n");
 }
 
 // ---------------------------------------------------------------------------
-// Abgleichstand
+// Sync state
 // ---------------------------------------------------------------------------
 
-fn stand_pfad() -> Result<PathBuf, String> {
+fn state_path() -> Result<PathBuf, String> {
     Ok(config::config_dir()?.join("verbrauch-stand.json"))
 }
 
-fn stand_laden() -> BTreeMap<String, String> {
-    let Ok(pfad) = stand_pfad() else {
+fn load_state() -> BTreeMap<String, String> {
+    let Ok(path) = state_path() else {
         return BTreeMap::new();
     };
 
-    let Ok(text) = std::fs::read_to_string(&pfad) else {
+    let Ok(text) = std::fs::read_to_string(&path) else {
         return BTreeMap::new();
     };
 
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-fn stand_schreiben(stand: &BTreeMap<String, String>) -> Result<(), String> {
-    let pfad = stand_pfad()?;
+fn write_state(state: &BTreeMap<String, String>) -> Result<(), String> {
+    let path = state_path()?;
 
-    if let Some(ordner) = pfad.parent() {
-        std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} cannot be created: {e}", ordner.display()))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("{} cannot be created: {e}", dir.display()))?;
     }
 
-    let text = serde_json::to_string_pretty(stand)
+    let text = serde_json::to_string_pretty(state)
         .map_err(|e| format!("Sync state is not writable: {e}"))?;
 
-    std::fs::write(&pfad, format!("{text}\n"))
-        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))
+    std::fs::write(&path, format!("{text}\n"))
+        .map_err(|e| format!("{} is not writable: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------------------
 // Claude
 // ---------------------------------------------------------------------------
 
-/// Alle Transcript-Verzeichnisse — **entdoppelt**.
+/// All transcript directories — **deduplicated**.
 ///
-/// `~/.claude/projects` und `…/accounts/claude/<konto>/projects` sind auf
-/// diesem Rechner dieselbe Stelle. Ohne die Auflösung läse der Lauf jede Datei
-/// so oft, wie es Konten gibt.
-fn claude_verzeichnisse() -> Vec<PathBuf> {
-    let mut kandidaten: Vec<PathBuf> = Vec::new();
+/// `~/.claude/projects` and `…/accounts/claude/<account>/projects` are the
+/// same place. Without resolving them, a run would read every file as many
+/// times as there are accounts.
+fn claude_dirs() -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
 
-    if let Ok(heim) = config::heimat() {
-        kandidaten.push(heim.join(".claude/projects"));
+    if let Ok(home) = config::heimat() {
+        candidates.push(home.join(".claude/projects"));
 
-        let konten = heim.join(".local/state/imkr/accounts/claude");
+        let accounts = home.join(".local/state/imkr/accounts/claude");
 
-        if let Ok(eintraege) = std::fs::read_dir(&konten) {
-            for eintrag in eintraege.flatten() {
-                kandidaten.push(eintrag.path().join("projects"));
+        if let Ok(entries) = std::fs::read_dir(&accounts) {
+            for entry in entries.flatten() {
+                candidates.push(entry.path().join("projects"));
             }
         }
     }
 
-    if let Ok(eigen) = std::env::var("CLAUDE_CONFIG_DIR") {
-        if !eigen.trim().is_empty() {
-            kandidaten.push(PathBuf::from(eigen).join("projects"));
+    if let Ok(own) = std::env::var("CLAUDE_CONFIG_DIR") {
+        if !own.trim().is_empty() {
+            candidates.push(PathBuf::from(own).join("projects"));
         }
     }
 
-    let mut gesehen = BTreeSet::new();
-    let mut ergebnis = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut result = Vec::new();
 
-    for pfad in kandidaten {
-        let Ok(echt) = std::fs::canonicalize(&pfad) else {
+    for path in candidates {
+        let Ok(real) = std::fs::canonicalize(&path) else {
             continue;
         };
 
-        if gesehen.insert(echt.clone()) {
-            ergebnis.push(echt);
+        if seen.insert(real.clone()) {
+            result.push(real);
         }
     }
 
-    ergebnis
+    result
 }
 
-fn jsonl_dateien(wurzel: &Path, tiefe: usize, sammlung: &mut Vec<PathBuf>) {
-    if tiefe == 0 {
+fn jsonl_files(root: &Path, depth: usize, found: &mut Vec<PathBuf>) {
+    if depth == 0 {
         return;
     }
 
-    let Ok(eintraege) = std::fs::read_dir(wurzel) else {
+    let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
 
-    for eintrag in eintraege.flatten() {
-        let pfad = eintrag.path();
+    for entry in entries.flatten() {
+        let path = entry.path();
 
-        if pfad.is_dir() {
-            jsonl_dateien(&pfad, tiefe - 1, sammlung);
-        } else if pfad.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            sammlung.push(pfad);
+        if path.is_dir() {
+            jsonl_files(&path, depth - 1, found);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
+            found.push(path);
         }
     }
 }
 
-/// Eine Claude-Transcriptdatei zu einer Sitzung zusammenfassen.
+/// Sum up one Claude transcript file into a session.
 ///
-/// Die `usage`-Objekte stehen **je Nachricht** und werden summiert. Die
-/// Feldbedeutung folgt den Channels: `ein` ist frische Eingabe plus
-/// Cache-Schreiben, `cache` ist der gelesene Cache.
-fn claude_datei(pfad: &Path) -> Option<Sitzung> {
-    claude_lesen(pfad, false)
+/// The `usage` objects come **per message** and are added up. The field
+/// meaning follows the channels: `input` is fresh input plus cache writes,
+/// `cache` is the cache read.
+fn claude_file(path: &Path) -> Option<Session> {
+    read_claude(path, false)
 }
 
-fn claude_lesen(pfad: &Path, mit_posten: bool) -> Option<Sitzung> {
-    let text = std::fs::read_to_string(pfad).ok()?;
+fn read_claude(path: &Path, with_entries: bool) -> Option<Session> {
+    let text = std::fs::read_to_string(path).ok()?;
 
-    // Welches Arbeitsverzeichnis die Sitzung praegt, entscheidet die HAEUFIGKEIT,
-    // nicht die erste Nennung. Gemessen am 16.10.2026: eine Sitzung nannte als
-    // erstes die Heimat und arbeitete dann 337 Saetze lang in einem anderen
-    // Ordner. Bei einer normalen Projektsitzung stimmen beide ueberein (742×
-    // derselbe Pfad), der Unterschied kostet also nichts und gewinnt die
-    // wandernden Faelle.
-    let mut verzeichnisse: BTreeMap<String, usize> = BTreeMap::new();
+    // The working directory that marks the session is the MOST FREQUENT one,
+    // not the first named. One measured session named the home directory
+    // first and then worked 337 records long in another folder. In a normal
+    // project session both agree (742× the same path), so counting costs
+    // nothing and gets the wandering cases right.
+    let mut dirs: BTreeMap<String, usize> = BTreeMap::new();
 
-    let mut s = Sitzung {
-        werkzeug: "claude",
-        kennung: String::new(),
-        ein: 0,
-        aus: 0,
+    let mut s = Session {
+        tool: "claude",
+        id: String::new(),
+        input: 0,
+        output: 0,
         cache: 0,
-        ein_frisch: Some(0),
-        cache_schreiben: Some(0),
-        modell: None,
-        verzeichnis: None,
-        dauer_ms: Some(0),
-        posten: Vec::new(),
-        datei: Some(pfad.to_path_buf()),
+        input_fresh: Some(0),
+        cache_write: Some(0),
+        model: None,
+        dir: None,
+        duration_ms: Some(0),
+        entries: Vec::new(),
+        file: Some(path.to_path_buf()),
     };
 
-    for zeile in text.lines() {
-        let Ok(satz) = serde_json::from_str::<serde_json::Value>(zeile) else {
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
 
-        if s.kennung.is_empty() {
-            if let Some(k) = satz.get("sessionId").and_then(|v| v.as_str()) {
-                s.kennung = k.to_string();
+        if s.id.is_empty() {
+            if let Some(k) = record.get("sessionId").and_then(|v| v.as_str()) {
+                s.id = k.to_string();
             }
         }
 
-        if let Some(v) = satz.get("cwd").and_then(|v| v.as_str()) {
-            *verzeichnisse.entry(v.to_string()).or_insert(0) += 1;
+        if let Some(v) = record.get("cwd").and_then(|v| v.as_str()) {
+            *dirs.entry(v.to_string()).or_insert(0) += 1;
         }
 
-        let zeit = satz
+        let time = record
             .get("timestamp")
             .and_then(|v| v.as_str())
-            .map_or_default(sekunde);
+            .map_or_default(to_second);
 
-        // Die Zugdauer steht in eigenen Saetzen, nicht am `usage`.
-        if satz.get("subtype").and_then(|v| v.as_str()) == Some("turn_duration") {
-            if let Some(ms) = satz.get("durationMs").and_then(serde_json::Value::as_u64) {
-                s.dauer_ms = Some(s.dauer_ms.unwrap_or(0) + ms);
-                if mit_posten {
-                    s.posten.push(Posten {
-                        zeit: zeit.clone(),
-                        dauer_ms: ms,
-                        ..Posten::default()
+        // The turn duration comes in records of its own, not with `usage`.
+        if record.get("subtype").and_then(|v| v.as_str()) == Some("turn_duration") {
+            if let Some(ms) = record.get("durationMs").and_then(serde_json::Value::as_u64) {
+                s.duration_ms = Some(s.duration_ms.unwrap_or(0) + ms);
+                if with_entries {
+                    s.entries.push(Entry {
+                        time: time.clone(),
+                        duration_ms: ms,
+                        ..Entry::default()
                     });
                 }
             }
         }
 
-        let Some(nachricht) = satz.get("message") else {
+        let Some(message) = record.get("message") else {
             continue;
         };
 
-        if let Some(m) = nachricht.get("model").and_then(|v| v.as_str()) {
-            s.modell = Some(m.to_string());
+        if let Some(m) = message.get("model").and_then(|v| v.as_str()) {
+            s.model = Some(m.to_string());
         }
 
-        let Some(u) = nachricht.get("usage") else {
+        let Some(u) = message.get("usage") else {
             continue;
         };
 
-        let zahl = |name: &str| u.get(name).and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let number = |name: &str| u.get(name).and_then(serde_json::Value::as_u64).unwrap_or(0);
 
-        let frisch = zahl("input_tokens");
-        let schreiben = zahl("cache_creation_input_tokens");
+        let fresh = number("input_tokens");
+        let write = number("cache_creation_input_tokens");
 
-        s.ein += frisch + schreiben;
-        s.aus += zahl("output_tokens");
-        s.cache += zahl("cache_read_input_tokens");
-        s.ein_frisch = Some(s.ein_frisch.unwrap_or(0) + frisch);
-        s.cache_schreiben = Some(s.cache_schreiben.unwrap_or(0) + schreiben);
-        if mit_posten {
-            s.posten.push(Posten {
-                zeit,
-                ein: frisch + schreiben,
-                aus: zahl("output_tokens"),
-                cache: zahl("cache_read_input_tokens"),
-                dauer_ms: 0,
+        s.input += fresh + write;
+        s.output += number("output_tokens");
+        s.cache += number("cache_read_input_tokens");
+        s.input_fresh = Some(s.input_fresh.unwrap_or(0) + fresh);
+        s.cache_write = Some(s.cache_write.unwrap_or(0) + write);
+        if with_entries {
+            s.entries.push(Entry {
+                time,
+                input: fresh + write,
+                output: number("output_tokens"),
+                cache: number("cache_read_input_tokens"),
+                duration_ms: 0,
             });
         }
     }
 
-    s.verzeichnis = verzeichnisse
+    s.dir = dirs
         .into_iter()
-        .max_by_key(|(pfad, anzahl)| (*anzahl, pfad.clone()))
-        .map(|(pfad, _)| pfad);
+        .max_by_key(|(path, count)| (*count, path.clone()))
+        .map(|(path, _)| path);
 
-    if s.kennung.is_empty() {
-        // Ohne Kennung kann der Server keinen Zuwachs bilden. Der Dateiname ist
-        // bei Claude die Sitzungskennung — das ist der Rueckfall, aber ein
-        // belegter: so heissen die Dateien.
-        s.kennung = pfad.file_stem()?.to_str()?.to_string();
+    if s.id.is_empty() {
+        // Without an id the server cannot compute an increment. For Claude
+        // the file name is the session id — a fallback, but a grounded one:
+        // that is how the files are named.
+        s.id = path.file_stem()?.to_str()?.to_string();
     }
 
-    if s.leer() {
+    if s.is_empty() {
         return None;
     }
 
     Some(s)
 }
 
-pub fn claude_sitzungen() -> Vec<Sitzung> {
-    claude_sitzungen_zu(None)
+pub fn claude_sessions() -> Vec<Session> {
+    claude_sessions_for(None)
 }
 
-/// Mit `kennung` nur die Dateien, deren Pfad sie nennt: Claude benennt das
-/// Protokoll nach der Sitzung (`<kennung>.jsonl`, Unteragenten darunter in
-/// `<kennung>/`). Der Hook meint genau eine Sitzung und las früher trotzdem
-/// alle — auf dem Agenten-Rechner 5,9 GB in rund 3000 Dateien, laenger, als
-/// Claude einem SessionEnd-Hook Zeit laesst („Hook cancelled").
-fn claude_sitzungen_zu(kennung: Option<&str>) -> Vec<Sitzung> {
-    let mut dateien = Vec::new();
+/// With `id`, only the files whose path names it: Claude names the log after
+/// the session (`<id>.jsonl`, subagents below it in `<id>/`). The hook means
+/// exactly one session; reading all files instead took 5.9 GB in about 3000
+/// files on the agent machine — longer than Claude gives a `SessionEnd` hook
+/// ("Hook cancelled").
+fn claude_sessions_for(id: Option<&str>) -> Vec<Session> {
+    let mut files = Vec::new();
 
-    for verzeichnis in claude_verzeichnisse() {
-        jsonl_dateien(&verzeichnis, 3, &mut dateien);
+    for dir in claude_dirs() {
+        jsonl_files(&dir, 3, &mut files);
     }
 
-    dateien
+    files
         .iter()
-        .filter(|p| kennung.is_none_or(|k| p.to_string_lossy().contains(k)))
-        .filter_map(|p| claude_datei(p))
+        .filter(|p| id.is_none_or(|k| p.to_string_lossy().contains(k)))
+        .filter_map(|p| claude_file(p))
         .collect()
 }
 
@@ -394,263 +388,260 @@ fn claude_sitzungen_zu(kennung: Option<&str>) -> Vec<Sitzung> {
 // Codex
 // ---------------------------------------------------------------------------
 
-/// Eine Codex-Sitzungsdatei zusammenfassen.
+/// Sum up one Codex session file.
 ///
-/// **Eine offene Frage, die ehrlich benannt gehört.** Ein `token_usage_record`
-/// führt `usage` UND `turn_token_usage`. Ob `usage` die Summe der Sitzung ist
-/// oder nur dieser Zug, liess sich am 15.10.2026 nicht entscheiden: auf diesem
-/// Rechner hat genau **eine** Datei einen solchen Satz, und die hat genau
-/// einen — beide Felder sind dort gleich.
+/// **An open question, named honestly.** A `token_usage_record` carries
+/// `usage` AND `turn_token_usage`. Whether `usage` is the session total or
+/// only this turn could not be decided: only **one** file here has such a
+/// record, and it has exactly one — both fields are equal there.
 ///
-/// Darum wird das Grössere von beidem genommen: die Summe der Zugwerte und der
-/// letzte `usage`-Stand. Ist `usage` kumulativ, gewinnt es; ist es ein
-/// Zugwert, gewinnt die Summe. Beide Lesarten führen damit zum richtigen
-/// Ergebnis, statt dass eine davon still daneben liegt.
+/// So the larger of the two is taken: the sum of the turn values and the last
+/// `usage` value. If `usage` is cumulative it wins; if it is a turn value the
+/// sum wins. Both readings lead to the right result instead of one of them
+/// being quietly off.
 ///
-/// Sobald hier eine mehrzügige Codex-Sitzung liegt, gehört das nachgemessen und
-/// diese Stelle vereinfacht.
-fn codex_datei(pfad: &Path) -> Option<Sitzung> {
-    codex_lesen(pfad, false)
+/// Once a multi-turn Codex session is at hand, measure again and simplify
+/// this.
+fn codex_file(path: &Path) -> Option<Session> {
+    read_codex(path, false)
 }
 
-fn codex_lesen(pfad: &Path, mit_posten: bool) -> Option<Sitzung> {
-    let text = std::fs::read_to_string(pfad).ok()?;
+fn read_codex(path: &Path, with_entries: bool) -> Option<Session> {
+    let text = std::fs::read_to_string(path).ok()?;
 
-    let mut kennung = String::new();
-    let mut verzeichnis = None;
-    let mut modell = None;
+    let mut id = String::new();
+    let mut dir = None;
+    let mut model = None;
 
-    let (mut summe_ein, mut summe_aus, mut summe_cache, mut summe_schreiben) = (0, 0, 0, 0);
-    let (mut letzt_ein, mut letzt_aus, mut letzt_cache, mut letzt_schreiben) = (0, 0, 0, 0);
-    let mut posten = Vec::new();
+    let (mut sum_in, mut sum_out, mut sum_cache, mut sum_write) = (0, 0, 0, 0);
+    let (mut last_in, mut last_out, mut last_cache, mut last_write) = (0, 0, 0, 0);
+    let mut entries = Vec::new();
 
-    for zeile in text.lines() {
-        let Ok(satz) = serde_json::from_str::<serde_json::Value>(zeile) else {
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
 
-        match satz.get("type").and_then(|v| v.as_str()) {
+        match record.get("type").and_then(|v| v.as_str()) {
             Some("session_meta") => {
-                let p = satz.get("payload").cloned().unwrap_or_default();
+                let p = record.get("payload").cloned().unwrap_or_default();
 
                 if let Some(k) = p.get("id").and_then(|v| v.as_str()) {
-                    kennung = k.to_string();
+                    id = k.to_string();
                 }
                 if let Some(v) = p.get("cwd").and_then(|v| v.as_str()) {
-                    verzeichnis = Some(v.to_string());
+                    dir = Some(v.to_string());
                 }
                 if let Some(m) = p.get("model_provider").and_then(|v| v.as_str()) {
-                    modell = Some(m.to_string());
+                    model = Some(m.to_string());
                 }
             }
             Some("token_usage_record") => {
-                let p = satz.get("payload").cloned().unwrap_or_default();
+                let p = record.get("payload").cloned().unwrap_or_default();
 
-                if kennung.is_empty() {
+                if id.is_empty() {
                     if let Some(k) = p.get("session_id").and_then(|v| v.as_str()) {
-                        kennung = k.to_string();
+                        id = k.to_string();
                     }
                 }
 
-                let lies = |wo: &serde_json::Value, name: &str| -> u64 {
-                    wo.get(name)
+                let read = |from: &serde_json::Value, name: &str| -> u64 {
+                    from.get(name)
                         .and_then(serde_json::Value::as_u64)
                         .unwrap_or(0)
                 };
 
-                if let Some(zug) = p.get("turn_token_usage") {
-                    // `input_tokens` enthaelt bei Codex die gecachten mit —
-                    // anders als bei Claude. Also herausrechnen, sonst zaehlt
-                    // der Cache doppelt.
-                    let roh = lies(zug, "input_tokens");
-                    let gecacht = lies(zug, "cached_input_tokens");
+                if let Some(turn) = p.get("turn_token_usage") {
+                    // Codex's `input_tokens` include the cached ones — unlike
+                    // Claude's. Subtract them, or the cache counts twice.
+                    let raw = read(turn, "input_tokens");
+                    let cached = read(turn, "cached_input_tokens");
 
-                    summe_ein += roh.saturating_sub(gecacht);
-                    summe_cache += gecacht;
-                    summe_schreiben += lies(zug, "cache_write_input_tokens");
-                    summe_aus += lies(zug, "output_tokens");
-                    if mit_posten {
-                        posten.push(Posten {
-                            zeit: satz
+                    sum_in += raw.saturating_sub(cached);
+                    sum_cache += cached;
+                    sum_write += read(turn, "cache_write_input_tokens");
+                    sum_out += read(turn, "output_tokens");
+                    if with_entries {
+                        entries.push(Entry {
+                            time: record
                                 .get("timestamp")
                                 .and_then(|v| v.as_str())
-                                .map_or_default(sekunde),
-                            ein: roh.saturating_sub(gecacht)
-                                + lies(zug, "cache_write_input_tokens"),
-                            aus: lies(zug, "output_tokens"),
-                            cache: gecacht,
-                            dauer_ms: 0,
+                                .map_or_default(to_second),
+                            input: raw.saturating_sub(cached)
+                                + read(turn, "cache_write_input_tokens"),
+                            output: read(turn, "output_tokens"),
+                            cache: cached,
+                            duration_ms: 0,
                         });
                     }
                 }
 
-                if let Some(ges) = p.get("usage") {
-                    let roh = lies(ges, "input_tokens");
-                    let gecacht = lies(ges, "cached_input_tokens");
+                if let Some(total) = p.get("usage") {
+                    let raw = read(total, "input_tokens");
+                    let cached = read(total, "cached_input_tokens");
 
-                    letzt_ein = roh.saturating_sub(gecacht);
-                    letzt_cache = gecacht;
-                    letzt_schreiben = lies(ges, "cache_write_input_tokens");
-                    letzt_aus = lies(ges, "output_tokens");
+                    last_in = raw.saturating_sub(cached);
+                    last_cache = cached;
+                    last_write = read(total, "cache_write_input_tokens");
+                    last_out = read(total, "output_tokens");
                 }
             }
             _ => {}
         }
     }
 
-    if kennung.is_empty() {
+    if id.is_empty() {
         return None;
     }
 
-    let frisch = summe_ein.max(letzt_ein);
-    let schreiben = summe_schreiben.max(letzt_schreiben);
+    let fresh = sum_in.max(last_in);
+    let write = sum_write.max(last_write);
 
-    let s = Sitzung {
-        werkzeug: "codex",
-        kennung,
-        ein: frisch + schreiben,
-        aus: summe_aus.max(letzt_aus),
-        cache: summe_cache.max(letzt_cache),
-        ein_frisch: Some(frisch),
-        cache_schreiben: Some(schreiben),
-        modell,
-        verzeichnis,
-        // Codex fuehrt ein `duration_ms`, aber nicht je Zug und nicht
-        // verlaesslich — bis das gemessen ist, bleibt das Feld leer statt
-        // gefuellt mit etwas Ungeprueftem.
-        dauer_ms: None,
-        posten,
-        datei: Some(pfad.to_path_buf()),
+    let s = Session {
+        tool: "codex",
+        id,
+        input: fresh + write,
+        output: sum_out.max(last_out),
+        cache: sum_cache.max(last_cache),
+        input_fresh: Some(fresh),
+        cache_write: Some(write),
+        model,
+        dir,
+        // Codex keeps a `duration_ms`, but not per turn and not reliably —
+        // until that is measured, the field stays empty rather than filled
+        // with something unchecked.
+        duration_ms: None,
+        entries,
+        file: Some(path.to_path_buf()),
     };
 
-    if s.leer() {
+    if s.is_empty() {
         return None;
     }
 
     Some(s)
 }
 
-pub fn codex_sitzungen() -> Vec<Sitzung> {
-    codex_sitzungen_zu(None)
+pub fn codex_sessions() -> Vec<Session> {
+    codex_sessions_for(None)
 }
 
-/// Wie `claude_sitzungen_zu`: Codex nennt die Sitzung im Dateinamen
-/// (`rollout-<zeit>-<kennung>.jsonl`).
-fn codex_sitzungen_zu(kennung: Option<&str>) -> Vec<Sitzung> {
-    let Ok(heim) = config::heimat() else {
+/// Like `claude_sessions_for`: Codex names the session in the file name
+/// (`rollout-<time>-<id>.jsonl`).
+fn codex_sessions_for(id: Option<&str>) -> Vec<Session> {
+    let Ok(home) = config::heimat() else {
         return Vec::new();
     };
 
-    let mut dateien = Vec::new();
-    // `~/.codex/sessions/JAHR/MONAT/TAG/datei.jsonl` — vier Ebenen.
-    jsonl_dateien(&heim.join(".codex/sessions"), 4, &mut dateien);
+    let mut files = Vec::new();
+    // `~/.codex/sessions/YEAR/MONTH/DAY/file.jsonl` — four levels.
+    jsonl_files(&home.join(".codex/sessions"), 4, &mut files);
 
-    dateien
+    files
         .iter()
-        .filter(|p| kennung.is_none_or(|k| p.to_string_lossy().contains(k)))
-        .filter_map(|p| codex_datei(p))
+        .filter(|p| id.is_none_or(|k| p.to_string_lossy().contains(k)))
+        .filter_map(|p| codex_file(p))
         .collect()
 }
 
 // ---------------------------------------------------------------------------
-// Konto-Merkzettel
+// Account notes
 // ---------------------------------------------------------------------------
 
-fn konten_pfad() -> Result<PathBuf, String> {
+fn accounts_path() -> Result<PathBuf, String> {
     Ok(config::config_dir()?.join("verbrauch-konten.json"))
 }
 
-/// Welches Konto gehoert zu welcher Sitzung?
+/// Which account belongs to which session?
 ///
-/// ## Warum es diesen Merkzettel braucht
+/// ## Why these notes are needed
 ///
-/// Alle imkr-Konten teilen dasselbe Transcript-Verzeichnis
-/// (`~/.claude/projects` ist in jeden Kontoordner hineingelinkt). Aus einer
-/// Protokolldatei allein ist deshalb nicht ableitbar, unter welchem Konto die
-/// Sitzung lief — und das aktuelle Konto auf alle zu stempeln war am
-/// 16.10.2026 schon einmal falsch: 2066 historische Sitzungen bekamen
-/// „alice", obwohl ein Teil unter `team` lief. Siehe {@link konto}.
+/// All imkr accounts share one transcript directory (`~/.claude/projects` is
+/// linked into every account folder). A log file alone therefore cannot tell
+/// which account the session ran under — and stamping the current account on
+/// all of them was wrong once already: 2066 past sessions got one account
+/// although part of them ran under another. See `account`.
 ///
-/// Der Merkzettel loest das, ohne zu raten: Jede Zeile stammt aus einer
-/// MESSUNG — entweder aus dem Hook (dort ist `CLAUDE_CONFIG_DIR` die Wahrheit
-/// ueber DIESE Sitzung) oder aus den Kontoordnern selbst
-/// ({@link `konten_aus_kontoordnern`}).
+/// The notes solve this without guessing: every line comes from a
+/// MEASUREMENT — either from the hook (there `CLAUDE_CONFIG_DIR` is the truth
+/// about THIS session) or from the account folders themselves
+/// (`accounts_from_dirs`).
 ///
-/// Dass der Merkzettel bleibt, ist der halbe Zweck: `lastSessionId` kennt je
-/// Projekt nur die JUENGSTE Sitzung. Was heute dort steht, ist morgen
-/// ueberschrieben. Jeder Lauf legt den heutigen Stand dazu, und damit waechst
-/// die Abdeckung, statt mit jedem Lauf von vorn zu beginnen.
-fn konten_laden() -> BTreeMap<String, String> {
-    let Ok(pfad) = konten_pfad() else {
+/// That the notes persist is half the point: `lastSessionId` knows only the
+/// LATEST session per project. What is there today is overwritten tomorrow.
+/// Every run adds today's state, so coverage grows instead of starting over
+/// with each run.
+fn load_accounts() -> BTreeMap<String, String> {
+    let Ok(path) = accounts_path() else {
         return BTreeMap::new();
     };
 
-    let Ok(text) = std::fs::read_to_string(&pfad) else {
+    let Ok(text) = std::fs::read_to_string(&path) else {
         return BTreeMap::new();
     };
 
     serde_json::from_str(&text).unwrap_or_default()
 }
 
-fn konten_schreiben(konten: &BTreeMap<String, String>) -> Result<(), String> {
-    let pfad = konten_pfad()?;
+fn write_accounts(accounts: &BTreeMap<String, String>) -> Result<(), String> {
+    let path = accounts_path()?;
 
-    if let Some(ordner) = pfad.parent() {
-        std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} cannot be created: {e}", ordner.display()))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("{} cannot be created: {e}", dir.display()))?;
     }
 
-    let text = serde_json::to_string_pretty(konten)
+    let text = serde_json::to_string_pretty(accounts)
         .map_err(|e| format!("Account notes are not writable: {e}"))?;
 
-    std::fs::write(&pfad, format!("{text}\n"))
-        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))
+    std::fs::write(&path, format!("{text}\n"))
+        .map_err(|e| format!("{} is not writable: {e}", path.display()))
 }
 
-/// Die Kontoordner von Claude Code auf diesem Rechner.
+/// Claude Code's account folders on this machine.
 ///
-/// Der Standardordner gehoert ausdruecklich dazu. Auf dem Agenten-Rechner ist
-/// `~/.claude` nicht „kein Konto", sondern ein angemeldetes — und es war der
-/// groesste blinde Fleck der Auswertung: 57 Sitzungen mit 28 M Ausgabe-Token
-/// in sieben Tagen, keiner Person und keinem Konto zugeordnet.
-fn kontoordner(heim: &Path) -> Vec<PathBuf> {
-    let mut ordner = vec![heim.join(".claude")];
+/// The default folder explicitly belongs to them. On the agent machine
+/// `~/.claude` is not "no account" but a signed-in one — and it was the
+/// biggest blind spot of the evaluation: 57 sessions with 28 M output tokens
+/// in seven days, assigned to no person and no account.
+fn account_dirs(home: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![home.join(".claude")];
 
-    let imkr = heim.join(".local/state/imkr/accounts/claude");
+    let imkr = home.join(".local/state/imkr/accounts/claude");
 
-    if let Ok(eintraege) = std::fs::read_dir(&imkr) {
-        let mut weitere: Vec<PathBuf> = eintraege
+    if let Ok(entries) = std::fs::read_dir(&imkr) {
+        let mut more: Vec<PathBuf> = entries
             .filter_map(std::result::Result::ok)
             .map(|e| e.path())
             .filter(|p| p.is_dir())
             .collect();
-        weitere.sort();
-        ordner.extend(weitere);
+        more.sort();
+        dirs.extend(more);
     }
 
-    ordner
+    dirs
 }
 
-/// Wie das Konto eines Ordners heisst — aus der Anmeldung, nicht aus dem Pfad.
+/// The account name of a folder — from the sign-in, not from the path.
 ///
-/// `oauthAccount.emailAddress` in `.claude.json` nennt, wer angemeldet ist.
-/// Der Teil vor dem `@` ist genau der Name, den `imkr` fuehrt
-/// (`alice@…` → `alice`) — und er stimmt auch fuer den
-/// Standardordner, der keinen Kontonamen im Pfad hat.
+/// `oauthAccount.emailAddress` in `.claude.json` names who is signed in. The
+/// part before the `@` is exactly the name `imkr` uses (`alice@…` → `alice`)
+/// — and it is right for the default folder too, which has no account name in
+/// its path.
 ///
-/// Bewusst nicht der Ordnername: Der stimmt bei imkr-Ordnern zufaellig und beim
-/// Standardordner gar nicht (`.claude` ist kein Konto).
-fn konto_des_ordners(ordner: &Path) -> Option<String> {
-    let daten = kontodatei(ordner)?;
+/// Deliberately not the folder name: it matches by chance for imkr folders
+/// and not at all for the default folder (`.claude` is no account).
+fn account_of_dir(dir: &Path) -> Option<String> {
+    let data = account_file(dir)?;
 
-    let adresse = daten
+    let address = data
         .get("oauthAccount")?
         .get("emailAddress")?
         .as_str()?
         .trim()
         .to_lowercase();
 
-    let name = adresse.split('@').next()?.trim().to_string();
+    let name = address.split('@').next()?.trim().to_string();
 
     if name.is_empty() {
         None
@@ -659,32 +650,29 @@ fn konto_des_ordners(ordner: &Path) -> Option<String> {
     }
 }
 
-/// Die `.claude.json` eines Kontoordners — und sie liegt an ZWEI Orten.
+/// The `.claude.json` of an account folder — and it lives in TWO places.
 ///
-/// Bei einem imkr-Kontoordner (`CLAUDE_CONFIG_DIR` gesetzt) liegt sie IM Ordner:
-/// `…/accounts/claude/alice/.claude.json`. Beim Standardordner `~/.claude`
-/// liegt sie DANEBEN: `~/.claude.json`.
+/// For an imkr account folder (`CLAUDE_CONFIG_DIR` set) it is INSIDE the
+/// folder: `…/accounts/claude/alice/.claude.json`. For the default folder
+/// `~/.claude` it is NEXT TO it: `~/.claude.json`.
 ///
-/// Am 29.10.2026 genau daran gescheitert: Der Merkzettel suchte nur im Ordner
-/// und fand das Standardkonto nicht — also ausgerechnet das, das den groessten
-/// blinden Fleck ausmacht (auf dem Agenten-Rechner ist `~/.claude` bei bob
-/// angemeldet, mit 2798 Verbrauchszeilen ohne Zuordnung). Die Funktion sah
-/// richtig aus, weil sie fuer die imkr-Ordner stimmte.
-fn kontodatei(ordner: &Path) -> Option<serde_json::Value> {
-    let mut orte = vec![ordner.join(".claude.json")];
+/// Looking only inside the folder missed the default account — the very one
+/// with the biggest blind spot (on the agent machine 2798 usage rows without
+/// an account). The function looked right because it was right for the imkr
+/// folders.
+fn account_file(dir: &Path) -> Option<serde_json::Value> {
+    let mut places = vec![dir.join(".claude.json")];
 
-    // `~/.claude` → `~/.claude.json`. Aus dem Ordner selbst abgeleitet, nicht
-    // aus HOME: so stimmt es auch fuer einen Testordner.
-    if let (Some(name), Some(eltern)) =
-        (ordner.file_name().and_then(|n| n.to_str()), ordner.parent())
-    {
-        orte.push(eltern.join(format!("{name}.json")));
+    // `~/.claude` → `~/.claude.json`. Derived from the folder itself, not
+    // from HOME: that way it is right for a test folder too.
+    if let (Some(name), Some(parent)) = (dir.file_name().and_then(|n| n.to_str()), dir.parent()) {
+        places.push(parent.join(format!("{name}.json")));
     }
 
-    for ort in orte {
-        if let Ok(text) = std::fs::read_to_string(&ort) {
-            if let Ok(daten) = serde_json::from_str::<serde_json::Value>(&text) {
-                return Some(daten);
+    for place in places {
+        if let Ok(text) = std::fs::read_to_string(&place) {
+            if let Ok(data) = serde_json::from_str::<serde_json::Value>(&text) {
+                return Some(data);
             }
         }
     }
@@ -692,50 +680,49 @@ fn kontodatei(ordner: &Path) -> Option<serde_json::Value> {
     None
 }
 
-/// Sitzung → Konto, gelesen aus den Kontoordnern.
+/// Session → account, read from the account folders.
 ///
-/// Claude Code haelt je Projekt die juengste Sitzung in
-/// `projects.<pfad>.lastSessionId` — und zwar im Ordner des Kontos, unter dem
-/// sie lief. Das ist der einzige Ort, an dem die Zuordnung nach dem Lauf noch
-/// steht.
+/// Claude Code keeps the latest session per project in
+/// `projects.<path>.lastSessionId` — in the folder of the account it ran
+/// under. That is the only place where the mapping is still on record after
+/// the run.
 ///
-/// **Taucht eine Sitzung unter ZWEI Konten auf, wird sie weggelassen.** Das
-/// sollte nicht vorkommen; wenn doch, ist die Zuordnung unklar, und eine
-/// unklare gehoert nicht in eine Auswertung. Eine Luecke sieht man, eine
-/// falsche Zuordnung nicht.
-fn konten_aus_kontoordnern(heim: &Path) -> BTreeMap<String, String> {
-    let mut gefunden: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+/// **A session that shows up under TWO accounts is left out.** That should
+/// not happen; if it does, the mapping is unclear, and an unclear one does
+/// not belong in an evaluation. A gap is visible, a wrong mapping is not.
+fn accounts_from_dirs(home: &Path) -> BTreeMap<String, String> {
+    let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
-    for ordner in kontoordner(heim) {
-        let Some(konto) = konto_des_ordners(&ordner) else {
+    for dir in account_dirs(home) {
+        let Some(account) = account_of_dir(&dir) else {
             continue;
         };
 
-        let Some(daten) = kontodatei(&ordner) else {
+        let Some(data) = account_file(&dir) else {
             continue;
         };
 
-        let Some(projekte) = daten.get("projects").and_then(|p| p.as_object()) else {
+        let Some(projects) = data.get("projects").and_then(|p| p.as_object()) else {
             continue;
         };
 
-        for (_pfad, eintrag) in projekte {
-            if let Some(sitzung) = eintrag.get("lastSessionId").and_then(|s| s.as_str()) {
-                if !sitzung.trim().is_empty() {
-                    gefunden
-                        .entry(format!("claude:{}", sitzung.trim()))
+        for (_path, entry) in projects {
+            if let Some(session) = entry.get("lastSessionId").and_then(|s| s.as_str()) {
+                if !session.trim().is_empty() {
+                    found
+                        .entry(format!("claude:{}", session.trim()))
                         .or_default()
-                        .insert(konto.clone());
+                        .insert(account.clone());
                 }
             }
         }
     }
 
-    gefunden
+    found
         .into_iter()
-        .filter_map(|(schluessel, konten)| {
-            if konten.len() == 1 {
-                konten.into_iter().next().map(|k| (schluessel, k))
+        .filter_map(|(key, accounts)| {
+            if accounts.len() == 1 {
+                accounts.into_iter().next().map(|k| (key, k))
             } else {
                 None
             }
@@ -744,38 +731,38 @@ fn konten_aus_kontoordnern(heim: &Path) -> BTreeMap<String, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Melden
+// Reporting
 // ---------------------------------------------------------------------------
 
-pub fn alle_sitzungen() -> Vec<Sitzung> {
-    let mut alle = claude_sitzungen();
-    alle.extend(codex_sitzungen());
-    alle
+pub fn all_sessions() -> Vec<Session> {
+    let mut all = claude_sessions();
+    all.extend(codex_sessions());
+    all
 }
 
-/// Die Sitzungen mit der Kennung `kennung` — nur deren Dateien gelesen.
-pub fn sitzungen_zu(kennung: &str) -> Vec<Sitzung> {
-    let mut alle = claude_sitzungen_zu(Some(kennung));
-    alle.extend(codex_sitzungen_zu(Some(kennung)));
-    alle.retain(|s| s.kennung == kennung);
-    alle
+/// The sessions with id `id` — only their files are read.
+pub fn sessions_for(id: &str) -> Vec<Session> {
+    let mut all = claude_sessions_for(Some(id));
+    all.extend(codex_sessions_for(Some(id)));
+    all.retain(|s| s.id == id);
+    all
 }
 
-/// Welche Sitzungen haben sich seit der letzten Meldung geändert?
-pub fn offene(alle: &[Sitzung], stand: &BTreeMap<String, String>) -> Vec<Sitzung> {
-    alle.iter()
-        .filter(|s| stand.get(&s.schluessel()) != Some(&s.fingerabdruck()))
+/// Which sessions changed since the last report?
+pub fn pending(all: &[Session], state: &BTreeMap<String, String>) -> Vec<Session> {
+    all.iter()
+        .filter(|s| state.get(&s.key()) != Some(&s.fingerprint()))
         .cloned()
         .collect()
 }
 
-/// Was imkr ueber eine Sitzung weiss, das im Protokoll nicht steht:
-/// in welcher imkr-Sitzung sie lief, wer die gestartet hat, ob es ein Keeper
-/// ist — und unter welchem Konto sie von wann bis wann lief, auch ueber einen
-/// Kontowechsel im selben Gespraech hinweg. imkr schreibt das je Sitzung nach
-/// `~/.local/state/imkr/agent-sessions/<kennung>.json`.
+/// What imkr knows about a session that is not in the log: which imkr session
+/// it ran in, who started it, whether it is a keeper — and under which account
+/// it ran from when to when, across an account switch in the same
+/// conversation too. imkr writes this per session to
+/// `~/.local/state/imkr/agent-sessions/<id>.json`.
 #[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
-pub struct ImkrSitzung {
+pub struct ImkrSession {
     #[serde(default)]
     pub agent: String,
     #[serde(default)]
@@ -785,180 +772,178 @@ pub struct ImkrSitzung {
     #[serde(default)]
     pub started: String,
     #[serde(default)]
-    pub accounts: Vec<ImkrStrecke>,
+    pub accounts: Vec<ImkrSpan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, serde::Deserialize)]
-pub struct ImkrStrecke {
+pub struct ImkrSpan {
     pub account: String,
     pub from: String,
     #[serde(default)]
     pub until: Option<String>,
 }
 
-/// imkrs Aufzeichnung der Sitzung `kennung`, falls es eine gibt.
-fn imkr_sitzung(kennung: &str) -> Option<ImkrSitzung> {
-    let gueltig = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
-    if kennung.is_empty() || kennung.starts_with('.') || !kennung.chars().all(gueltig) {
+/// imkr's record of session `id`, if there is one.
+fn imkr_session(id: &str) -> Option<ImkrSession> {
+    let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    if id.is_empty() || id.starts_with('.') || !id.chars().all(valid) {
         return None;
     }
-    let basis = match std::env::var_os("XDG_STATE_HOME") {
+    let base = match std::env::var_os("XDG_STATE_HOME") {
         Some(d) => PathBuf::from(d),
         None => config::heimat().ok()?.join(".local/state"),
     };
-    let text = std::fs::read_to_string(
-        basis
-            .join("imkr/agent-sessions")
-            .join(format!("{kennung}.json")),
-    )
-    .ok()?;
+    let text = std::fs::read_to_string(base.join("imkr/agent-sessions").join(format!("{id}.json")))
+        .ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// Der Endstand je Konto: jede Zaehlung gehoert zu der Strecke, in deren
-/// Zeit sie faellt. Was vor der ersten Strecke liegt (imkr sah die Sitzung
-/// erst beim ersten Hook), zaehlt zur ersten; was nach der letzten, zur
-/// letzten. So ist die Summe der Abschnitte genau die der Posten.
-fn abschnitte(s: &Sitzung, imkr: &ImkrSitzung) -> Vec<serde_json::Value> {
+/// The total per account: each count belongs to the span its time falls
+/// into. What lies before the first span (imkr only saw the session at the
+/// first hook) counts toward the first; what lies after the last, toward the
+/// last. So the sum of the segments is exactly that of the entries.
+fn segments(s: &Session, imkr: &ImkrSession) -> Vec<serde_json::Value> {
     if imkr.accounts.is_empty() {
         return Vec::new();
     }
-    let mut summen = vec![Posten::default(); imkr.accounts.len()];
-    for p in &s.posten {
-        let stelle = imkr
+    let mut sums = vec![Entry::default(); imkr.accounts.len()];
+    for p in &s.entries {
+        let index = imkr
             .accounts
             .iter()
-            .rposition(|strecke| sekunde(&strecke.from) <= p.zeit)
+            .rposition(|span| to_second(&span.from) <= p.time)
             .unwrap_or(0);
-        let summe = &mut summen[stelle];
-        summe.ein += p.ein;
-        summe.aus += p.aus;
-        summe.cache += p.cache;
-        summe.dauer_ms += p.dauer_ms;
+        let sum = &mut sums[index];
+        sum.input += p.input;
+        sum.output += p.output;
+        sum.cache += p.cache;
+        sum.duration_ms += p.duration_ms;
     }
     imkr.accounts
         .iter()
-        .zip(summen)
-        .map(|(strecke, summe)| {
+        .zip(sums)
+        .map(|(span, sum)| {
             let mut a = serde_json::json!({
-                "konto": strecke.account.to_lowercase(),
-                "ab": strecke.from,
-                "ein": summe.ein,
-                "aus": summe.aus,
-                "cache": summe.cache,
+                "konto": span.account.to_lowercase(),
+                "ab": span.from,
+                "ein": sum.input,
+                "aus": sum.output,
+                "cache": sum.cache,
             });
-            if let Some(bis) = &strecke.until {
-                a["bis"] = bis.clone().into();
+            if let Some(until) = &span.until {
+                a["bis"] = until.clone().into();
             }
-            if summe.dauer_ms > 0 {
-                a["dauer_ms"] = summe.dauer_ms.into();
+            if sum.duration_ms > 0 {
+                a["dauer_ms"] = sum.duration_ms.into();
             }
             a
         })
         .collect()
 }
 
-fn nutzlast(s: &Sitzung, konto: Option<&str>) -> serde_json::Value {
-    nutzlast_mit(s, konto, imkr_sitzung(&s.kennung).as_ref())
+fn payload(s: &Session, account: Option<&str>) -> serde_json::Value {
+    payload_with(s, account, imkr_session(&s.id).as_ref())
 }
 
-/// Die Meldung, mit dem, was imkr ueber die Sitzung weiss. Mit
-/// Abschnitten ist die Summe oben die der Abschnitte (Regel 3 des Vertrags)
-/// und `konto` faellt weg: die Abschnitte nennen es je Strecke.
-fn nutzlast_mit(s: &Sitzung, konto: Option<&str>, imkr: Option<&ImkrSitzung>) -> serde_json::Value {
-    let mut argumente = serde_json::json!({
-        "werkzeug": s.werkzeug,
-        "sitzung": s.kennung,
-        "ein": s.ein,
-        "aus": s.aus,
+/// The report, with what imkr knows about the session. With segments, the
+/// total at the top is the sum of the segments (rule 3 of the contract) and
+/// `konto` is dropped: the segments name it per span.
+fn payload_with(
+    s: &Session,
+    account: Option<&str>,
+    imkr: Option<&ImkrSession>,
+) -> serde_json::Value {
+    let mut arguments = serde_json::json!({
+        "werkzeug": s.tool,
+        "sitzung": s.id,
+        "ein": s.input,
+        "aus": s.output,
         "cache": s.cache,
     });
 
-    let mut setzen = |name: &str, wert: serde_json::Value| {
-        if !wert.is_null() {
-            argumente[name] = wert;
+    let mut set = |name: &str, value: serde_json::Value| {
+        if !value.is_null() {
+            arguments[name] = value;
         }
     };
 
-    setzen("ein_frisch", s.ein_frisch.into());
-    setzen("cache_schreiben", s.cache_schreiben.into());
-    setzen("dauer_ms", s.dauer_ms.filter(|d| *d > 0).into());
-    setzen("modell", s.modell.clone().into());
-    setzen("verzeichnis", s.verzeichnis.clone().into());
-    // Die Posten werden erst hier gelesen, und nur fuer Sitzungen, ueber die
-    // imkr etwas weiss.
-    let mit_posten = match (imkr, &s.datei) {
-        (Some(_), Some(datei)) if s.posten.is_empty() => match s.werkzeug {
-            "claude" => claude_lesen(datei, true),
-            "codex" => codex_lesen(datei, true),
+    set("ein_frisch", s.input_fresh.into());
+    set("cache_schreiben", s.cache_write.into());
+    set("dauer_ms", s.duration_ms.filter(|d| *d > 0).into());
+    set("modell", s.model.clone().into());
+    set("verzeichnis", s.dir.clone().into());
+    // The entries are read only here, and only for sessions imkr knows about.
+    let with_entries = match (imkr, &s.file) {
+        (Some(_), Some(file)) if s.entries.is_empty() => match s.tool {
+            "claude" => read_claude(file, true),
+            "codex" => read_codex(file, true),
             _ => None,
         },
         _ => None,
     };
-    let s = mit_posten.as_ref().unwrap_or(s);
-    let teile = imkr.map_or_default(|i| abschnitte(s, i));
-
-    if teile.is_empty() {
-        setzen("konto", konto.map(str::to_string).into());
+    let s = with_entries.as_ref().unwrap_or(s);
+    let parts = imkr.map_or_default(|i| segments(s, i));
+    if parts.is_empty() {
+        set("konto", account.map(str::to_string).into());
     } else {
-        let summe = |feld: &str| {
-            teile
+        let sum = |field: &str| {
+            parts
                 .iter()
-                .map(|t| t[feld].as_u64().unwrap_or(0))
+                .map(|t| t[field].as_u64().unwrap_or(0))
                 .sum::<u64>()
         };
-        setzen("ein", summe("ein").into());
-        setzen("aus", summe("aus").into());
-        setzen("cache", summe("cache").into());
-        setzen("abschnitte", teile.into());
+        set("ein", sum("ein").into());
+        set("aus", sum("aus").into());
+        set("cache", sum("cache").into());
+        set("abschnitte", parts.into());
     }
 
     if let Some(i) = imkr {
-        setzen(
+        set(
             "agent",
             Some(i.agent.clone()).filter(|a| !a.is_empty()).into(),
         );
-        setzen("auftraggeber", i.by.clone().into());
-        setzen("keeper", i.keeper.into());
-        setzen(
+        set("auftraggeber", i.by.clone().into());
+        set("keeper", i.keeper.into());
+        set(
             "aktiv_ab",
             Some(i.started.clone()).filter(|a| !a.is_empty()).into(),
         );
     }
 
-    argumente
+    arguments
 }
 
-/// Marke, an der unser Hook wiedererkannt wird.
+/// Marker our hook is recognised by.
 ///
-/// Ohne eine Marke liesse sich beim Entfernen nicht sagen, welcher Eintrag
-/// unserer ist — und ein Entferner, der alles wegraeumt, nimmt fremde Hooks
-/// mit. Auf diesem Rechner haengt an `SessionEnd` bereits imkr.
-const HOOK_MARKE: &str = "verbrauch melden --vom-hook";
+/// Without a marker, removal could not tell which entry is ours — and a
+/// remover that clears everything takes other hooks with it. imkr already
+/// hangs on `SessionEnd` here.
+const HOOK_MARKER: &str = "verbrauch melden --vom-hook";
 
-fn hook_befehl() -> String {
-    format!("ai-brain-harness {HOOK_MARKE} --still --grenze 5")
+fn hook_command() -> String {
+    format!("ai-brain-harness {HOOK_MARKER} --still --grenze 5")
 }
 
-fn einstellungen_pfad() -> Result<PathBuf, String> {
+fn settings_path() -> Result<PathBuf, String> {
     Ok(config::heimat()?.join(".claude/settings.json"))
 }
 
-/// Trägt den SessionEnd-Hook ein — **neben** die vorhandenen.
+/// Registers the `SessionEnd` hook — **next to** the existing ones.
 ///
-/// **Warum ausdrücklich und nicht über `sync`.** Ein Hook läuft bei jedem
-/// Sitzungsende mit; so etwas gehört nicht still eingerichtet. Deshalb ein
-/// eigener Befehl, den man aufruft, und eine Ansage, was er tut.
-fn hook_einrichten() -> Result<(), String> {
-    let pfad = einstellungen_pfad()?;
+/// **Why explicitly and not through `sync`.** A hook runs at every session
+/// end; such a thing must not be set up quietly. Hence a command of its own
+/// that one calls, and a notice of what it does.
+fn install_hook() -> Result<(), String> {
+    let path = settings_path()?;
 
-    let text = std::fs::read_to_string(&pfad)
-        .map_err(|e| format!("{} is not readable: {e}", pfad.display()))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{} is not readable: {e}", path.display()))?;
 
-    let mut wert: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", pfad.display()))?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
 
-    let liste = wert
+    let list = value
         .as_object_mut()
         .ok_or_else(|| "The settings are not an object.".to_string())?
         .entry("hooks")
@@ -970,41 +955,41 @@ fn hook_einrichten() -> Result<(), String> {
         .as_array_mut()
         .ok_or_else(|| "`SessionEnd` is not a list.".to_string())?;
 
-    if text.contains(HOOK_MARKE) {
+    if text.contains(HOOK_MARKER) {
         println!("The hook is already registered.");
         return Ok(());
     }
 
-    let vorhanden = liste.len();
+    let existing = list.len();
 
-    liste.push(serde_json::json!({
+    list.push(serde_json::json!({
         "matcher": "*",
         "hooks": [{
             "type": "command",
-            "command": hook_befehl(),
-            // Knapp halten: ein Hook, der am Sitzungsende haengt, haelt den
-            // Menschen auf. Was er nicht schafft, holt der naechste
-            // nachholende Lauf.
+            "command": hook_command(),
+            // Keep it short: a hook that hangs at session end holds the
+            // person up. What it does not finish, the next catch-up run
+            // picks up.
             "timeout": 20
         }]
     }));
 
-    // Vorher sichern. Diese Datei traegt fremde Hooks; ein kaputter Schreibzug
-    // legte imkrs Zustandsmeldung lahm, und das faellt erst viel spaeter auf.
-    let sicherung = pfad.with_extension("json.vor-verbrauch");
-    std::fs::write(&sicherung, &text)
-        .map_err(|e| format!("{} is not writable: {e}", sicherung.display()))?;
+    // Back up first. This file carries other hooks; a broken write would
+    // disable imkr's status report, and that is noticed only much later.
+    let backup = path.with_extension("json.vor-verbrauch");
+    std::fs::write(&backup, &text)
+        .map_err(|e| format!("{} is not writable: {e}", backup.display()))?;
 
-    let neu = serde_json::to_string_pretty(&wert)
+    let new = serde_json::to_string_pretty(&value)
         .map_err(|e| format!("Settings are not writable: {e}"))?;
 
-    std::fs::write(&pfad, format!("{neu}\n"))
-        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))?;
+    std::fs::write(&path, format!("{new}\n"))
+        .map_err(|e| format!("{} is not writable: {e}", path.display()))?;
 
     println!("SessionEnd hook registered.");
-    println!("  Command  : {}", hook_befehl());
-    println!("  Alongside: {vorhanden} existing entries were kept");
-    println!("  Backup   : {}", sicherung.display());
+    println!("  Command  : {}", hook_command());
+    println!("  Alongside: {existing} existing entries were kept");
+    println!("  Backup   : {}", backup.display());
     println!();
     println!("At session end the hook reports ONLY the ending session — and it is");
     println!("the only way that knows the account it ran under.");
@@ -1012,16 +997,16 @@ fn hook_einrichten() -> Result<(), String> {
     Ok(())
 }
 
-fn hook_entfernen() -> Result<(), String> {
-    let pfad = einstellungen_pfad()?;
+fn remove_hook() -> Result<(), String> {
+    let path = settings_path()?;
 
-    let text = std::fs::read_to_string(&pfad)
-        .map_err(|e| format!("{} is not readable: {e}", pfad.display()))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("{} is not readable: {e}", path.display()))?;
 
-    let mut wert: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", pfad.display()))?;
+    let mut value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
 
-    let Some(liste) = wert
+    let Some(list) = value
         .pointer_mut("/hooks/SessionEnd")
         .and_then(|v| v.as_array_mut())
     else {
@@ -1029,30 +1014,30 @@ fn hook_entfernen() -> Result<(), String> {
         return Ok(());
     };
 
-    let vorher = liste.len();
+    let before = list.len();
 
-    // Nur unseren. Erkennungszeichen ist die Marke, nicht die Position.
-    liste.retain(|eintrag| !eintrag.to_string().contains(HOOK_MARKE));
+    // Only ours. It is recognised by the marker, not by position.
+    list.retain(|entry| !entry.to_string().contains(HOOK_MARKER));
 
-    if liste.len() == vorher {
+    if list.len() == before {
         println!("Our hook was not registered — nothing changed.");
         return Ok(());
     }
 
-    let geblieben = liste.len();
+    let kept = list.len();
 
-    let neu = serde_json::to_string_pretty(&wert)
+    let new = serde_json::to_string_pretty(&value)
         .map_err(|e| format!("Settings are not writable: {e}"))?;
 
-    std::fs::write(&pfad, format!("{neu}\n"))
-        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))?;
+    std::fs::write(&path, format!("{new}\n"))
+        .map_err(|e| format!("{} is not writable: {e}", path.display()))?;
 
-    println!("Hook removed. {geblieben} other entries were kept.");
+    println!("Hook removed. {kept} other entries were kept.");
 
     Ok(())
 }
 
-const HILFE: &str = "\
+const HELP: &str = "\
 ai-brain-harness usage — report tokens and time of this machine's sessions
 
   usage report [--show]   Send sessions not yet reported to AI Brain
@@ -1074,14 +1059,20 @@ Options:
 
 pub fn verwalten(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("melden") => melden(args),
-        Some("zeigen") => zeigen(args),
-        Some("aus") => abschalten(),
-        Some("an") => einschalten(),
-        Some("stand") => stand_zeigen(),
+        Some("melden") => report(args),
+        Some("zeigen") => {
+            show(args);
+            Ok(())
+        }
+        Some("aus") => turn_off(),
+        Some("an") => turn_on(),
+        Some("stand") => {
+            show_state();
+            Ok(())
+        }
         Some("hook") => match args.get(1).map(String::as_str) {
-            Some("ein" | "einrichten") => hook_einrichten(),
-            Some("aus" | "entfernen") => hook_entfernen(),
+            Some("ein" | "einrichten") => install_hook(),
+            Some("aus" | "entfernen") => remove_hook(),
             _ => {
                 println!("usage hook install — register the SessionEnd hook");
                 println!("usage hook remove  — remove it again");
@@ -1089,21 +1080,21 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
             }
         },
         _ => {
-            print!("{HILFE}");
+            print!("{HELP}");
             Ok(())
         }
     }
 }
 
-fn abschalten() -> Result<(), String> {
-    let pfad = schalter_pfad()?;
+fn turn_off() -> Result<(), String> {
+    let path = off_switch_path()?;
 
-    if let Some(ordner) = pfad.parent() {
-        let _ = std::fs::create_dir_all(ordner);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
 
-    std::fs::write(&pfad, "Usage is not recorded on this machine.\n")
-        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))?;
+    std::fs::write(&path, "Usage is not recorded on this machine.\n")
+        .map_err(|e| format!("{} is not writable: {e}", path.display()))?;
 
     println!("Usage recording is OFF on this machine.");
     println!("Nothing is read or reported any more.");
@@ -1112,12 +1103,12 @@ fn abschalten() -> Result<(), String> {
     Ok(())
 }
 
-fn einschalten() -> Result<(), String> {
-    let pfad = schalter_pfad()?;
+fn turn_on() -> Result<(), String> {
+    let path = off_switch_path()?;
 
-    if pfad.exists() {
-        std::fs::remove_file(&pfad)
-            .map_err(|e| format!("{} cannot be removed: {e}", pfad.display()))?;
+    if path.exists() {
+        std::fs::remove_file(&path)
+            .map_err(|e| format!("{} cannot be removed: {e}", path.display()))?;
     }
 
     println!("Usage recording is ON on this machine.");
@@ -1125,30 +1116,28 @@ fn einschalten() -> Result<(), String> {
     Ok(())
 }
 
-fn stand_zeigen() -> Result<(), String> {
-    let stand = stand_laden();
+fn show_state() {
+    let state = load_state();
 
-    if stand.is_empty() {
+    if state.is_empty() {
         println!("Nothing reported yet.");
-        return Ok(());
+        return;
     }
 
-    println!("Last reported ({} sessions):", stand.len());
+    println!("Last reported ({} sessions):", state.len());
     println!();
 
-    for (schluessel, abdruck) in stand.iter().take(30) {
-        println!("  {schluessel}  →  {abdruck}");
+    for (key, fingerprint) in state.iter().take(30) {
+        println!("  {key}  →  {fingerprint}");
     }
 
-    if stand.len() > 30 {
+    if state.len() > 30 {
         println!();
-        println!("… and {} more.", stand.len() - 30);
+        println!("… and {} more.", state.len() - 30);
     }
-
-    Ok(())
 }
 
-fn grenze(args: &[String]) -> usize {
+fn limit(args: &[String]) -> usize {
     args.iter()
         .position(|a| a == "--grenze")
         .and_then(|i| args.get(i + 1))
@@ -1156,77 +1145,72 @@ fn grenze(args: &[String]) -> usize {
         .unwrap_or(50)
 }
 
-/// Das Konto, unter dem die gemeldete Sitzung lief.
+/// The account the reported session ran under.
 ///
-/// **Nur fuer die Sitzung, um die es geht.** `CLAUDE_CONFIG_DIR` sagt, in
-/// welchem Konto DIESER Lauf steckt — nicht, in welchem eine Sitzung von
-/// vorgestern lief. Ein nachholender Lauf meldet viele Sitzungen, und sie
-/// stammen aus verschiedenen Konten; das aktuelle auf alle zu stempeln ist
-/// schlimmer als die Luecke, weil es wie eine Messung aussieht.
+/// **Only for the session in question.** `CLAUDE_CONFIG_DIR` says which
+/// account THIS run is in — not which one a session from two days ago ran
+/// in. A catch-up run reports many sessions from different accounts; stamping
+/// the current one on all of them is worse than the gap, because it looks
+/// like a measurement. That happened once: a catch-up run wrote one account
+/// on 2066 past sessions, part of which ran under another. So the account now
+/// depends on a SPECIFIC session being meant — and that is only the case in
+/// the hook.
 ///
-/// Am 16.10.2026 genau so passiert: der erste Nachhol-Lauf schrieb „alice"
-/// auf 2066 historische Sitzungen, obwohl ein Teil davon unter `team`
-/// lief. Darum haengt das Konto jetzt daran, dass eine BESTIMMTE Sitzung
-/// gemeint ist — und das ist nur im Hook der Fall.
-///
-/// **Nachtrag vom 29.10.2026:** Hier stand bis dahin nur der Satz oben, und er
-/// liest sich wie „nachholend gibt es nie ein Konto". Das gilt fuer DIESE
-/// Funktion weiter, aber nicht mehr fuer die Meldung: Ein nachholender Lauf
-/// holt das Konto jeder Sitzung einzeln aus {@link `konten_laden`}. Was hier
-/// `None` liefert, ist also nicht das Ende der Zuordnung, sondern ihr Anfang —
-/// der Merkzettel entscheidet danach, und auch er raet nicht.
-fn konto(args: &[String], gemeinte: Option<&str>) -> Option<String> {
-    if let Some(genannt) = args
+/// This does not mean a catch-up run never has an account: the report fetches
+/// each session's account from the notes (`load_accounts`). `None` here is
+/// not the end of the mapping but its start — the notes decide after this,
+/// and they do not guess either.
+fn account(args: &[String], meant: Option<&str>) -> Option<String> {
+    if let Some(named) = args
         .iter()
         .position(|a| a == "--konto")
         .and_then(|i| args.get(i + 1))
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
     {
-        return Some(genannt);
+        return Some(named);
     }
 
-    // Ohne benannte Sitzung ist das hier ein nachholender Lauf — dann bleibt
-    // das Konto leer. Es ist aus den Protokollen nicht ableitbar, weil alle
-    // Konten dasselbe Transcript-Verzeichnis benutzen.
-    gemeinte?;
+    // Without a named session this is a catch-up run — then the account stays
+    // empty. It cannot be derived from the logs, because all accounts use the
+    // same transcript directory.
+    meant?;
 
     let name = crate::konto::aktuelles(&BTreeMap::new());
 
     if name == "default" {
-        // „Standard" heisst nur, dass kein Kontoordner im Pfad steht — nicht,
-        // dass niemand angemeldet ist. Auf dem Agenten-Rechner ist `~/.claude`
-        // ein angemeldetes Konto (bob), und es war der groesste blinde
-        // Fleck der Auswertung: 57 Sitzungen mit 28 M Ausgabe-Token in sieben
-        // Tagen ohne jede Zuordnung. Die Anmeldung selbst sagt, wer es ist.
-        let ordner = crate::konto::konfigurationsordner(&BTreeMap::new())?;
+        // "Default" only means no account folder is in the path — not that
+        // nobody is signed in. On the agent machine `~/.claude` is a
+        // signed-in account, and it was the biggest blind spot of the
+        // evaluation: 57 sessions with 28 M output tokens in seven days
+        // without any mapping. The sign-in itself says who it is.
+        let dir = crate::konto::konfigurationsordner(&BTreeMap::new())?;
 
-        return konto_des_ordners(Path::new(&ordner));
+        return account_of_dir(Path::new(&dir));
     }
 
-    // `claude:alice` → `alice`. Das Werkzeug steht schon in einem
-    // eigenen Feld; es hier zu wiederholen machte die Auswertung unleserlich.
+    // `claude:alice` → `alice`. The tool has a field of its own already;
+    // repeating it here made the evaluation hard to read.
     Some(name.rsplit(':').next().unwrap_or(&name).to_string())
 }
 
-/// Die Sitzung, um die es geht — genannt oder aus der Hook-Eingabe.
+/// The session in question — named, or from the hook input.
 ///
-/// Claude reicht einem Hook sein JSON auf stdin (so macht es auch
-/// `no-host-dev-server.sh` mit `jq`). Darin steht die Kennung der Sitzung, die
-/// gerade endet. Ohne sie wuerde der Hook bei jedem Sitzungsende ALLE offenen
-/// Sitzungen melden — auf diesem Rechner waren das beim ersten Lauf 2047.
+/// Claude passes a hook its JSON on stdin. It holds the id of the session
+/// that is ending. Without it the hook would report ALL open sessions at
+/// every session end — 2047 on the first run here.
 ///
-/// Fehlt das Feld, wird NICHT geraten: der Lauf meldet dann wie ein
-/// nachholender, nur mit kleiner Grenze.
-fn gemeinte_sitzung(args: &[String]) -> Option<String> {
-    if let Some(genannt) = args
+/// If the field is missing, nothing is guessed: the run then reports like a
+/// catch-up run, only with a small limit.
+fn named_session(args: &[String]) -> Option<String> {
+    if let Some(named) = args
         .iter()
         .position(|a| a == "--sitzung")
         .and_then(|i| args.get(i + 1))
         .map(|k| k.trim().to_string())
         .filter(|k| !k.is_empty())
     {
-        return Some(genannt);
+        return Some(named);
     }
 
     if !args.iter().any(|a| a == "--vom-hook") {
@@ -1235,18 +1219,18 @@ fn gemeinte_sitzung(args: &[String]) -> Option<String> {
 
     use std::io::Read;
 
-    let mut roh = String::new();
+    let mut raw = String::new();
 
-    if std::io::stdin().read_to_string(&mut roh).is_err() || roh.trim().is_empty() {
+    if std::io::stdin().read_to_string(&mut raw).is_err() || raw.trim().is_empty() {
         return None;
     }
 
-    let wert: serde_json::Value = serde_json::from_str(&roh).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
 
-    // Beide Schreibweisen: das Hook-JSON fuehrt `session_id`, die Transcripts
-    // `sessionId`. Welche hier ankommt, haengt an der Fassung von Claude Code.
+    // Both spellings: the hook JSON has `session_id`, the transcripts
+    // `sessionId`. Which one arrives depends on the Claude Code version.
     for name in ["session_id", "sessionId"] {
-        if let Some(k) = wert.get(name).and_then(|v| v.as_str()) {
+        if let Some(k) = value.get(name).and_then(|v| v.as_str()) {
             if !k.trim().is_empty() {
                 return Some(k.to_string());
             }
@@ -1256,52 +1240,51 @@ fn gemeinte_sitzung(args: &[String]) -> Option<String> {
     None
 }
 
-fn zeigen(args: &[String]) -> Result<(), String> {
-    if !eingeschaltet() {
+fn show(args: &[String]) {
+    if !enabled() {
         println!("Usage recording is OFF on this machine.");
-        return Ok(());
+        return;
     }
 
-    let alle = alle_sitzungen();
-    let stand = stand_laden();
-    let offen = offene(&alle, &stand);
+    let all = all_sessions();
+    let state = load_state();
+    let open = pending(&all, &state);
 
     println!(
         "{} sessions found, {} of them new or grown.",
-        alle.len(),
-        offen.len()
+        all.len(),
+        open.len()
     );
     println!();
 
-    for s in offen.iter().take(grenze(args)) {
+    for s in open.iter().take(limit(args)) {
         println!(
             "  {:<6} {:<38} in {:>10}  out {:>9}  cache {:>12}{}",
-            s.werkzeug,
-            kurz(&s.kennung, 36),
-            s.ein,
-            s.aus,
+            s.tool,
+            shorten(&s.id, 36),
+            s.input,
+            s.output,
             s.cache,
-            s.dauer_ms
-                .filter(|d| *d > 0)
-                .map_or_default(|d| format!("  {:.1} h", d as f64 / 3_600_000.0))
+            s.duration_ms.filter(|d| *d > 0).map_or_default(|d| format!(
+                "  {:.1} h",
+                std::time::Duration::from_millis(d).as_secs_f64() / 3600.0
+            ))
         );
     }
-
-    Ok(())
 }
 
-fn kurz(text: &str, grenze: usize) -> String {
-    if text.chars().count() <= grenze {
+fn shorten(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
         return text.to_string();
     }
 
-    text.chars().take(grenze - 1).collect::<String>() + "…"
+    text.chars().take(limit - 1).collect::<String>() + "…"
 }
 
-fn melden(args: &[String]) -> Result<(), String> {
-    if !eingeschaltet() {
-        // Abgeschaltet heisst: es wird nichts gelesen. Ein Lauf, der erst liest
-        // und dann verwirft, waere etwas anderes als das Versprochene.
+fn report(args: &[String]) -> Result<(), String> {
+    if !enabled() {
+        // Off means nothing is read. A run that reads first and then throws
+        // away would be something other than what was promised.
         if !args.iter().any(|a| a == "--still") {
             println!("Usage recording is OFF on this machine — nothing read.");
         }
@@ -1310,128 +1293,127 @@ fn melden(args: &[String]) -> Result<(), String> {
     }
 
     if args.iter().any(|a| a == "--zeigen") {
-        return zeigen(args);
+        show(args);
+        return Ok(());
     }
 
-    ansagen_falls_neu();
+    announce_once();
 
-    let verbindung = config::load()?;
-    let token = crate::mcp::access_token(&verbindung)?;
+    let connection = config::load()?;
+    let token = crate::mcp::access_token(&connection)?;
 
-    let gemeint = gemeinte_sitzung(args);
+    let meant = named_session(args);
 
-    let alle: Vec<Sitzung> = match &gemeint {
-        // Aus dem Hook heraus zaehlt nur die Sitzung, die gerade endet.
-        Some(k) => sitzungen_zu(k),
-        None => alle_sitzungen(),
+    let all: Vec<Session> = match &meant {
+        // From the hook only the session that is ending counts.
+        Some(k) => sessions_for(k),
+        None => all_sessions(),
     };
 
-    let mut stand = stand_laden();
-    let offen = offene(&alle, &stand);
-    let deckel = grenze(args);
-    let konto = konto(args, gemeint.as_deref());
+    let mut state = load_state();
+    let open = pending(&all, &state);
+    let cap = limit(args);
+    let account = account(args, meant.as_deref());
 
-    // Der Merkzettel wird bei JEDEM Lauf aus den Kontoordnern ergaenzt — auch
-    // wenn gerade nichts zu melden ist. `lastSessionId` kennt je Projekt nur
-    // die juengste Sitzung; was heute dort steht, ist morgen ueberschrieben.
-    // Wer erst beim Melden nachsieht, verliert genau die Zuordnungen, die
-    // zwischen zwei Meldungen entstanden sind.
-    let mut konten = konten_laden();
-    let vorher = konten.len();
+    // The notes are topped up from the account folders on EVERY run — even
+    // when there is nothing to report. `lastSessionId` knows only the latest
+    // session per project; what is there today is overwritten tomorrow.
+    // Looking only when reporting loses exactly the mappings made between two
+    // reports.
+    let mut accounts = load_accounts();
+    let before = accounts.len();
 
-    if let Ok(heim) = std::env::var("HOME") {
-        for (schluessel, name) in konten_aus_kontoordnern(Path::new(&heim)) {
-            // Ein aus dem Hook gemerkter Eintrag bleibt stehen: Dort war
-            // `CLAUDE_CONFIG_DIR` die Wahrheit ueber DIESE Sitzung, waehrend
-            // `lastSessionId` nur sagt, welche Sitzung zuletzt lief.
-            konten.entry(schluessel).or_insert(name);
+    if let Ok(home) = std::env::var("HOME") {
+        for (key, name) in accounts_from_dirs(Path::new(&home)) {
+            // An entry noted from the hook stays: there `CLAUDE_CONFIG_DIR`
+            // was the truth about THIS session, while `lastSessionId` only
+            // says which session ran last.
+            accounts.entry(key).or_insert(name);
         }
     }
 
-    // Was der Hook weiss, gehoert in den Merkzettel — sonst ist es nach dem
-    // Lauf weg, und ein spaeterer Nachtrag derselben Sitzung stuende wieder
-    // ohne Konto da.
-    if let (Some(kennung), Some(name)) = (gemeint.as_deref(), konto.as_deref()) {
-        for s in alle.iter().filter(|s| s.kennung == kennung) {
-            konten.insert(s.schluessel(), name.to_string());
+    // What the hook knows goes into the notes — otherwise it is gone after
+    // the run, and a later update of the same session would again have no
+    // account.
+    if let (Some(id), Some(name)) = (meant.as_deref(), account.as_deref()) {
+        for s in all.iter().filter(|s| s.id == id) {
+            accounts.insert(s.key(), name.to_string());
         }
     }
 
-    if konten.len() != vorher {
-        let _ = konten_schreiben(&konten);
+    if accounts.len() != before {
+        let _ = write_accounts(&accounts);
     }
 
-    if offen.is_empty() {
+    if open.is_empty() {
         if !args.iter().any(|a| a == "--still") {
             println!(
                 "Nothing new — {} sessions, all reported already.",
-                alle.len()
+                all.len()
             );
         }
 
         return Ok(());
     }
 
-    let mut gemeldet = 0_usize;
-    let mut unveraendert = 0_usize;
-    let mut fehler: Vec<String> = Vec::new();
+    let mut reported = 0_usize;
+    let mut unchanged = 0_usize;
+    let mut errors: Vec<String> = Vec::new();
 
-    for s in offen.iter().take(deckel) {
-        // Das Konto DIESER Sitzung, nicht das des Laufs. Ein nachholender Lauf
-        // meldet viele Sitzungen aus verschiedenen Konten; `konto` ist nur
-        // gesetzt, wenn eine bestimmte gemeint ist (Hook). Sonst zaehlt der
-        // Merkzettel — und wenn der sie nicht kennt, bleibt es leer. Eine
-        // Luecke sieht man, eine falsche Zuordnung nicht.
-        let kennung = konto
-            .clone()
-            .or_else(|| konten.get(&s.schluessel()).cloned());
+    for s in open.iter().take(cap) {
+        // The account of THIS session, not that of the run. A catch-up run
+        // reports many sessions from different accounts; `account` is only
+        // set when a specific one is meant (hook). Otherwise the notes count
+        // — and if they do not know it, it stays empty. A gap is visible, a
+        // wrong mapping is not.
+        let session_account = account.clone().or_else(|| accounts.get(&s.key()).cloned());
 
-        let antwort = crate::mcp::call_tool_text(
-            &verbindung,
+        let answer = crate::mcp::call_tool_text(
+            &connection,
             &token,
             "report-usage-tool",
-            nutzlast(s, kennung.as_deref()),
+            payload(s, session_account.as_deref()),
         );
 
-        match antwort {
+        match answer {
             Ok(text) => {
-                // Erst nach der Bestaetigung merken. Wer vorher schreibt,
-                // verliert bei einem Fehlschlag den Verbrauch dauerhaft — der
-                // naechste Lauf haelt ihn dann fuer gemeldet.
-                stand.insert(s.schluessel(), s.fingerabdruck());
+                // Note it only after the confirmation. Writing first loses
+                // the usage for good on a failure — the next run then takes
+                // it as reported.
+                state.insert(s.key(), s.fingerprint());
 
                 if text.contains("unveraendert") {
-                    unveraendert += 1;
+                    unchanged += 1;
                 } else {
-                    gemeldet += 1;
+                    reported += 1;
                 }
             }
-            Err(grund) => fehler.push(format!("{}: {grund}", kurz(&s.kennung, 20))),
+            Err(reason) => errors.push(format!("{}: {reason}", shorten(&s.id, 20))),
         }
     }
 
-    stand_schreiben(&stand)?;
+    write_state(&state)?;
 
-    let still = args.iter().any(|a| a == "--still");
+    let quiet = args.iter().any(|a| a == "--still");
 
-    if !still || !fehler.is_empty() {
+    if !quiet || !errors.is_empty() {
         println!(
-            "{gemeldet} reported, {unveraendert} unchanged, {} left open.",
-            offen.len().saturating_sub(deckel.min(offen.len()))
+            "{reported} reported, {unchanged} unchanged, {} left open.",
+            open.len().saturating_sub(cap.min(open.len()))
         );
     }
 
-    if !fehler.is_empty() {
+    if !errors.is_empty() {
         println!();
         println!("Not reported:");
 
-        for f in fehler.iter().take(5) {
+        for f in errors.iter().take(5) {
             println!("  {f}");
         }
 
-        // Ein Fehlschlag ist kein Abbruch: der naechste Lauf holt nach. Aber er
-        // darf auch nicht als Erfolg durchgehen.
-        return Err(format!("{} sessions could not be reported.", fehler.len()));
+        // A failure is no abort: the next run catches up. But it must not
+        // pass as success either.
+        return Err(format!("{} sessions could not be reported.", errors.len()));
     }
 
     Ok(())
@@ -1441,99 +1423,99 @@ fn melden(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn wegwerf(name: &str, inhalt: &str) -> PathBuf {
-        let ordner = std::env::temp_dir().join(format!("verbrauch-test-{}", std::process::id()));
-        std::fs::create_dir_all(&ordner).expect("Testordner");
+    fn scratch_file(name: &str, content: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("verbrauch-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test dir");
 
-        let pfad = ordner.join(name);
-        std::fs::write(&pfad, inhalt).expect("Testdatei");
+        let path = dir.join(name);
+        std::fs::write(&path, content).expect("test file");
 
-        pfad
+        path
     }
 
-    /// Ein Kontoordner, wie Claude Code ihn hinterlaesst.
-    fn kontoordner_bauen(heim: &Path, pfad: &str, adresse: &str, sitzungen: &[(&str, &str)]) {
-        let ordner = heim.join(pfad);
-        std::fs::create_dir_all(&ordner).expect("Kontoordner");
+    /// An account folder as Claude Code leaves it behind.
+    fn build_account_dir(home: &Path, path: &str, address: &str, sessions: &[(&str, &str)]) {
+        let dir = home.join(path);
+        std::fs::create_dir_all(&dir).expect("account dir");
 
-        let projekte: serde_json::Map<String, serde_json::Value> = sitzungen
+        let projects: serde_json::Map<String, serde_json::Value> = sessions
             .iter()
-            .map(|(projekt, sitzung)| {
+            .map(|(project, session)| {
                 (
-                    (*projekt).to_string(),
-                    serde_json::json!({ "lastSessionId": sitzung }),
+                    (*project).to_string(),
+                    serde_json::json!({ "lastSessionId": session }),
                 )
             })
             .collect();
 
-        let inhalt = serde_json::json!({
-            "oauthAccount": { "emailAddress": adresse },
-            "projects": projekte,
+        let content = serde_json::json!({
+            "oauthAccount": { "emailAddress": address },
+            "projects": projects,
         });
 
-        // Beim Standardordner liegt die Datei DANEBEN (`~/.claude.json`), bei
-        // einem imkr-Kontoordner DRIN. Der Helfer macht es genauso, sonst
-        // prueft der Test eine Welt, die es nicht gibt.
-        let ziel = if pfad == ".claude" {
-            heim.join(".claude.json")
+        // For the default folder the file lives NEXT TO it (`~/.claude.json`),
+        // for an imkr account folder INSIDE it. The helper does the same, or
+        // the test checks a world that does not exist.
+        let target = if path == ".claude" {
+            home.join(".claude.json")
         } else {
-            ordner.join(".claude.json")
+            dir.join(".claude.json")
         };
 
-        std::fs::write(ziel, serde_json::to_string(&inhalt).expect("JSON")).expect("claude.json");
+        std::fs::write(target, serde_json::to_string(&content).expect("JSON"))
+            .expect("claude.json");
     }
 
-    fn wegwerf_heim(name: &str) -> PathBuf {
-        let heim =
+    fn scratch_home(name: &str) -> PathBuf {
+        let home =
             std::env::temp_dir().join(format!("verbrauch-heim-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&heim);
-        std::fs::create_dir_all(&heim).expect("Heimverzeichnis");
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("home dir");
 
-        heim
+        home
     }
 
-    // -- Konto-Merkzettel ----------------------------------------------------
+    // -- Account notes -------------------------------------------------------
 
     #[test]
-    fn das_konto_kommt_aus_der_anmeldung_und_nicht_aus_dem_ordnernamen() {
-        // Der Ordner heisst `.claude` und ist trotzdem ein Konto. Genau das war
-        // der groesste blinde Fleck: Auf dem Agenten-Rechner ist der
-        // Standardordner bei bob angemeldet, und 57 Sitzungen mit 28 M
-        // Ausgabe-Token lagen deshalb ohne jede Zuordnung in der Auswertung.
-        let heim = wegwerf_heim("anmeldung");
-        kontoordner_bauen(&heim, ".claude", "bob@example.com", &[]);
+    fn the_account_comes_from_the_sign_in_not_the_folder_name() {
+        // The folder is called `.claude` and is still an account. That was the
+        // biggest blind spot: on the agent machine the default folder is
+        // signed in, and 57 sessions with 28 M output tokens sat in the
+        // evaluation without any mapping.
+        let home = scratch_home("anmeldung");
+        build_account_dir(&home, ".claude", "bob@example.com", &[]);
 
         assert_eq!(
-            konto_des_ordners(&heim.join(".claude")).as_deref(),
+            account_of_dir(&home.join(".claude")).as_deref(),
             Some("bob")
         );
     }
 
     #[test]
-    fn die_datei_des_standardkontos_liegt_neben_dem_ordner() {
-        // DER FEHLER vom 29.10.2026. Der Merkzettel suchte nur
-        // `~/.claude/.claude.json` — die gibt es nicht. Die Datei des
-        // Standardkontos liegt in `~/.claude.json`. Damit fehlte ausgerechnet
-        // das Konto mit den meisten unzugeordneten Zeilen (2798).
-        let heim = wegwerf_heim("daneben");
-        std::fs::create_dir_all(heim.join(".claude")).expect("Ordner");
+    fn the_default_account_file_lives_next_to_the_folder() {
+        // Looking only in `~/.claude/.claude.json` finds nothing — the default
+        // account's file is `~/.claude.json`. That missed the very account
+        // with the most unmapped rows (2798).
+        let home = scratch_home("daneben");
+        std::fs::create_dir_all(home.join(".claude")).expect("dir");
         std::fs::write(
-            heim.join(".claude.json"),
+            home.join(".claude.json"),
             serde_json::to_string(&serde_json::json!({
                 "oauthAccount": { "emailAddress": "bob@example.com" },
                 "projects": { "-home-x-a": { "lastSessionId": "sitzung-standard" } },
             }))
             .expect("JSON"),
         )
-        .expect("Datei");
+        .expect("file");
 
         assert_eq!(
-            konto_des_ordners(&heim.join(".claude")).as_deref(),
+            account_of_dir(&home.join(".claude")).as_deref(),
             Some("bob"),
-            "die Datei neben dem Ordner wird nicht gelesen"
+            "the file next to the folder is not read"
         );
         assert_eq!(
-            konten_aus_kontoordnern(&heim)
+            accounts_from_dirs(&home)
                 .get("claude:sitzung-standard")
                 .map(String::as_str),
             Some("bob")
@@ -1541,93 +1523,92 @@ mod tests {
     }
 
     #[test]
-    fn der_standardordner_zaehlt_mit() {
-        let heim = wegwerf_heim("standardordner");
-        kontoordner_bauen(&heim, ".claude", "bob@example.com", &[]);
-        kontoordner_bauen(
-            &heim,
+    fn the_default_folder_counts_too() {
+        let home = scratch_home("standardordner");
+        build_account_dir(&home, ".claude", "bob@example.com", &[]);
+        build_account_dir(
+            &home,
             ".local/state/imkr/accounts/claude/team",
             "team@example.com",
             &[],
         );
 
-        let ordner = kontoordner(&heim);
+        let dirs = account_dirs(&home);
 
         assert!(
-            ordner.contains(&heim.join(".claude")),
-            "Standardordner fehlt"
+            dirs.contains(&home.join(".claude")),
+            "default folder missing"
         );
-        assert!(ordner.contains(&heim.join(".local/state/imkr/accounts/claude/team")));
+        assert!(dirs.contains(&home.join(".local/state/imkr/accounts/claude/team")));
     }
 
     #[test]
-    fn sitzungen_werden_ihrem_konto_zugeordnet() {
-        let heim = wegwerf_heim("zuordnung");
-        kontoordner_bauen(
-            &heim,
+    fn sessions_are_mapped_to_their_account() {
+        let home = scratch_home("zuordnung");
+        build_account_dir(
+            &home,
             ".local/state/imkr/accounts/claude/team",
             "team@example.com",
             &[("-home-x-verwaltung", "sitzung-dep")],
         );
-        kontoordner_bauen(
-            &heim,
+        build_account_dir(
+            &home,
             ".local/state/imkr/accounts/claude/alice",
             "alice@example.com",
             &[("-home-x-ai-brain", "sitzung-hen")],
         );
 
-        let konten = konten_aus_kontoordnern(&heim);
+        let accounts = accounts_from_dirs(&home);
 
         assert_eq!(
-            konten.get("claude:sitzung-dep").map(String::as_str),
+            accounts.get("claude:sitzung-dep").map(String::as_str),
             Some("team")
         );
         assert_eq!(
-            konten.get("claude:sitzung-hen").map(String::as_str),
+            accounts.get("claude:sitzung-hen").map(String::as_str),
             Some("alice")
         );
     }
 
     #[test]
-    fn eine_sitzung_unter_zwei_konten_wird_weggelassen() {
-        // DER KERN der Vorsicht. Eine unklare Zuordnung gehoert nicht in eine
-        // Auswertung: Eine Luecke sieht man, eine falsche Zuordnung nicht. Am
-        // 16.10.2026 bekamen 2066 Sitzungen ein geratenes Konto, und niemand
-        // konnte es hinterher erkennen.
-        let heim = wegwerf_heim("mehrdeutig");
-        kontoordner_bauen(
-            &heim,
+    fn a_session_under_two_accounts_is_left_out() {
+        // The core of the caution. An unclear mapping does not belong in an
+        // evaluation: a gap is visible, a wrong mapping is not. Once 2066
+        // sessions got a guessed account, and nobody could tell afterwards.
+        let home = scratch_home("mehrdeutig");
+        build_account_dir(
+            &home,
             ".local/state/imkr/accounts/claude/team",
             "team@example.com",
             &[("-home-x-a", "dieselbe")],
         );
-        kontoordner_bauen(
-            &heim,
+        build_account_dir(
+            &home,
             ".local/state/imkr/accounts/claude/alice",
             "alice@example.com",
             &[("-home-x-b", "dieselbe")],
         );
 
         assert!(
-            !konten_aus_kontoordnern(&heim).contains_key("claude:dieselbe"),
-            "eine mehrdeutige Sitzung darf nicht zugeordnet werden"
+            !accounts_from_dirs(&home).contains_key("claude:dieselbe"),
+            "an ambiguous session must not be mapped"
         );
     }
 
     #[test]
-    fn ein_ordner_ohne_anmeldung_liefert_nichts() {
-        let heim = wegwerf_heim("ohne-anmeldung");
-        let ordner = heim.join(".claude");
-        std::fs::create_dir_all(&ordner).expect("Ordner");
-        std::fs::write(ordner.join(".claude.json"), r#"{"projects":{}}"#).expect("Datei");
+    fn a_folder_without_sign_in_yields_nothing() {
+        let home = scratch_home("ohne-anmeldung");
+        let dir = home.join(".claude");
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join(".claude.json"), r#"{"projects":{}}"#).expect("file");
 
-        assert_eq!(konto_des_ordners(&ordner), None);
-        assert!(konten_aus_kontoordnern(&heim).is_empty());
+        assert_eq!(account_of_dir(&dir), None);
+        assert!(accounts_from_dirs(&home).is_empty());
     }
 
     // -- Claude --------------------------------------------------------------
 
-    /// Die Feldnamen stammen aus einem echten Transcript (15.10.2026).
+    /// The field names come from a real transcript.
     const CLAUDE: &str = r#"{"sessionId":"abc-123","cwd":"/home/x/Development/ai-brain","type":"assistant","message":{"model":"claude-opus-5","usage":{"input_tokens":2,"cache_creation_input_tokens":500,"cache_read_input_tokens":30000,"output_tokens":196}}}
 {"sessionId":"abc-123","type":"system","subtype":"turn_duration","durationMs":145908}
 {"sessionId":"abc-123","type":"assistant","message":{"model":"claude-opus-5","usage":{"input_tokens":3,"cache_creation_input_tokens":100,"cache_read_input_tokens":40000,"output_tokens":50}}}
@@ -1635,31 +1616,28 @@ mod tests {
 "#;
 
     #[test]
-    fn claude_summiert_je_nachricht_und_folgt_der_feldbedeutung() {
-        let pfad = wegwerf("claude.jsonl", CLAUDE);
-        let s = claude_datei(&pfad).expect("lesbar");
+    fn claude_sums_per_message_and_follows_the_field_meaning() {
+        let path = scratch_file("claude.jsonl", CLAUDE);
+        let s = claude_file(&path).expect("readable");
 
-        assert_eq!(s.werkzeug, "claude");
-        assert_eq!(s.kennung, "abc-123");
-        // `ein` ist frische Eingabe PLUS Cache-Schreiben — wie bei den Channels.
-        assert_eq!(s.ein, 2 + 500 + 3 + 100);
-        assert_eq!(s.aus, 196 + 50);
-        assert_eq!(s.cache, 30000 + 40000);
-        assert_eq!(s.ein_frisch, Some(5));
-        assert_eq!(s.cache_schreiben, Some(600));
-        assert_eq!(s.modell.as_deref(), Some("claude-opus-5"));
-        assert_eq!(
-            s.verzeichnis.as_deref(),
-            Some("/home/x/Development/ai-brain")
-        );
+        assert_eq!(s.tool, "claude");
+        assert_eq!(s.id, "abc-123");
+        // `input` is fresh input PLUS cache writes — as with the channels.
+        assert_eq!(s.input, 2 + 500 + 3 + 100);
+        assert_eq!(s.output, 196 + 50);
+        assert_eq!(s.cache, 30_000 + 40_000);
+        assert_eq!(s.input_fresh, Some(5));
+        assert_eq!(s.cache_write, Some(600));
+        assert_eq!(s.model.as_deref(), Some("claude-opus-5"));
+        assert_eq!(s.dir.as_deref(), Some("/home/x/Development/ai-brain"));
     }
 
     #[test]
-    fn das_haeufigste_arbeitsverzeichnis_gewinnt_nicht_das_erste() {
-        // Der gemessene Fall: erst die Heimat, dann die eigentliche Arbeit
-        // woanders. Wer die erste Nennung nimmt, ordnet die Sitzung dem
-        // falschen Projekt zu — oder gar keinem.
-        let inhalt = concat!(
+    fn the_most_frequent_working_dir_wins_not_the_first() {
+        // The measured case: home first, then the actual work elsewhere.
+        // Taking the first one maps the session to the wrong project — or to
+        // none.
+        let content = concat!(
             r#"{"sessionId":"wandert","cwd":"/home/x","type":"assistant","message":{"usage":{"output_tokens":1}}}"#,
             "\n",
             r#"{"sessionId":"wandert","cwd":"/home/x/Development/ai-brain","type":"assistant","message":{"usage":{"output_tokens":1}}}"#,
@@ -1668,88 +1646,85 @@ mod tests {
             "\n",
         );
 
-        let pfad = wegwerf("claude-wandert.jsonl", inhalt);
-        let s = claude_datei(&pfad).expect("lesbar");
+        let path = scratch_file("claude-wandert.jsonl", content);
+        let s = claude_file(&path).expect("readable");
 
-        assert_eq!(
-            s.verzeichnis.as_deref(),
-            Some("/home/x/Development/ai-brain")
-        );
+        assert_eq!(s.dir.as_deref(), Some("/home/x/Development/ai-brain"));
     }
 
     #[test]
-    fn claude_summiert_die_zugdauer_aus_eigenen_saetzen() {
-        let pfad = wegwerf("claude-dauer.jsonl", CLAUDE);
-        let s = claude_datei(&pfad).expect("lesbar");
+    fn claude_sums_the_turn_duration_from_its_own_records() {
+        let path = scratch_file("claude-dauer.jsonl", CLAUDE);
+        let s = claude_file(&path).expect("readable");
 
-        // Die Dauer steht NICHT am usage, sondern in `subtype=turn_duration`.
-        assert_eq!(s.dauer_ms, Some(145908 + 54092));
+        // The duration is NOT on `usage` but in `subtype=turn_duration`.
+        assert_eq!(s.duration_ms, Some(145_908 + 54_092));
     }
 
     #[test]
-    fn claude_ohne_verbrauch_ergibt_keine_sitzung() {
-        let pfad = wegwerf(
+    fn claude_without_usage_yields_no_session() {
+        let path = scratch_file(
             "claude-leer.jsonl",
             "{\"sessionId\":\"leer\",\"type\":\"user\"}\n",
         );
 
-        assert!(claude_datei(&pfad).is_none());
+        assert!(claude_file(&path).is_none());
     }
 
     #[test]
-    fn claude_nimmt_den_dateinamen_als_kennung_wenn_keine_dasteht() {
-        let pfad = wegwerf(
+    fn claude_takes_the_file_name_as_id_when_none_is_given() {
+        let path = scratch_file(
             "0f9f4642-aus-dem-namen.jsonl",
             "{\"type\":\"assistant\",\"message\":{\"usage\":{\"output_tokens\":5}}}\n",
         );
 
-        let s = claude_datei(&pfad).expect("lesbar");
-        assert_eq!(s.kennung, "0f9f4642-aus-dem-namen");
+        let s = claude_file(&path).expect("readable");
+        assert_eq!(s.id, "0f9f4642-aus-dem-namen");
     }
 
     #[test]
-    fn kaputte_zeilen_werfen_die_datei_nicht_weg() {
-        let mut inhalt = String::from("das ist kein JSON\n");
-        inhalt.push_str(CLAUDE);
+    fn broken_lines_do_not_discard_the_file() {
+        let mut content = String::from("das ist kein JSON\n");
+        content.push_str(CLAUDE);
 
-        let pfad = wegwerf("claude-kaputt.jsonl", &inhalt);
-        let s = claude_datei(&pfad).expect("trotz kaputter Zeile lesbar");
+        let path = scratch_file("claude-kaputt.jsonl", &content);
+        let s = claude_file(&path).expect("readable despite a broken line");
 
-        assert_eq!(s.aus, 246);
+        assert_eq!(s.output, 246);
     }
 
     // -- Codex ---------------------------------------------------------------
 
-    /// Feldnamen aus einer echten Codex-Sitzung (15.10.2026). `turn.completed`
-    /// gibt es nicht — der Satz heisst `token_usage_record`.
+    /// Field names from a real Codex session. There is no `turn.completed` —
+    /// the record is called `token_usage_record`.
     const CODEX: &str = r#"{"type":"session_meta","payload":{"id":"01a1-codex","cwd":"/home/x/Development/ai-brain-harness","model_provider":"openai"}}
 {"type":"token_usage_record","payload":{"session_id":"01a1-codex","usage":{"input_tokens":16051,"cached_input_tokens":12160,"cache_write_input_tokens":0,"output_tokens":5},"turn_token_usage":{"input_tokens":16051,"cached_input_tokens":12160,"cache_write_input_tokens":0,"output_tokens":5}}}
 "#;
 
     #[test]
-    fn codex_rechnet_die_gecachten_aus_der_eingabe_heraus() {
-        let pfad = wegwerf("codex.jsonl", CODEX);
-        let s = codex_datei(&pfad).expect("lesbar");
+    fn codex_subtracts_the_cached_from_the_input() {
+        let path = scratch_file("codex.jsonl", CODEX);
+        let s = codex_file(&path).expect("readable");
 
-        assert_eq!(s.werkzeug, "codex");
-        assert_eq!(s.kennung, "01a1-codex");
-        // `input_tokens` ENTHAELT bei Codex die gecachten — anders als bei
-        // Claude. Ohne das Herausrechnen zaehlte der Cache doppelt.
-        assert_eq!(s.ein_frisch, Some(16051 - 12160));
-        assert_eq!(s.cache, 12160);
-        assert_eq!(s.aus, 5);
+        assert_eq!(s.tool, "codex");
+        assert_eq!(s.id, "01a1-codex");
+        // Codex's `input_tokens` INCLUDE the cached ones — unlike Claude's.
+        // Without subtracting them the cache would count twice.
+        assert_eq!(s.input_fresh, Some(16_051 - 12_160));
+        assert_eq!(s.cache, 12_160);
+        assert_eq!(s.output, 5);
         assert_eq!(
-            s.verzeichnis.as_deref(),
+            s.dir.as_deref(),
             Some("/home/x/Development/ai-brain-harness")
         );
     }
 
     #[test]
-    fn codex_nimmt_das_groessere_von_summe_und_letztem_stand() {
-        // Zwei Zuege. Ist `usage` kumulativ, steht dort am Ende 300; ist es ein
-        // Zugwert, ist die Summe der Zuege 300. Beide Lesarten muessen auf
-        // dieselbe Zahl kommen — genau dafuer ist das Maximum da.
-        let inhalt = concat!(
+    fn codex_takes_the_larger_of_sum_and_last_value() {
+        // Two turns. If `usage` is cumulative it reads 300 at the end; if it is
+        // a turn value, the sum of the turns is 300. Both readings must reach
+        // the same number — that is what the maximum is for.
+        let content = concat!(
             r#"{"type":"session_meta","payload":{"id":"zwei-zuege","cwd":"/tmp"}}"#,
             "\n",
             r#"{"type":"token_usage_record","payload":{"usage":{"input_tokens":100,"output_tokens":10},"turn_token_usage":{"input_tokens":100,"output_tokens":10}}}"#,
@@ -1758,136 +1733,133 @@ mod tests {
             "\n",
         );
 
-        let pfad = wegwerf("codex-zwei.jsonl", inhalt);
-        let s = codex_datei(&pfad).expect("lesbar");
+        let path = scratch_file("codex-zwei.jsonl", content);
+        let s = codex_file(&path).expect("readable");
 
-        assert_eq!(
-            s.ein, 300,
-            "Summe der Zuege und letzter Stand sind beide 300"
-        );
-        assert_eq!(s.aus, 30);
+        assert_eq!(s.input, 300, "sum of turns and last value are both 300");
+        assert_eq!(s.output, 30);
     }
 
     #[test]
-    fn codex_ohne_kennung_wird_verworfen() {
-        let pfad = wegwerf(
+    fn codex_without_id_is_dropped() {
+        let path = scratch_file(
             "codex-ohne.jsonl",
             "{\"type\":\"token_usage_record\",\"payload\":{\"usage\":{\"output_tokens\":5}}}\n",
         );
 
-        // Ohne Kennung kann der Server keinen Zuwachs bilden — eine Meldung
-        // waere bei jedem Lauf eine neue Zeile.
-        assert!(codex_datei(&pfad).is_none());
+        // Without an id the server cannot compute an increment — every run
+        // would report a new row.
+        assert!(codex_file(&path).is_none());
     }
 
-    // -- Abgleichstand -------------------------------------------------------
+    // -- Sync state ----------------------------------------------------------
 
-    fn sitzung(kennung: &str, ein: u64, aus: u64) -> Sitzung {
-        Sitzung {
-            werkzeug: "claude",
-            kennung: kennung.to_string(),
-            ein,
-            aus,
+    fn session(id: &str, input: u64, output: u64) -> Session {
+        Session {
+            tool: "claude",
+            id: id.to_string(),
+            input,
+            output,
             cache: 0,
-            ein_frisch: None,
-            cache_schreiben: None,
-            modell: None,
-            verzeichnis: None,
-            dauer_ms: None,
-            posten: Vec::new(),
-            datei: None,
+            input_fresh: None,
+            cache_write: None,
+            model: None,
+            dir: None,
+            duration_ms: None,
+            entries: Vec::new(),
+            file: None,
         }
     }
 
     #[test]
-    fn was_schon_gemeldet_ist_bleibt_liegen() {
-        let a = sitzung("s1", 100, 10);
-        let mut stand = BTreeMap::new();
-        stand.insert(a.schluessel(), a.fingerabdruck());
+    fn what_was_reported_stays_put() {
+        let a = session("s1", 100, 10);
+        let mut state = BTreeMap::new();
+        state.insert(a.key(), a.fingerprint());
 
-        assert!(offene(&[a], &stand).is_empty());
+        assert_eq!(pending(&[a], &state), Vec::<Session>::new());
     }
 
     #[test]
-    fn eine_gewachsene_sitzung_wird_wieder_faellig() {
-        let alt = sitzung("s1", 100, 10);
-        let mut stand = BTreeMap::new();
-        stand.insert(alt.schluessel(), alt.fingerabdruck());
+    fn a_grown_session_is_due_again() {
+        let old = session("s1", 100, 10);
+        let mut state = BTreeMap::new();
+        state.insert(old.key(), old.fingerprint());
 
-        let neu = sitzung("s1", 150, 20);
+        let new = session("s1", 150, 20);
 
-        assert_eq!(offene(&[neu], &stand).len(), 1);
+        assert_eq!(pending(&[new], &state).len(), 1);
     }
 
     #[test]
-    fn ein_neuer_modellname_allein_loest_keine_meldung_aus() {
-        let mut alt = sitzung("s1", 100, 10);
-        let mut stand = BTreeMap::new();
-        stand.insert(alt.schluessel(), alt.fingerabdruck());
+    fn a_new_model_name_alone_triggers_no_report() {
+        let mut old = session("s1", 100, 10);
+        let mut state = BTreeMap::new();
+        state.insert(old.key(), old.fingerprint());
 
-        alt.modell = Some("ein-anderes-modell".to_string());
+        old.model = Some("ein-anderes-modell".to_string());
 
-        // Der Fingerabdruck fuehrt nur Zaehler. Sonst meldete jeder Lauf
-        // dieselbe Sitzung erneut, sobald irgendein Begleitfeld wechselt.
-        assert!(offene(&[alt], &stand).is_empty());
+        // The fingerprint holds only counters. Otherwise every run would
+        // report the same session again as soon as any side field changes.
+        assert_eq!(pending(&[old], &state), Vec::<Session>::new());
     }
 
     #[test]
-    fn gleiche_kennung_bei_verschiedenen_werkzeugen_ist_nicht_dasselbe() {
-        let claude = sitzung("gleich", 100, 10);
-        let mut codex = sitzung("gleich", 100, 10);
-        codex.werkzeug = "codex";
+    fn the_same_id_for_different_tools_is_not_the_same() {
+        let claude = session("gleich", 100, 10);
+        let mut codex = session("gleich", 100, 10);
+        codex.tool = "codex";
 
-        assert_ne!(claude.schluessel(), codex.schluessel());
+        assert_ne!(claude.key(), codex.key());
     }
 
-    // -- Nutzlast ------------------------------------------------------------
+    // -- Payload -------------------------------------------------------------
 
     #[test]
-    fn ein_kontowechsel_teilt_den_endstand_auf_die_konten_auf() {
-        let ordner = std::env::temp_dir().join(format!("harness-9352-{}", std::process::id()));
-        std::fs::create_dir_all(&ordner).unwrap();
-        let datei = ordner.join("518e05aa.jsonl");
-        let zeile = |zeit: &str, ein: u64, aus: u64, cache: u64| {
+    fn an_account_switch_splits_the_total_across_the_accounts() {
+        let dir = std::env::temp_dir().join(format!("harness-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("518e05aa.jsonl");
+        let line = |time: &str, input: u64, output: u64, cache: u64| {
             format!(
-                "{{\"sessionId\":\"518e05aa\",\"timestamp\":\"{zeit}\",\"message\":{{\"usage\":{{\"input_tokens\":{ein},\"output_tokens\":{aus},\"cache_read_input_tokens\":{cache}}}}}}}\n"
+                "{{\"sessionId\":\"518e05aa\",\"timestamp\":\"{time}\",\"message\":{{\"usage\":{{\"input_tokens\":{input},\"output_tokens\":{output},\"cache_read_input_tokens\":{cache}}}}}}}\n"
             )
         };
         let text = [
-            zeile("2026-11-02T09:00:00.500Z", 7, 1, 0),
-            zeile("2026-11-02T09:30:00.000Z", 93, 29, 500),
+            line("2026-11-02T09:00:00.500Z", 7, 1, 0),
+            line("2026-11-02T09:30:00.000Z", 93, 29, 500),
             "{\"subtype\":\"turn_duration\",\"durationMs\":8000,\"timestamp\":\"2026-11-02T09:31:00Z\"}\n".to_string(),
-            zeile("2026-11-02T10:40:00.000Z", 23, 15, 178),
+            line("2026-11-02T10:40:00.000Z", 23, 15, 178),
         ]
         .concat();
-        std::fs::write(&datei, text).unwrap();
-        let s = claude_lesen(&datei, true).unwrap();
+        std::fs::write(&file, text).unwrap();
+        let s = read_claude(&file, true).unwrap();
         assert!(
-            claude_datei(&datei).unwrap().posten.is_empty(),
-            "ohne Nachfrage keine Posten"
+            claude_file(&file).unwrap().entries.is_empty(),
+            "no entries unless asked for"
         );
-        let _ = std::fs::remove_dir_all(&ordner);
-        let imkr = ImkrSitzung {
+        let _ = std::fs::remove_dir_all(&dir);
+        let imkr = ImkrSession {
             agent: "verbrauch-sitzungen".into(),
             by: Some("laptop:imker/0".into()),
             keeper: false,
             started: "2026-11-02T09:12:00Z".into(),
             accounts: vec![
-                ImkrStrecke {
+                ImkrSpan {
                     account: "Team".into(),
                     from: "2026-11-02T09:12:00Z".into(),
                     until: Some("2026-11-02T10:40:00Z".into()),
                 },
-                ImkrStrecke {
+                ImkrSpan {
                     account: "acme".into(),
                     from: "2026-11-02T10:40:00Z".into(),
                     until: None,
                 },
             ],
         };
-        let n = nutzlast_mit(&s, Some("alice"), Some(&imkr));
-        // Was vor der ersten Strecke liegt, zaehlt zu ihr; der Wechsel in
-        // derselben Sekunde zum neuen Konto.
+        let n = payload_with(&s, Some("alice"), Some(&imkr));
+        // What lies before the first span counts toward it; a switch in the
+        // same second goes to the new account.
         assert_eq!(
             n["abschnitte"],
             serde_json::json!([
@@ -1902,31 +1874,31 @@ mod tests {
         );
         assert!(
             n.get("konto").is_none(),
-            "mit Abschnitten kein einzelnes Konto"
+            "with segments there is no single account"
         );
         assert_eq!(n["agent"], "verbrauch-sitzungen");
         assert_eq!(n["auftraggeber"], "laptop:imker/0");
         assert_eq!(n["keeper"], false);
         assert_eq!(n["aktiv_ab"], "2026-11-02T09:12:00Z");
 
-        // Ohne imkr: genau das bisherige Verhalten.
-        let ohne = nutzlast_mit(&s, Some("alice"), None);
-        assert_eq!(ohne["konto"], "alice");
-        assert!(ohne.get("abschnitte").is_none() && ohne.get("agent").is_none());
+        // Without imkr: exactly the previous behaviour.
+        let without = payload_with(&s, Some("alice"), None);
+        assert_eq!(without["konto"], "alice");
+        assert!(without.get("abschnitte").is_none() && without.get("agent").is_none());
     }
 
     #[test]
-    fn eine_kennung_die_kein_dateiname_ist_liest_nichts() {
-        assert!(imkr_sitzung("../x").is_none());
-        assert!(imkr_sitzung("").is_none());
+    fn an_id_that_is_no_file_name_reads_nothing() {
+        assert!(imkr_session("../x").is_none());
+        assert!(imkr_session("").is_none());
     }
 
     #[test]
-    fn leere_felder_stehen_nicht_in_der_nutzlast() {
-        let n = nutzlast(&sitzung("s1", 100, 10), None);
+    fn empty_fields_are_left_out_of_the_payload() {
+        let n = payload(&session("s1", 100, 10), None);
 
-        // Ein `null` im Aufruf waere etwas anderes als „weggelassen": das
-        // Werkzeug prueft auf Vorhandensein.
+        // A `null` in the call would be something else than "left out": the
+        // tool checks for presence.
         assert!(n.get("modell").is_none());
         assert!(n.get("konto").is_none());
         assert!(n.get("dauer_ms").is_none());
@@ -1934,58 +1906,57 @@ mod tests {
     }
 
     #[test]
-    fn eine_dauer_von_null_wird_weggelassen() {
-        let mut s = sitzung("s1", 100, 10);
-        s.dauer_ms = Some(0);
+    fn a_duration_of_zero_is_left_out() {
+        let mut s = session("s1", 100, 10);
+        s.duration_ms = Some(0);
 
-        assert!(nutzlast(&s, None).get("dauer_ms").is_none());
+        assert!(payload(&s, None).get("dauer_ms").is_none());
     }
 
     #[test]
-    fn ohne_benannte_sitzung_bleibt_das_konto_leer() {
-        // Der Fehler vom 16.10.2026: ein nachholender Lauf stempelte das
-        // AKTUELLE Konto auf 2066 historische Sitzungen aus verschiedenen
-        // Konten. Eine Luecke ist besser als eine Zahl, die wie eine Messung
-        // aussieht.
+    fn without_a_named_session_the_account_stays_empty() {
+        // A catch-up run once stamped the CURRENT account on 2066 past
+        // sessions from different accounts. A gap is better than a number
+        // that looks like a measurement.
         std::env::set_var(
             "CLAUDE_CONFIG_DIR",
             "/home/x/.local/state/imkr/accounts/claude/alice",
         );
 
-        assert_eq!(konto(&[], None), None, "nachholend: kein Konto");
+        assert_eq!(account(&[], None), None, "catch-up: no account");
         assert_eq!(
-            konto(&[], Some("eine-sitzung")).as_deref(),
+            account(&[], Some("eine-sitzung")).as_deref(),
             Some("alice"),
-            "benannte Sitzung: das Konto dieses Laufs"
+            "named session: this run's account"
         );
 
         std::env::remove_var("CLAUDE_CONFIG_DIR");
     }
 
     #[test]
-    fn ein_genanntes_konto_gilt_auch_nachholend() {
+    fn a_given_account_applies_to_catch_up_runs_too() {
         let args = vec!["--konto".to_string(), "team".to_string()];
 
-        assert_eq!(konto(&args, None).as_deref(), Some("team"));
+        assert_eq!(account(&args, None).as_deref(), Some("team"));
     }
 
     #[test]
-    fn das_konto_kommt_von_aussen_in_die_nutzlast() {
-        // Aus den Protokollen ist es nicht ableitbar — nur der Hook kennt es.
-        let n = nutzlast(&sitzung("s1", 100, 10), Some("alice"));
+    fn the_account_comes_into_the_payload_from_outside() {
+        // It cannot be derived from the logs — only the hook knows it.
+        let n = payload(&session("s1", 100, 10), Some("alice"));
 
         assert_eq!(n["konto"], "alice");
     }
 
-    // -- Kleinkram -----------------------------------------------------------
+    // -- Small things --------------------------------------------------------
 
     #[test]
-    fn kuerzen_schneidet_nicht_mitten_in_ein_zeichen() {
-        assert_eq!(kurz(&"ä".repeat(50), 10).chars().count(), 10);
+    fn shorten_does_not_cut_inside_a_character() {
+        assert_eq!(shorten(&"ä".repeat(50), 10).chars().count(), 10);
     }
 
     #[test]
-    fn kurzes_bleibt_unangetastet() {
-        assert_eq!(kurz("abc", 10), "abc");
+    fn short_text_stays_untouched() {
+        assert_eq!(shorten("abc", 10), "abc");
     }
 }

@@ -1,117 +1,115 @@
-//! Welche Verzeichnisse ein Agent mit erweiterten Rechten anfassen darf.
+//! Which directories an agent with extended rights may touch.
 //!
-//! **Was hier geregelt ist und was nicht.** Ein gewöhnlicher Lauf braucht keine
-//! Freigabe: Er läuft mit den Vorgaben des Werkzeugs und fragt, bevor er etwas
-//! tut — damit ist er nicht gefährlicher als ein Mensch, der dort `claude`
-//! tippt. Einen solchen Lauf zu verbieten wäre Theater, und ein Riegel, der am
-//! Alltag hängenbleibt, wird abgeschaltet.
+//! **What this covers and what it does not.** An ordinary run needs no grant:
+//! it runs with the tool's defaults and asks before it acts, so it is no more
+//! dangerous than a person typing `claude` there. Forbidding such a run would
+//! be theatre, and a lock that gets in the way every day gets switched off.
 //!
-//! Gesichert wird genau das, was Sicherung braucht: **Läufe, die nicht mehr
-//! fragen.** `--schreibend` und `--vollzugriff` gibt es nur in Verzeichnissen,
-//! die ausdrücklich freigegeben sind.
+//! What is guarded is what needs guarding: **runs that no longer ask.**
+//! `--write` and `--full-access` exist only in directories that were granted
+//! explicitly.
 //!
-//! **Ohne Freigabedatei gibt es keinen Vollzugriff** — nirgends. Das ist der
-//! Punkt, an dem die Voreinstellung zählt: Wäre sie „alles erlaubt, bis jemand
-//! einschränkt", hätte der Riegel nie existiert.
+//! **Without a grants file there is no full access** — anywhere. This is where
+//! the default matters: if it were "everything allowed until someone
+//! restricts it", the lock would never have existed.
 //!
-//! **Pfade werden aufgelöst, nicht verglichen.** `~/Development/../../etc` ist
-//! als Zeichenkette etwas anderes als `/etc`, als Verzeichnis aber dasselbe.
-//! Wer Freigaben über Zeichenketten prüft, hat keinen Riegel, sondern eine
-//! Schreibweise.
+//! **Paths are resolved, not compared.** `~/Development/../../etc` is a
+//! different string from `/etc`, but the same directory. Checking grants by
+//! string gives you a spelling, not a lock.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct Freigaben {
-    /// Aufgelöste absolute Pfade. Unterverzeichnisse gelten mit.
-    #[serde(default)]
-    pub verzeichnisse: Vec<String>,
+pub struct Grants {
+    /// Resolved absolute paths. Subdirectories are included.
+    #[serde(default, rename = "verzeichnisse")]
+    pub directories: Vec<String>,
 }
 
-fn pfad() -> Result<PathBuf, String> {
+fn grants_path() -> Result<PathBuf, String> {
     Ok(crate::config::config_dir()?.join("freigaben.json"))
 }
 
-pub fn laden() -> Freigaben {
-    // Fehlt die Datei oder ist sie kaputt, gilt „nichts freigegeben". Ein
-    // unlesbarer Riegel darf nicht zu einem offenen Riegel werden.
-    let Ok(p) = pfad() else {
-        return Freigaben::default();
+pub fn load() -> Grants {
+    // A missing or broken file means "nothing granted". An unreadable lock
+    // must not turn into an open one.
+    let Ok(p) = grants_path() else {
+        return Grants::default();
     };
 
-    let Ok(roh) = std::fs::read_to_string(p) else {
-        return Freigaben::default();
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return Grants::default();
     };
 
-    serde_json::from_str(&roh).unwrap_or_default()
+    serde_json::from_str(&raw).unwrap_or_default()
 }
 
-fn speichern(freigaben: &Freigaben) -> Result<(), String> {
-    let p = pfad()?;
+fn save(grants: &Grants) -> Result<(), String> {
+    let p = grants_path()?;
 
-    if let Some(ordner) = p.parent() {
-        std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("Cannot create {}: {e}", ordner.display()))?;
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
     }
 
-    let json = serde_json::to_string_pretty(freigaben).map_err(|e| format!("{e}"))?;
+    let json = serde_json::to_string_pretty(grants).map_err(|e| format!("{e}"))?;
 
     std::fs::write(&p, json).map_err(|e| format!("Cannot write {}: {e}", p.display()))
 }
 
-/// Löst einen Pfad auf, soweit er existiert.
+/// Resolves a path that exists.
 ///
-/// `canonicalize` verlangt, dass der Pfad existiert — das ist hier erwünscht:
-/// Ein Verzeichnis freizugeben, das es nicht gibt, wäre ein Versprechen auf
-/// etwas Unbekanntes, und später könnte dort etwas anderes stehen.
-pub fn aufloesen(roh: &str) -> Result<PathBuf, String> {
-    let erweitert = if let Some(rest) = roh.strip_prefix("~/") {
+/// `canonicalize` requires the path to exist, which is wanted here: granting a
+/// directory that does not exist would be a promise about something unknown,
+/// and something else could appear there later.
+pub fn aufloesen(raw: &str) -> Result<PathBuf, String> {
+    let expanded = if let Some(rest) = raw.strip_prefix("~/") {
         crate::config::heimat()?.join(rest)
-    } else if roh == "~" {
+    } else if raw == "~" {
         crate::config::heimat()?
     } else {
-        PathBuf::from(roh)
+        PathBuf::from(raw)
     };
 
-    std::fs::canonicalize(&erweitert)
-        .map_err(|e| format!("Cannot resolve {}: {e}", erweitert.display()))
+    std::fs::canonicalize(&expanded)
+        .map_err(|e| format!("Cannot resolve {}: {e}", expanded.display()))
 }
 
-/// Liegt `verzeichnis` in einem freigegebenen Baum?
+/// Does `dir` lie in a granted tree?
 ///
-/// Reine Funktion über eine Liste, damit sie ohne Dateien prüfbar ist.
-pub fn ist_frei_in(verzeichnis: &Path, freigegeben: &[String]) -> bool {
-    freigegeben
+/// A pure function over a list, so it can be tested without files.
+pub fn is_granted_in(dir: &Path, granted: &[String]) -> bool {
+    granted
         .iter()
         .map(PathBuf::from)
-        .any(|frei| verzeichnis == frei || verzeichnis.starts_with(&frei))
+        .any(|root| dir == root || dir.starts_with(&root))
 }
 
-pub fn ist_frei(verzeichnis: &Path) -> bool {
-    ist_frei_in(verzeichnis, &laden().verzeichnisse)
+pub fn ist_frei(dir: &Path) -> bool {
+    is_granted_in(dir, &load().directories)
 }
 
-/// `freigabe` / `freigabe add <pfad>` / `freigabe rm <pfad>`
+/// `grant` / `grant add <path>` / `grant rm <path>`
 pub fn verwalten(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None | Some("ls" | "list") => {
-            zeigen();
+            show();
             Ok(())
         }
-        Some("add" | "dazu") => hinzufuegen(&args[1..]),
-        Some("rm" | "weg") => entfernen(&args[1..]),
-        Some(sonst) => Err(format!(
-            "Unknown: `{sonst}`. Possible: `grant`, `grant add <path>`, `grant rm <path>`."
+        Some("add" | "dazu") => add(&args[1..]),
+        Some("rm" | "weg") => remove(&args[1..]),
+        Some(other) => Err(format!(
+            "Unknown: `{other}`. Possible: `grant`, `grant add <path>`, `grant rm <path>`."
         )),
     }
 }
 
-fn zeigen() {
-    let freigaben = laden();
+fn show() {
+    let grants = load();
 
-    if freigaben.verzeichnisse.is_empty() {
+    if grants.directories.is_empty() {
         println!("No directories granted.");
         println!();
         println!("Without a grant, agents run with their tool's defaults — they ask");
@@ -126,67 +124,70 @@ fn zeigen() {
     println!("Granted for `--write` and `--full-access` (with subdirectories):");
     println!();
 
-    for v in &freigaben.verzeichnisse {
-        let noch_da = Path::new(v).is_dir();
+    for v in &grants.directories {
+        let still_there = Path::new(v).is_dir();
         println!(
             "  {}{}",
             v,
-            if noch_da { "" } else { "   (no longer exists)" }
+            if still_there {
+                ""
+            } else {
+                "   (no longer exists)"
+            }
         );
     }
 }
 
-fn hinzufuegen(args: &[String]) -> Result<(), String> {
-    let Some(roh) = args.first() else {
+fn add(args: &[String]) -> Result<(), String> {
+    let Some(raw) = args.first() else {
         return Err("Which directory? `ai-brain-harness grant add <path>`".to_string());
     };
 
-    let pfad = aufloesen(roh)?;
+    let path = aufloesen(raw)?;
 
-    if !pfad.is_dir() {
-        return Err(format!("{} is not a directory.", pfad.display()));
+    if !path.is_dir() {
+        return Err(format!("{} is not a directory.", path.display()));
     }
 
-    // Das Heimatverzeichnis oder die Wurzel freizugeben heisst „alles" —
-    // einschliesslich `.ssh`, `.config` und der Zugangsdaten dieser CLI. Das
-    // darf niemandem nebenbei passieren.
-    let heikel = pfad == crate::config::heimat()? || pfad == Path::new("/");
+    // Granting the home directory or the root means "everything", including
+    // `.ssh`, `.config` and this CLI's credentials. That must not happen to
+    // anyone in passing.
+    let sweeping = path == crate::config::heimat()? || path == Path::new("/");
 
-    if heikel && !args.iter().any(|a| a == "--trotzdem") {
+    if sweeping && !args.iter().any(|a| a == "--trotzdem") {
         return Err(format!(
             "Granting {} means: everything, including ~/.ssh and this CLI's credentials.\n\
              Grant a project directory instead of the whole tree. If you \
              really want it:  ai-brain-harness grant add {} --anyway",
-            pfad.display(),
-            roh
+            path.display(),
+            raw
         ));
     }
 
-    let mut freigaben = laden();
-    let als_text = pfad.display().to_string();
+    let mut grants = load();
+    let as_text = path.display().to_string();
 
-    if freigaben.verzeichnisse.contains(&als_text) {
-        println!("{als_text} was granted already.");
-
-        return Ok(());
-    }
-
-    // Liegt der neue Pfad schon in einem freigegebenen Baum, bringt der
-    // Eintrag nichts — und zwei Einträge für dieselbe Sache driften
-    // auseinander, sobald einer entfernt wird.
-    if ist_frei_in(&pfad, &freigaben.verzeichnisse) {
-        println!("{als_text} is inside a grant already — no second entry needed.");
+    if grants.directories.contains(&as_text) {
+        println!("{as_text} was granted already.");
 
         return Ok(());
     }
 
-    freigaben.verzeichnisse.push(als_text.clone());
-    freigaben.verzeichnisse.sort();
-    speichern(&freigaben)?;
+    // If the new path already lies in a granted tree, the entry adds nothing,
+    // and two entries for the same thing drift apart once one is removed.
+    if is_granted_in(&path, &grants.directories) {
+        println!("{as_text} is inside a grant already — no second entry needed.");
 
-    println!("Granted: {als_text}");
+        return Ok(());
+    }
 
-    if heikel {
+    grants.directories.push(as_text.clone());
+    grants.directories.sort();
+    save(&grants)?;
+
+    println!("Granted: {as_text}");
+
+    if sweeping {
         println!();
         println!("⚠  That is the whole tree. `ai-brain-harness grant rm` takes it back.");
     }
@@ -194,28 +195,28 @@ fn hinzufuegen(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn entfernen(args: &[String]) -> Result<(), String> {
-    let Some(roh) = args.first() else {
+fn remove(args: &[String]) -> Result<(), String> {
+    let Some(raw) = args.first() else {
         return Err("Which directory? `ai-brain-harness grant rm <path>`".to_string());
     };
 
-    let mut freigaben = laden();
+    let mut grants = load();
 
-    // Hier NICHT auf Existenz bestehen: Ein Eintrag für ein gelöschtes
-    // Verzeichnis muss sich entfernen lassen, sonst bleibt er für immer stehen.
-    let gesucht = aufloesen(roh).map_or_else(|_| roh.clone(), |p| p.display().to_string());
+    // Do NOT insist on existence here: an entry for a deleted directory must
+    // be removable, or it stays forever.
+    let wanted = aufloesen(raw).map_or_else(|_| raw.clone(), |p| p.display().to_string());
 
-    let vorher = freigaben.verzeichnisse.len();
-    freigaben.verzeichnisse.retain(|v| v != &gesucht);
+    let before = grants.directories.len();
+    grants.directories.retain(|v| v != &wanted);
 
-    if freigaben.verzeichnisse.len() == vorher {
+    if grants.directories.len() == before {
         return Err(format!(
-            "{gesucht} was not granted. List: ai-brain-harness grant"
+            "{wanted} was not granted. List: ai-brain-harness grant"
         ));
     }
 
-    speichern(&freigaben)?;
-    println!("Grant removed: {gesucht}");
+    save(&grants)?;
+    println!("Grant removed: {wanted}");
 
     Ok(())
 }
@@ -225,43 +226,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ist_frei_in_gilt_fuer_unterverzeichnisse_und_nicht_fuer_nachbarn() {
-        let frei = vec!["/home/x/Development".to_string()];
+    fn granted_covers_subdirectories_but_not_neighbours() {
+        let granted = vec!["/home/x/Development".to_string()];
 
-        assert!(ist_frei_in(Path::new("/home/x/Development"), &frei));
-        assert!(ist_frei_in(Path::new("/home/x/Development/projekt"), &frei));
-        assert!(ist_frei_in(
-            Path::new("/home/x/Development/projekt/tief/drin"),
-            &frei
+        assert!(is_granted_in(Path::new("/home/x/Development"), &granted));
+        assert!(is_granted_in(
+            Path::new("/home/x/Development/project"),
+            &granted
+        ));
+        assert!(is_granted_in(
+            Path::new("/home/x/Development/project/deep/inside"),
+            &granted
         ));
 
-        // Der Nachbar mit gemeinsamem Namensanfang darf NICHT mitgelten —
-        // würde hier über Zeichenketten verglichen, wäre
-        // `/home/x/Development-geheim` frei.
-        assert!(!ist_frei_in(Path::new("/home/x/Development-geheim"), &frei));
-        assert!(!ist_frei_in(Path::new("/home/x"), &frei));
-        assert!(!ist_frei_in(Path::new("/etc"), &frei));
+        // A neighbour sharing the name prefix must NOT count: compared as
+        // strings, `/home/x/Development-secret` would be granted.
+        assert!(!is_granted_in(
+            Path::new("/home/x/Development-secret"),
+            &granted
+        ));
+        assert!(!is_granted_in(Path::new("/home/x"), &granted));
+        assert!(!is_granted_in(Path::new("/etc"), &granted));
 
-        // Leere Liste heisst: nichts frei. Das ist die Voreinstellung, wenn es
-        // keine Freigabedatei gibt.
-        assert!(!ist_frei_in(Path::new("/home/x/Development"), &[]));
+        // An empty list means nothing is granted. That is the default when
+        // there is no grants file.
+        assert!(!is_granted_in(Path::new("/home/x/Development"), &[]));
     }
 
     #[test]
-    fn aufloesen_folgt_punkt_punkt() {
-        // Der Fall, der einen Zeichenketten-Vergleich aushebelt: Ein Pfad, der
-        // aus einem freigegebenen Baum herausführt, aber so aussieht, als läge
-        // er darin.
-        let tief = std::env::temp_dir();
-        let herum = format!("{}/../../etc", tief.display());
+    fn resolve_follows_dot_dot() {
+        // The case that defeats a string comparison: a path that leads out of
+        // a granted tree but looks as if it were inside.
+        let tmp = std::env::temp_dir();
+        let around = format!("{}/../../etc", tmp.display());
 
-        if let Ok(aufgeloest) = aufloesen(&herum) {
+        if let Ok(resolved) = aufloesen(&around) {
             assert_eq!(
-                aufgeloest,
+                resolved,
                 PathBuf::from("/etc"),
                 "`..` must be resolved, otherwise the grant is just a spelling"
             );
-            assert!(!ist_frei_in(&aufgeloest, &[tief.display().to_string()]));
+            assert!(!is_granted_in(&resolved, &[tmp.display().to_string()]));
         }
     }
 }

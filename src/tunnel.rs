@@ -1,127 +1,129 @@
-//! Den Browser des Menschen an einen Agenten auf einem anderen Rechner geben.
+//! Lend the human's browser to an agent on another machine.
 //!
-//! Ein Agent auf einem Rechner ohne Bildschirm startet seinen Browser **dort** — also
-//! ohne Bildschirm. Zum Prüfen und Testen genügt das. Soll der Mensch aber
-//! zusehen, sich einloggen oder ein Captcha lösen, muss es der Browser des
-//! Rechners sein, **an dem er gerade sitzt**.
+//! An agent on a machine without a screen starts its browser **there** — that
+//! is, without a screen. That is enough for checking and testing. But when the
+//! human wants to watch, log in or solve a captcha, it has to be the browser of
+//! the machine **they are sitting at**.
 //!
-//! Dieser Befehl stellt das her: er findet den Rechner des Menschen, startet
-//! dort einen eigenen Chromium mit Fernsteuerungs-Port und hält einen
-//! SSH-Rückwärtstunnel, bis `127.0.0.1:<port>` hier antwortet. Danach zeigen
-//! `agent-browser --cdp <port>` und die `-tunnel`-MCPs auf diesen Browser.
+//! This command sets that up: it finds the human's machine, starts a separate
+//! Chromium there with a remote debugging port, and keeps an SSH reverse tunnel
+//! open until `127.0.0.1:<port>` answers here. After that,
+//! `agent-browser --cdp <port>` and the `-tunnel` MCPs point at that browser.
 //!
-//! ## Das Fenster ist geteilt
+//! ## The window is shared
 //!
-//! Mehrere Sitzungen hängen am selben Port und damit am selben Browser. Jede
-//! arbeitet deshalb in **ihrem eigenen Tab**, öffnet ihn selbst und schliesst
-//! nur ihn: nie `close --all`, nie `open`/`navigate` auf einem Tab, den sie
-//! nicht angelegt hat. Anlass: Eine Sitzung überschrieb einen vorhandenen
-//! Tab eines anderen Vorgangs (eine liegengebliebene Anmeldeseite). Die Meldung „Bereit" und die Beschreibung von
-//! `tunnel-start` sagen das jedem Agenten, der den Tunnel benutzt.
+//! Several sessions attach to the same port and therefore the same browser. So
+//! each one works in **its own tab**, opens it itself and closes only that one:
+//! never `close --all`, never `open`/`navigate` in a tab it did not create. A
+//! session once overwrote a tab that belonged to another task (a pending login
+//! page). The "Ready" message and the `tunnel-start` description tell this to
+//! every agent that uses the tunnel.
 //!
-//! ## Herkunft und der eine Unterschied
+//! ## Origin and the one difference
 //!
-//! Gebaut nach einem Shell-Skript `agent-tunnel`, das vorher auf dem
-//! Arbeitsrechner lag. Im Harness, damit `install.sh` es überall mitbringt und es
-//! ohne chezmoi und ohne imkr funktioniert — imkr wird benutzt, wenn es da
-//! ist, ist aber keine Voraussetzung.
+//! Built after a shell script `agent-tunnel` that used to live on the
+//! workstation. It is in the harness so that `install.sh` brings it everywhere
+//! and it works without chezmoi and without imkr — imkr is used when it is
+//! there, but it is not required.
 //!
-//! **Abweichung:** Das Skript hält am Bildschirm Browser und Tunnel im
-//! Vordergrund, Ctrl+C beendet beides. Hier läuft immer **abgekoppelt**, und
-//! `tunnel stop` räumt auf. Begründung: dieser Befehl wird von einem Agenten
-//! gerufen, der keine Taste drücken kann und auf eine Antwort wartet. Ein
-//! Vordergrundprozess wäre dort ein hängender Aufruf. Für Menschen bleibt das
-//! Skript, wie es ist.
+//! **Difference:** at the screen, the script keeps browser and tunnel in the
+//! foreground, and Ctrl+C ends both. Here everything always runs **detached**,
+//! and `tunnel stop` cleans up. The reason: this command is called by an agent
+//! that cannot press a key and is waiting for an answer. A foreground process
+//! would be a hanging call there. For humans the script stays as it is.
 //!
-//! ## Warum ein eigenes Profil
+//! ## Why a separate profile
 //!
-//! Der Fernsteuerungs-Port gibt **volle Kontrolle** über den Browser, der ihn
-//! öffnet: jede Seite, jedes Cookie, jede angemeldete Sitzung. Deshalb nie das
-//! Hauptprofil, sondern `~/.cache/agent-chrome` — und je Port ein eigenes, weil
-//! zwei Tunnel zwei Browser sind.
+//! The remote debugging port gives **full control** over the browser that opens
+//! it: every page, every cookie, every logged-in session. So never the main
+//! profile, but `~/.cache/agent-chrome` — and one per port, because two tunnels
+//! are two browsers.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use crate::config;
 
-const PORT_STANDARD: u16 = 9222;
+const DEFAULT_PORT: u16 = 9222;
 
-/// Wie lange auf den Browser gewartet wird.
+/// How long to wait for the browser.
 ///
-/// Das Skript wartet 15 s (75 × 0,2 s) auf den entfernten Start. Chromium
-/// braucht beim ersten Lauf mit frischem Profil länger als beim zweiten,
-/// deshalb hier etwas mehr Luft — ein zu kurzes Fenster meldet „geht nicht",
-/// während der Browser noch hochkommt.
-const WARTEN_SEKUNDEN: u64 = 25;
+/// The script waits 15 s (75 × 0.2 s) for the remote start. Chromium takes
+/// longer on its first run with a fresh profile than on the second, so there is
+/// a bit more room here — a window that is too short reports "does not work"
+/// while the browser is still coming up.
+const WAIT_SECONDS: u64 = 25;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Tat {
-    Starten,
-    Zustand,
-    Beenden,
+enum Action {
+    Start,
+    Status,
+    Stop,
 }
 
 #[derive(Debug)]
-struct Wunsch {
-    tat: Tat,
-    von: Option<String>,
-    nach: Option<String>,
+struct Request {
+    action: Action,
+    from: Option<String>,
+    to: Option<String>,
     port: u16,
-    /// Hier am Bildschirm ausführen, nicht über den Rechner des Menschen.
-    hier: bool,
+    /// Run here at the screen, not via the human's machine.
+    here: bool,
 }
 
 // ---------------------------------------------------------------------------
-// Umgebung
+// Environment
 // ---------------------------------------------------------------------------
 
-/// Sitzt hier jemand vor einem Bildschirm?
+/// Is someone sitting at a screen here?
 ///
-/// Zwei Bedingungen, und die zweite ist die wichtige: eine grafische Sitzung
-/// **und** nicht über SSH angemeldet. Ohne die zweite hielte sich ein Agent,
-/// der per SSH auf dem Rechner des Menschen landet, für den Menschen.
-fn bildschirm_hier() -> bool {
-    let grafisch = std::env::var("WAYLAND_DISPLAY").is_ok()
+/// Two conditions, and the second is the important one: a graphical session
+/// **and** not logged in over SSH. Without the second, an agent that lands on
+/// the human's machine over SSH would take itself for the human.
+fn screen_here() -> bool {
+    let graphical = std::env::var("WAYLAND_DISPLAY").is_ok()
         || std::env::var("DISPLAY").is_ok()
         || std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok();
 
-    grafisch && std::env::var("SSH_CONNECTION").is_err()
+    graphical && std::env::var("SSH_CONNECTION").is_err()
 }
 
-/// Die grafische Sitzung des angemeldeten Menschen uebernehmen.
+/// Adopt the graphical session of the logged-in human.
 ///
-/// **Ohne das startet kein Browser.** Ueber SSH gibt es kein
-/// `WAYLAND_DISPLAY`, und Chromium beendet sich dann sofort:
+/// **Without this no browser starts.** Over SSH there is no
+/// `WAYLAND_DISPLAY`, and Chromium then exits right away:
 ///
 /// ```text
 /// Failed to connect to Wayland display: No such file or directory
 /// The platform failed to initialize.  Exiting.
 /// ```
 ///
-/// Am 16.10.2026 genau so gemessen, nachdem ich diesen Teil des Skripts beim
-/// Portieren uebersehen hatte. Der Socket liegt in `XDG_RUNTIME_DIR` und heisst
-/// `wayland-<n>`; die `.lock`-Datei daneben ist keiner.
+/// The socket lives in `XDG_RUNTIME_DIR` and is called `wayland-<n>`; the
+/// `.lock` file next to it is not one.
 ///
-/// Gibt `false` zurueck, wenn niemand grafisch angemeldet ist — dann gibt es
-/// auch keinen Bildschirm, auf dem jemand zusehen koennte.
-fn sitzung_uebernehmen() -> bool {
-    let laufzeit = std::env::var("XDG_RUNTIME_DIR")
-        .unwrap_or_else(|_| format!("/run/user/{}", nutzer_nummer()));
+/// Returns `false` when nobody is logged in graphically — then there is no
+/// screen anyone could watch either.
+fn adopt_session() -> bool {
+    let runtime_dir =
+        std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| format!("/run/user/{}", user_id()));
 
-    std::env::set_var("XDG_RUNTIME_DIR", &laufzeit);
+    std::env::set_var("XDG_RUNTIME_DIR", &runtime_dir);
 
-    if let Ok(eintraege) = std::fs::read_dir(&laufzeit) {
-        for eintrag in eintraege.flatten() {
-            let name = eintrag.file_name().to_string_lossy().to_string();
+    if let Ok(entries) = std::fs::read_dir(&runtime_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_lock = std::path::Path::new(&name)
+                .extension()
+                .is_some_and(|e| e == "lock");
 
-            if !name.starts_with("wayland-") || name.ends_with(".lock") {
+            if !name.starts_with("wayland-") || is_lock {
                 continue;
             }
 
             std::env::set_var("WAYLAND_DISPLAY", &name);
 
-            // `DISPLAY` fuer alles, was noch ueber X geht (XWayland).
+            // `DISPLAY` for anything that still goes through X (XWayland).
             if std::env::var("DISPLAY").is_err() {
                 std::env::set_var("DISPLAY", ":0");
             }
@@ -130,7 +132,7 @@ fn sitzung_uebernehmen() -> bool {
         }
     }
 
-    // Kein Wayland, aber vielleicht ein X-Server.
+    // No Wayland, but maybe an X server.
     if PathBuf::from("/tmp/.X11-unix/X0").exists() {
         std::env::set_var("DISPLAY", ":0");
 
@@ -140,51 +142,51 @@ fn sitzung_uebernehmen() -> bool {
     false
 }
 
-fn nutzer_nummer() -> u32 {
+fn user_id() -> u32 {
     Command::new("id")
         .arg("-u")
         .output()
         .ok()
-        .and_then(|a| String::from_utf8_lossy(&a.stdout).trim().parse().ok())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
         .unwrap_or(1000)
 }
 
-/// Der SSH-Name eines Rechners zu seiner Adresse.
+/// The SSH name of a machine for its address.
 ///
-/// `SSH_CONNECTION` nennt eine IP. Ein `ssh <ip>` würde oft gehen, aber die
-/// Einstellungen (Nutzername, Schlüssel, Port) hängen am **Namen** in
-/// `~/.ssh/config` — deshalb wird er gesucht, statt die IP zu nehmen.
-fn ssh_name_fuer(adresse: &str) -> String {
-    let Ok(heim) = config::heimat() else {
-        return adresse.to_string();
+/// `SSH_CONNECTION` gives an IP. `ssh <ip>` would often work, but the settings
+/// (user name, key, port) hang on the **name** in `~/.ssh/config` — so the name
+/// is looked up instead of using the IP.
+fn ssh_name_for(address: &str) -> String {
+    let Ok(home) = config::heimat() else {
+        return address.to_string();
     };
 
-    let Ok(text) = std::fs::read_to_string(heim.join(".ssh/config")) else {
-        return adresse.to_string();
+    let Ok(text) = std::fs::read_to_string(home.join(".ssh/config")) else {
+        return address.to_string();
     };
 
-    for zeile in text.lines() {
-        let zeile = zeile.trim();
+    for line in text.lines() {
+        let line = line.trim();
 
-        if !zeile.to_lowercase().starts_with("host ") {
+        if !line.to_lowercase().starts_with("host ") {
             continue;
         }
 
-        for name in zeile[5..].split_whitespace() {
-            // Muster wie `Host *` beschreiben keinen Rechner.
+        for name in line[5..].split_whitespace() {
+            // Patterns like `Host *` do not describe a machine.
             if name.contains('*') || name.contains('?') {
                 continue;
             }
 
-            let Ok(ausgabe) = Command::new("ssh").arg("-G").arg(name).output() else {
+            let Ok(output) = Command::new("ssh").arg("-G").arg(name).output() else {
                 continue;
             };
 
-            let aufgeloest = String::from_utf8_lossy(&ausgabe.stdout);
+            let resolved = String::from_utf8_lossy(&output.stdout);
 
-            for z in aufgeloest.lines() {
-                if let Some(wert) = z.strip_prefix("hostname ") {
-                    if wert.trim() == adresse {
+            for l in resolved.lines() {
+                if let Some(value) = l.strip_prefix("hostname ") {
+                    if value.trim() == address {
                         return name.to_string();
                     }
                 }
@@ -192,69 +194,69 @@ fn ssh_name_fuer(adresse: &str) -> String {
         }
     }
 
-    adresse.to_string()
+    address.to_string()
 }
 
-/// Wo der Mensch sitzt, und unter welchem Namen jener Rechner diesen erreicht.
+/// Where the human sits, and under which name that machine reaches this one.
 ///
-/// Die Reihenfolge ist Absicht und entspricht dem Skript:
+/// The order is deliberate and matches the script:
 ///
-/// 1. `--von` — was der Mensch sagt, gilt.
-/// 2. `imkr operator` — weiss es, wenn er in imkr arbeitet. **Optional:** fehlt
-///    imkr, geht es weiter, statt hier zu scheitern.
-/// 3. `SSH_CONNECTION` — der Rechner, über den er gerade hier ist.
+/// 1. `--from` — what the human says wins.
+/// 2. `imkr operator` — knows it when they work in imkr. **Optional:** if imkr
+///    is missing, the search goes on instead of failing here.
+/// 3. `SSH_CONNECTION` — the machine they are connected here from.
 ///
-/// Findet sich nichts, wird **nicht geraten**. Ein falscher Rechner startet
-/// einen Browser vor einem leeren Stuhl, und der Agent wartet auf etwas, das
-/// niemand sieht.
-fn betreiber(wunsch: &Wunsch) -> Result<(String, String), String> {
-    let mut von = wunsch.von.clone();
-    let mut nach = wunsch.nach.clone();
+/// If nothing is found, there is **no guessing**. A wrong machine starts a
+/// browser in front of an empty chair, and the agent waits for something
+/// nobody sees.
+fn operator(request: &Request) -> Result<(String, String), String> {
+    let mut from = request.from.clone();
+    let mut to = request.to.clone();
 
-    if von.is_none() {
-        if let Some((maschine, weg)) = aus_imkr() {
-            von = Some(maschine);
+    if from.is_none() {
+        if let Some((machine, via)) = from_imkr() {
+            from = Some(machine);
 
-            if nach.is_none() {
-                nach = weg;
+            if to.is_none() {
+                to = via;
             }
         }
     }
 
-    if von.is_none() {
-        if let Ok(verbindung) = std::env::var("SSH_CONNECTION") {
-            if let Some(adresse) = verbindung.split_whitespace().next() {
-                von = Some(ssh_name_fuer(adresse));
+    if from.is_none() {
+        if let Ok(connection) = std::env::var("SSH_CONNECTION") {
+            if let Some(address) = connection.split_whitespace().next() {
+                from = Some(ssh_name_for(address));
             }
         }
     }
 
-    let von = von.ok_or_else(|| {
+    let from = from.ok_or_else(|| {
         "There is no screen here, and I do not know which machine you sit at.\n\
          Name the machine: ai-brain-harness tunnel start --from <machine>  (e.g. laptop, desktop)"
             .to_string()
     })?;
 
-    let nach = nach.unwrap_or_else(eigener_name);
+    let to = to.unwrap_or_else(own_name);
 
-    Ok((von, nach))
+    Ok((from, to))
 }
 
-/// Unter welchem Namen ein anderer Rechner diesen hier erreicht.
+/// The name under which another machine reaches this one.
 ///
-/// Der rohe Hostname ist die naheliegende, aber nicht die beste Antwort: eine
-/// Maschine kann lokal `omarchy` heissen und im Netz als `agent-host` bekannt
-/// sein. Ein `ssh -R` mit dem falschen Namen scheitert an der Namensauflösung
-/// (`Could not resolve hostname agent-host`, weil der Name dort fehlt).
+/// The raw hostname is the obvious answer but not the best one: a machine can
+/// be called `omarchy` locally and be known as `agent-host` on the network. An
+/// `ssh -R` with the wrong name fails at name resolution
+/// (`Could not resolve hostname agent-host`, because the name is missing there).
 ///
-/// Deshalb zuerst der Name, unter dem sich dieser Rechner in imkr eingetragen
-/// hat; das ist der Name, den die anderen benutzen. Erst danach der Hostname.
-fn eigener_name() -> String {
-    if let Ok(heim) = config::heimat() {
-        let pfad = std::env::var("IMKR_CONFIG")
-            .map_or_else(|_| heim.join(".config/imkr/config.toml"), PathBuf::from);
+/// So first the name this machine registered under in imkr; that is the name
+/// the others use. Only then the hostname.
+fn own_name() -> String {
+    if let Ok(home) = config::heimat() {
+        let path = std::env::var("IMKR_CONFIG")
+            .map_or_else(|_| home.join(".config/imkr/config.toml"), PathBuf::from);
 
-        if let Ok(text) = std::fs::read_to_string(pfad) {
+        if let Ok(text) = std::fs::read_to_string(path) {
             if let Some(name) = imkr_name(&text) {
                 return name;
             }
@@ -264,75 +266,75 @@ fn eigener_name() -> String {
     gethostname::gethostname().to_string_lossy().to_string()
 }
 
-/// `name = "..."` aus imkrs Konfiguration — nur auf oberster Ebene.
+/// `name = "..."` from imkr's config — top level only.
 ///
-/// **Nicht der erste Treffer.** In einer echten Konfiguration steht oben
-/// `name = "agent-host"` und weiter unten, in einem `[[commands]]`-Abschnitt,
-/// `name = "lazygit"`. Das Skript nimmt `head -n 1` und trifft damit heute das
-/// Richtige — aber nur, solange die Reihenfolge so bleibt. Ein Tunnel nach
-/// „lazygit" waere ein Fehler, den niemand sucht.
+/// **Not the first match.** A real config has `name = "agent-host"` at the top
+/// and further down, in a `[[commands]]` section, `name = "lazygit"`. The script
+/// takes `head -n 1` and gets it right today — but only as long as the order
+/// stays that way. A tunnel to "lazygit" would be a bug nobody looks for.
 ///
-/// In TOML stehen Schluessel der obersten Ebene vor dem ersten Abschnitt. Also
-/// wird bei der ersten `[`-Zeile abgebrochen.
+/// In TOML, top-level keys come before the first section. So the scan stops at
+/// the first `[` line.
 fn imkr_name(text: &str) -> Option<String> {
-    for zeile in text.lines() {
-        let zeile = zeile.trim();
+    for line in text.lines() {
+        let line = line.trim();
 
-        if zeile.starts_with('[') {
+        if line.starts_with('[') {
             break;
         }
 
-        let Some(rest) = zeile.strip_prefix("name") else {
+        let Some(rest) = line.strip_prefix("name") else {
             continue;
         };
 
-        let Some(wert) = rest.trim_start().strip_prefix('=') else {
+        let Some(value) = rest.trim_start().strip_prefix('=') else {
             continue;
         };
 
-        let wert = wert.trim().trim_matches('"').trim();
+        let value = value.trim().trim_matches('"').trim();
 
-        if !wert.is_empty() {
-            return Some(wert.to_string());
+        if !value.is_empty() {
+            return Some(value.to_string());
         }
     }
 
     None
 }
 
-/// `imkr operator --json` lesen, falls imkr da ist.
-fn aus_imkr() -> Option<(String, Option<String>)> {
-    let ausgabe = Command::new("imkr")
+/// Read `imkr operator --json`, if imkr is there.
+fn from_imkr() -> Option<(String, Option<String>)> {
+    let output = Command::new("imkr")
         .args(["operator", "--json"])
         .output()
         .ok()?;
 
-    if !ausgabe.status.success() {
+    if !output.status.success() {
         return None;
     }
 
-    imkr_lesen(&String::from_utf8_lossy(&ausgabe.stdout))
+    parse_imkr(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// Die Antwort von `imkr operator --json` auswerten.
+/// Parse the answer of `imkr operator --json`.
 ///
-/// Getrennt vom Aufruf, damit sie ohne imkr pruefbar ist — und weil imkr hier
-/// ausdruecklich **optional** ist: fehlt es, geht die Suche weiter, statt zu
-/// scheitern.
-fn imkr_lesen(roh: &str) -> Option<(String, Option<String>)> {
-    let wert: serde_json::Value = serde_json::from_str(roh).ok()?;
+/// Separate from the call so it can be tested without imkr — and because imkr
+/// is explicitly **optional** here: if it is missing, the search goes on
+/// instead of failing.
+fn parse_imkr(raw: &str) -> Option<(String, Option<String>)> {
+    let value: serde_json::Value = serde_json::from_str(raw).ok()?;
 
-    // `here: true` heisst, der Mensch sitzt an DIESEM Rechner — dann ist nichts
-    // zu tunneln, und der Aufrufer behandelt das ueber `bildschirm_hier`.
-    let maschine = wert.get("machine")?.as_str()?.trim().to_string();
+    // `here: true` means the human sits at THIS machine — then there is nothing
+    // to tunnel, and the caller handles that through `screen_here`.
+    let machine = value.get("machine")?.as_str()?.trim().to_string();
 
-    if maschine.is_empty() {
+    if machine.is_empty() {
         return None;
     }
 
     Some((
-        maschine,
-        wert.get("via")
+        machine,
+        value
+            .get("via")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|v| !v.is_empty())
@@ -341,81 +343,82 @@ fn imkr_lesen(roh: &str) -> Option<(String, Option<String>)> {
 }
 
 // ---------------------------------------------------------------------------
-// Ablage je Port
+// Files per port
 // ---------------------------------------------------------------------------
 
 fn cache() -> Result<PathBuf, String> {
-    let pfad = config::heimat()?.join(".cache");
+    let path = config::heimat()?.join(".cache");
 
-    std::fs::create_dir_all(&pfad).map_err(|e| format!("Cannot create {}: {e}", pfad.display()))?;
+    std::fs::create_dir_all(&path).map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
 
-    Ok(pfad)
+    Ok(path)
 }
 
-/// Der Profilname zu einem Port — reine Namensbildung, ohne Dateisystem.
+/// The profile name for a port — naming only, no file system.
 ///
-/// Getrennt vom Pfad, damit der Test ihn pruefen kann, **ohne** `HOME` zu
-/// lesen oder einen Ordner anzulegen. Rust testet in Threads, und
-/// `std::env::set_var` ist prozessweit: ein anderer Test in dieser Suite setzt
-/// `HOME` um, und ein Pfadtest daneben wurde dadurch unregelmaessig rot. Ein
-/// Test, der die Umgebung nicht braucht, kann an ihr auch nicht scheitern.
-fn profil_name(port: u16) -> String {
-    if port == PORT_STANDARD {
+/// Separate from the path so the test can check it **without** reading `HOME`
+/// or creating a directory. Rust runs tests in threads, and `std::env::set_var`
+/// is process-wide: another test in this suite changes `HOME`, and a path test
+/// next to it failed now and then because of that. A test that does not need
+/// the environment cannot fail on it.
+fn profile_name(port: u16) -> String {
+    if port == DEFAULT_PORT {
         "agent-chrome".to_string()
     } else {
         format!("agent-chrome-{port}")
     }
 }
 
-fn merker_name(port: u16, was: &str) -> String {
-    format!("agent-tunnel-{port}.{was}")
+fn marker_name(port: u16, what: &str) -> String {
+    format!("agent-tunnel-{port}.{what}")
 }
 
-fn profil(port: u16) -> Result<PathBuf, String> {
-    Ok(cache()?.join(profil_name(port)))
+fn profile(port: u16) -> Result<PathBuf, String> {
+    Ok(cache()?.join(profile_name(port)))
 }
 
-fn merker(port: u16, was: &str) -> Result<PathBuf, String> {
-    Ok(cache()?.join(merker_name(port, was)))
+fn marker(port: u16, what: &str) -> Result<PathBuf, String> {
+    Ok(cache()?.join(marker_name(port, what)))
 }
 
-fn pid_lesen(port: u16, was: &str) -> Option<u32> {
-    let pfad = merker(port, was).ok()?;
-    let text = std::fs::read_to_string(pfad).ok()?;
+fn read_pid(port: u16, what: &str) -> Option<u32> {
+    let path = marker(port, what).ok()?;
+    let text = std::fs::read_to_string(path).ok()?;
 
     text.trim().parse().ok()
 }
 
-/// Läuft der Prozess, dessen Nummer im Merker steht?
-fn laeuft(port: u16, was: &str) -> bool {
-    let Some(pid) = pid_lesen(port, was) else {
+/// Is the process whose PID is in the marker running?
+fn is_running(port: u16, what: &str) -> bool {
+    let Some(pid) = read_pid(port, what) else {
         return false;
     };
 
     PathBuf::from(format!("/proc/{pid}")).exists()
 }
 
-/// Was `status` ueber den Tunnel in seine Antwort nimmt.
+/// What `status` includes about the tunnel in its answer.
 #[derive(serde::Serialize)]
 pub struct TunnelKurz {
     pub port: u16,
     pub browser: bool,
     pub ssh: bool,
-    /// `laeuft`, `halb` (nur eine Haelfte) oder `aus`.
+    /// `laeuft` (running), `halb` (only one half up) or `aus` (off). The
+    /// status view compares these words.
     pub grund: &'static str,
 }
 
-/// Der Stand des Tunnels — aus den Merkern, ohne den Port anzuklopfen.
+/// The tunnel's state — from the markers, without knocking on the port.
 ///
-/// **Bewusst ohne `browser_antwortet`.** Die HTTP-Probe ist die genauere
-/// Auskunft (sie findet auch einen Browser aus einer fremden Sitzung), aber sie
-/// kostet eine Verbindung mit zwei Sekunden Frist — in einer Anzeige, die alle
-/// 30 Sekunden gelesen wird. Wer es genau wissen will, ruft `tunnel status`;
-/// dort steht beides nebeneinander.
+/// **Deliberately without `browser_answers`.** The HTTP probe is the more
+/// accurate answer (it also finds a browser from another session), but it
+/// costs a connection with a two-second timeout — in a view that is read every
+/// 30 seconds. Whoever wants to know exactly calls `tunnel status`; it shows
+/// both side by side.
 pub fn kurzstand() -> TunnelKurz {
-    let port = PORT_STANDARD;
-    let browser = laeuft(port, "browser");
-    let ssh = laeuft(port, "ssh");
+    let port = DEFAULT_PORT;
+    let browser = is_running(port, "browser");
+    let ssh = is_running(port, "ssh");
 
     TunnelKurz {
         port,
@@ -429,45 +432,45 @@ pub fn kurzstand() -> TunnelKurz {
     }
 }
 
-fn beenden(port: u16, was: &str) -> bool {
-    let Some(pid) = pid_lesen(port, was) else {
+fn kill_marked(port: u16, what: &str) -> bool {
+    let Some(pid) = read_pid(port, what) else {
         return false;
     };
 
-    // Die Ausgabe von `kill` wird verworfen: ein Prozess, der schon weg ist,
-    // ist hier kein Fehler, und „No such process" neben der eigenen Meldung
-    // liest sich wie einer.
-    let getroffen = Command::new("kill")
+    // The output of `kill` is discarded: a process that is already gone is not
+    // an error here, and "No such process" next to our own message reads like
+    // one.
+    let hit = Command::new("kill")
         .arg(pid.to_string())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
 
-    let _ = merker(port, was).map(std::fs::remove_file);
+    let _ = marker(port, what).map(std::fs::remove_file);
 
-    getroffen
+    hit
 }
 
 // ---------------------------------------------------------------------------
-// Der Port
+// The port
 // ---------------------------------------------------------------------------
 
-/// Antwortet auf dem Port ein Browser?
+/// Does a browser answer on the port?
 ///
-/// Nicht „ist der Port offen": ein offener Port ohne Browser dahinter (ein
-/// Tunnel, dessen Gegenstelle weg ist) sähe sonst wie Erfolg aus. Deshalb die
-/// Frage, die nur ein Browser beantworten kann.
-fn browser_antwortet(port: u16) -> bool {
+/// Not "is the port open": an open port with no browser behind it (a tunnel
+/// whose other end is gone) would otherwise look like success. So the question
+/// is one only a browser can answer.
+fn browser_answers(port: u16) -> bool {
     ureq::get(&format!("http://127.0.0.1:{port}/json/version"))
         .timeout(std::time::Duration::from_secs(2))
         .call()
         .is_ok()
 }
 
-fn warten_bis_antwortet(port: u16) -> bool {
-    for _ in 0..(WARTEN_SEKUNDEN * 5) {
-        if browser_antwortet(port) {
+fn wait_for_browser(port: u16) -> bool {
+    for _ in 0..(WAIT_SECONDS * 5) {
+        if browser_answers(port) {
             return true;
         }
 
@@ -478,20 +481,20 @@ fn warten_bis_antwortet(port: u16) -> bool {
 }
 
 // ---------------------------------------------------------------------------
-// Hier am Bildschirm
+// Here at the screen
 // ---------------------------------------------------------------------------
 
 fn chromium() -> Result<String, String> {
     for name in ["chromium", "google-chrome-stable", "google-chrome"] {
-        if let Ok(ausgabe) = Command::new("command").args(["-v", name]).output() {
-            if ausgabe.status.success() {
+        if let Ok(output) = Command::new("command").args(["-v", name]).output() {
+            if output.status.success() {
                 return Ok(name.to_string());
             }
         }
 
-        // `command -v` ist in manchen Umgebungen kein eigenes Programm.
-        if let Ok(ausgabe) = Command::new("which").arg(name).output() {
-            if ausgabe.status.success() {
+        // `command -v` is not a program of its own in some environments.
+        if let Ok(output) = Command::new("which").arg(name).output() {
+            if output.status.success() {
                 return Ok(name.to_string());
             }
         }
@@ -500,105 +503,103 @@ fn chromium() -> Result<String, String> {
     Err("No Chromium and no Chrome found.".to_string())
 }
 
-/// Ein liegengebliebenes Schloss im eigenen Profil wegnehmen.
+/// Remove a stale lock from our own profile.
 ///
-/// Chromium fragt sonst „Unlock profile and relaunch" und startet nicht. Das
-/// Profil gehört allein diesem Befehl — ein Schloss ohne den zugehörigen
-/// Prozess ist also Abfall, kein fremdes Eigentum.
-fn schloss_aufraeumen(port: u16) {
-    let Ok(profil) = profil(port) else {
+/// Otherwise Chromium asks "Unlock profile and relaunch" and does not start.
+/// The profile belongs to this command alone — a lock without its process is
+/// therefore garbage, not someone else's property.
+fn clear_stale_lock(port: u16) {
+    let Ok(profile) = profile(port) else {
         return;
     };
 
-    let schloss = profil.join("SingletonLock");
+    let lock = profile.join("SingletonLock");
 
-    let Ok(ziel) = std::fs::read_link(&schloss) else {
+    let Ok(target) = std::fs::read_link(&lock) else {
         return;
     };
 
-    let ziel = ziel.to_string_lossy().to_string();
+    let target = target.to_string_lossy().to_string();
 
-    // Die Marke lautet `<hostname>-<pid>`.
-    let (rechner, pid) = match ziel.rsplit_once('-') {
-        Some((r, p)) => (r.to_string(), p.to_string()),
-        None => return,
+    // The link target reads `<hostname>-<pid>`.
+    let Some((host, pid)) = target.rsplit_once('-') else {
+        return;
     };
 
-    let eigener = gethostname::gethostname().to_string_lossy().to_string();
-    let lebt = pid
+    let own_host = gethostname::gethostname().to_string_lossy().to_string();
+    let alive = pid
         .parse::<u32>()
         .is_ok_and(|p| PathBuf::from(format!("/proc/{p}")).exists());
 
-    if rechner != eigener || !lebt {
+    if host != own_host || !alive {
         for name in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
-            let _ = std::fs::remove_file(profil.join(name));
+            let _ = std::fs::remove_file(profile.join(name));
         }
     }
 }
 
-/// Einen Prozess starten, der den Aufruf ueberlebt.
+/// Start a process that outlives the call.
 ///
-/// **`setsid`, nicht nur `&`.** Wird der Befehl ueber SSH gerufen, schickt der
-/// SSH-Dienst beim Schliessen des Kanals ein SIGHUP an die ganze Prozessgruppe
-/// — der Browser waere weg, sobald die Verbindung endet. Eine eigene Sitzung
-/// nimmt ihn aus dieser Gruppe heraus. Das Skript macht es mit `setsid nohup`.
+/// **`setsid`, not just `&`.** When the command is called over SSH, the SSH
+/// daemon sends SIGHUP to the whole process group when the channel closes —
+/// the browser would be gone as soon as the connection ends. A session of its
+/// own takes it out of that group. The script does it with `setsid nohup`.
 ///
-/// **Die Ausgabe geht in ein Protokoll, nicht nach /dev/null.** Beim ersten
-/// Fernlauf am 16.10.2026 beendete sich Chromium sofort („Failed to initialize
-/// Wayland platform") — und weil die Ausgabe verworfen wurde, war davon nichts
-/// zu sehen. Die Meldung lautete nur „antwortet nach 25 s nicht", was auf eine
-/// langsame Maschine hindeutet statt auf den echten Grund.
-fn abgekoppelt(programm: &str, argumente: &[String], port: u16, was: &str) -> Result<u32, String> {
-    let protokoll = merker(port, &format!("{was}.log"))?;
+/// **Output goes to a log, not to /dev/null.** On a remote run Chromium can
+/// exit right away ("Failed to initialize Wayland platform"); with the output
+/// discarded, the only message was "does not answer after 25 s", which points
+/// at a slow machine instead of the real cause.
+fn spawn_detached(program: &str, args: &[String], port: u16, what: &str) -> Result<u32, String> {
+    let log = marker(port, &format!("{what}.log"))?;
 
-    let datei = std::fs::File::create(&protokoll)
-        .map_err(|e| format!("Cannot write {}: {e}", protokoll.display()))?;
+    let file =
+        std::fs::File::create(&log).map_err(|e| format!("Cannot write {}: {e}", log.display()))?;
 
-    let fehler = datei
+    let stderr = file
         .try_clone()
         .map_err(|e| format!("Cannot duplicate the log: {e}"))?;
 
-    let kind = Command::new("setsid")
-        .arg(programm)
-        .args(argumente)
+    let child = Command::new("setsid")
+        .arg(program)
+        .args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(datei))
-        .stderr(Stdio::from(fehler))
+        .stdout(Stdio::from(file))
+        .stderr(Stdio::from(stderr))
         .spawn()
-        .map_err(|e| format!("Could not start {was}: {e}"))?;
+        .map_err(|e| format!("Could not start {what}: {e}"))?;
 
-    let pid = kind.id();
+    let pid = child.id();
 
-    let pfad = merker(port, was)?;
-    std::fs::write(&pfad, format!("{pid}\n"))
-        .map_err(|e| format!("Cannot write {}: {e}", pfad.display()))?;
+    let path = marker(port, what)?;
+    std::fs::write(&path, format!("{pid}\n"))
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
 
     Ok(pid)
 }
 
-/// Was im Protokoll steht — fuer die Fehlermeldung.
-fn protokoll_schwanz(port: u16, was: &str) -> String {
-    let Ok(pfad) = merker(port, &format!("{was}.log")) else {
+/// The end of the log — for the error message.
+fn log_tail(port: u16, what: &str) -> String {
+    let Ok(path) = marker(port, &format!("{what}.log")) else {
         return String::new();
     };
 
-    let Ok(text) = std::fs::read_to_string(&pfad) else {
+    let Ok(text) = std::fs::read_to_string(&path) else {
         return String::new();
     };
 
-    let zeilen: Vec<&str> = text.lines().filter(|z| !z.trim().is_empty()).collect();
-    let letzte: Vec<&str> = zeilen.iter().rev().take(3).rev().copied().collect();
+    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+    let last: Vec<&str> = lines.iter().rev().take(3).rev().copied().collect();
 
-    if letzte.is_empty() {
+    if last.is_empty() {
         return String::new();
     }
 
-    format!("\n{}", letzte.join("\n"))
+    format!("\n{}", last.join("\n"))
 }
 
-/// Die Regel für das geteilte Fenster — steht in jeder Meldung, nach der ein
-/// Agent den Browser benutzt, denn mehrere Sitzungen hängen am selben.
-fn geteilt(port: u16) -> String {
+/// The rule for the shared window — part of every message after which an agent
+/// uses the browser, because several sessions share it.
+fn shared_window_rule(port: u16) -> String {
     format!(
         "The window is shared — work only in a tab of YOUR OWN:\n\
          \x20 agent-browser --cdp {port} --pin-tab tab new <url> … at the end tab close\n\
@@ -607,21 +608,21 @@ fn geteilt(port: u16) -> String {
     )
 }
 
-fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
-    if browser_antwortet(port) && laeuft(port, "ssh") {
+fn start_here(to: &str, port: u16) -> Result<String, String> {
+    if browser_answers(port) && is_running(port, "ssh") {
         return Ok(format!(
             "Already up: 127.0.0.1:{port} points to a browser.\n{}",
-            geteilt(port)
+            shared_window_rule(port)
         ));
     }
 
-    // **Ein fremder Browser auf dem Port ist kein Geschenk.**
-    // Antwortet dort etwas, das nicht von uns stammt, wuerde der Tunnel den
-    // Browser eines anderen durchreichen — und der Agent dahinter steuerte
-    // fremde Tabs mit fremden angemeldeten Sitzungen. Auf diesem Rechner ist
-    // das der Normalfall, nicht die Ausnahme: parallele Sitzungen halten
-    // eigene headless-Chromiums. Am 16.10.2026 lag auf 9333 genau so einer.
-    if browser_antwortet(port) && !laeuft(port, "browser") {
+    // **Someone else's browser on the port is not a gift.**
+    // If something answers there that we did not start, the tunnel would pass
+    // on another session's browser — and the agent behind it would drive
+    // foreign tabs with foreign logged-in sessions. On an agent machine that is
+    // the normal case, not the exception: parallel sessions keep their own
+    // headless Chromiums.
+    if browser_answers(port) && !is_running(port, "browser") {
         return Err(format!(
             "A browser already answers on port {port}, and it was not started by this command \
              (another session?).\n\
@@ -629,13 +630,12 @@ fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
         ));
     }
 
-    let profil = profil(port)?;
+    let profile = profile(port)?;
 
-    if !browser_antwortet(port) {
-        // Ueber SSH gerufen gibt es keinen Bildschirm in der Umgebung — der
-        // des angemeldeten Menschen muss uebernommen werden, sonst beendet
-        // sich Chromium sofort.
-        if !bildschirm_hier() && !sitzung_uebernehmen() {
+    if !browser_answers(port) {
+        // Called over SSH, the environment has no screen — the logged-in
+        // human's one has to be adopted, or Chromium exits right away.
+        if !screen_here() && !adopt_session() {
             return Err(format!(
                 "Nobody is logged in graphically on {} — there is no screen \
                  anyone could watch.",
@@ -643,15 +643,15 @@ fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
             ));
         }
 
-        schloss_aufraeumen(port);
+        clear_stale_lock(port);
 
-        let programm = chromium()?;
+        let program = chromium()?;
 
-        abgekoppelt(
-            &programm,
+        spawn_detached(
+            &program,
             &[
                 format!("--remote-debugging-port={port}"),
-                format!("--user-data-dir={}", profil.display()),
+                format!("--user-data-dir={}", profile.display()),
                 "--no-first-run".to_string(),
                 "--no-default-browser-check".to_string(),
                 "about:blank".to_string(),
@@ -660,19 +660,19 @@ fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
             "browser",
         )?;
 
-        if !warten_bis_antwortet(port) {
-            let grund = protokoll_schwanz(port, "browser");
-            beenden(port, "browser");
+        if !wait_for_browser(port) {
+            let reason = log_tail(port, "browser");
+            kill_marked(port, "browser");
 
             return Err(format!(
-                "The browser does not answer on port {port} after {WARTEN_SEKUNDEN} s.{grund}"
+                "The browser does not answer on port {port} after {WAIT_SECONDS} s.{reason}"
             ));
         }
     }
 
-    // Eigene Verbindung statt des gemeinsamen Masters: eine Weiterleitung, die
-    // an einem fremden Master haengt, verschwindet mit ihm.
-    abgekoppelt(
+    // A connection of its own instead of the shared master: a forward that
+    // hangs on someone else's master disappears with it.
+    spawn_detached(
         "ssh",
         &[
             "-N".to_string(),
@@ -688,108 +688,106 @@ fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
             "BatchMode=yes".to_string(),
             "-R".to_string(),
             format!("{port}:127.0.0.1:{port}"),
-            nach.to_string(),
+            to.to_string(),
         ],
         port,
         "ssh",
     )?;
 
-    // Kurz nachsehen, ob die Weiterleitung haelt. `ExitOnForwardFailure` laesst
-    // ssh sonst still enden, und dann stuende hier „gestartet", waehrend auf
-    // der anderen Seite nichts ankommt.
+    // Check briefly that the forward holds. `ExitOnForwardFailure` otherwise
+    // lets ssh end silently, and we would report "started" while nothing
+    // arrives on the other side.
     std::thread::sleep(std::time::Duration::from_millis(1200));
 
-    if !laeuft(port, "ssh") {
-        let grund = protokoll_schwanz(port, "ssh");
+    if !is_running(port, "ssh") {
+        let reason = log_tail(port, "ssh");
 
         return Err(format!(
-            "The reverse tunnel to {nach} did not hold — \
-             is port {port} taken there?{grund}"
+            "The reverse tunnel to {to} did not hold — \
+             is port {port} taken there?{reason}"
         ));
     }
 
     Ok(format!(
-        "Browser of {} is running, tunnel to {nach}:127.0.0.1:{port} is up.",
+        "Browser of {} is running, tunnel to {to}:127.0.0.1:{port} is up.",
         gethostname::gethostname().to_string_lossy()
     ))
 }
 
-fn hier_zustand(port: u16) -> Result<String, String> {
-    let rechner = gethostname::gethostname().to_string_lossy().to_string();
-    let browser = laeuft(port, "browser");
-    let ssh = laeuft(port, "ssh");
+fn status_here(port: u16) -> Result<String, String> {
+    let host = gethostname::gethostname().to_string_lossy().to_string();
+    let browser = is_running(port, "browser");
+    let ssh = is_running(port, "ssh");
 
-    // **Der Port ist die Wahrheit, die Merker sind nur Buchhaltung.**
-    // Am 16.10.2026 meldete der Zustand „laeuft nicht", waehrend auf dem Port
-    // ein Browser antwortete — ein Widerspruch, der den Leser an der falschen
-    // Stelle suchen laesst. Beides wird genannt, und wenn es auseinandergeht,
-    // steht auch das da.
-    let antwortet = browser_antwortet(port);
+    // **The port is the truth, the markers are only bookkeeping.**
+    // The status once said "not running" while a browser answered on the port —
+    // a contradiction that sends the reader looking in the wrong place. Both
+    // are reported, and when they disagree, that is said too.
+    let answers = browser_answers(port);
 
     let mut text = format!(
-        "On {rechner}, port {port}:\n  Browser: {}\n  Tunnel : {}\n  Port   : {}\n",
+        "On {host}, port {port}:\n  Browser: {}\n  Tunnel : {}\n  Port   : {}\n",
         if browser { "running" } else { "not running" },
         if ssh { "running" } else { "not running" },
-        if antwortet {
+        if answers {
             "a browser answers"
         } else {
             "nothing answers"
         },
     );
 
-    if antwortet && !browser {
+    if answers && !browser {
         text.push_str(
             "\n  The browser there was not started by this command — probably another \
              session or a tunnel from the old script.\n",
         );
     }
 
-    if !browser && !ssh && !antwortet {
+    if !browser && !ssh && !answers {
         return Err(text + "\nNo tunnel is running here.");
     }
 
     Ok(text)
 }
 
-/// Laeufe zu einem Port finden, fuer die es keinen Merker gibt.
+/// Find processes for a port that have no marker.
 ///
-/// **Warum das noetig ist.** Ein Tunnel, den das alte Shell-Skript gestartet
-/// hat, fuehrt keinen Merker — `stop` meldete dann „lief nicht", waehrend auf
-/// dem Port weiter ein Browser antwortete und ihn fuer alle blockierte. Am
-/// 16.10.2026 auf dem Laptop genau so passiert (Port 9222).
+/// **Why this is needed.** A tunnel started by the old shell script keeps no
+/// marker — `stop` then said "was not running" while a browser kept answering
+/// on the port and blocked it for everyone.
 ///
-/// Gesucht wird eng: nur Prozesse, die diesen Port in der Befehlszeile tragen,
-/// und nur die beiden Formen, die ein Tunnel hat. `pgrep -f` wuerde sonst auch
-/// den eigenen Aufruf finden — das Muster steht ja darin.
-fn fremde_laeufe(port: u16) -> Vec<u32> {
-    let muster = [
+/// The search is narrow: only processes that carry this port on their command
+/// line, and only the two forms a tunnel has. `pgrep -f` would otherwise also
+/// find our own call — the pattern is in it.
+fn unmarked_processes(port: u16) -> Vec<u32> {
+    let patterns = [
         format!("remote-debugging-port={port}"),
         format!("{port}:127.0.0.1:{port}"),
     ];
 
-    let mut gefunden = Vec::new();
-    let eigen = std::process::id();
+    let mut found = Vec::new();
+    let own = std::process::id();
 
-    for m in muster {
-        let Ok(ausgabe) = Command::new("pgrep").args(["-f", &m]).output() else {
+    for p in patterns {
+        let Ok(output) = Command::new("pgrep").args(["-f", &p]).output() else {
             continue;
         };
 
-        for zeile in String::from_utf8_lossy(&ausgabe.stdout).lines() {
-            if let Ok(pid) = zeile.trim().parse::<u32>() {
-                if pid != eigen && !gefunden.contains(&pid) {
-                    gefunden.push(pid);
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Ok(pid) = line.trim().parse::<u32>() {
+                if pid != own && !found.contains(&pid) {
+                    found.push(pid);
                 }
             }
         }
     }
 
-    gefunden
+    found
 }
 
-fn hier_beenden(port: u16) -> Result<String, String> {
-    let ssh = beenden(port, "ssh");
-    let browser = beenden(port, "browser");
+fn stop_here(port: u16) -> String {
+    let ssh = kill_marked(port, "ssh");
+    let browser = kill_marked(port, "browser");
 
     let mut text = match (ssh, browser) {
         (false, false) => String::new(),
@@ -801,12 +799,12 @@ fn hier_beenden(port: u16) -> Result<String, String> {
         ),
     };
 
-    // Jetzt die ohne Merker — etwa aus dem alten Skript.
-    if browser_antwortet(port) || (!ssh && !browser) {
-        let fremde = fremde_laeufe(port);
+    // Now the ones without a marker — from the old script, for example.
+    if browser_answers(port) || (!ssh && !browser) {
+        let unmarked = unmarked_processes(port);
 
-        if !fremde.is_empty() {
-            for pid in &fremde {
+        if !unmarked.is_empty() {
+            for pid in &unmarked {
                 let _ = Command::new("kill")
                     .arg(pid.to_string())
                     .stdout(Stdio::null())
@@ -816,69 +814,70 @@ fn hier_beenden(port: u16) -> Result<String, String> {
 
             std::thread::sleep(std::time::Duration::from_millis(600));
 
-            text.push_str(&format!(
-                "Also stopped {} process(es) without a marker (old script?).\n",
-                fremde.len()
-            ));
+            let _ = writeln!(
+                text,
+                "Also stopped {} process(es) without a marker (old script?).",
+                unmarked.len()
+            );
         }
     }
 
     if text.is_empty() {
-        return Ok("No tunnel was running here.".to_string());
+        return "No tunnel was running here.".to_string();
     }
 
-    if browser_antwortet(port) {
-        text.push_str(&format!(
-            "Caution: a browser still answers on port {port} — it belongs to someone else.\n"
-        ));
+    if browser_answers(port) {
+        let _ = writeln!(
+            text,
+            "Caution: a browser still answers on port {port} — it belongs to someone else."
+        );
     }
 
-    Ok(text)
+    text
 }
 
 // ---------------------------------------------------------------------------
-// Von hier aus über den Rechner des Menschen
+// From here, via the human's machine
 // ---------------------------------------------------------------------------
 
-/// Einen `tunnel`-Befehl auf dem Rechner des Menschen ausfuehren.
+/// Run a `tunnel` command on the human's machine.
 ///
-/// **Die Ausgabe wird eingefangen, nie durchgereicht.** Am 16.10.2026 hat mich
-/// genau das eine halbe Stunde gekostet: `.status()` erbt stdout und stderr,
-/// und als der Laptop einen Harness ohne `tunnel` hatte, erschien dessen
-/// „Unbekannter Befehl: tunnel" samt Hilfetext **hier** — als haette der
-/// Befehl auf diesem Rechner nicht existiert. Ich habe den lokalen Dispatch
-/// zerlegt, bis eine Marke im Code bewies, dass er laeuft.
+/// **The output is captured, never passed through.** `.status()` inherits
+/// stdout and stderr, so when the other machine had a harness without `tunnel`,
+/// its "unknown command: tunnel" and help text showed up **here** — as if the
+/// command did not exist on this machine, which sent the debugging to the wrong
+/// side.
 ///
-/// Deshalb: einfangen, und einen veralteten Harness auf der Gegenseite als
-/// genau das melden.
-fn fern(von: &str, befehl: &str, port: u16) -> Result<String, String> {
-    let ausgabe = Command::new("ssh")
+/// So: capture, and report an outdated harness on the other side as exactly
+/// that.
+fn remote(from: &str, command: &str, port: u16) -> Result<String, String> {
+    let output = Command::new("ssh")
         .args([
             "-o",
             "BatchMode=yes",
-            von,
-            &format!("ai-brain-harness tunnel {befehl} --hier --port '{port}'"),
+            from,
+            &format!("ai-brain-harness tunnel {command} --hier --port '{port}'"),
         ])
         .output()
-        .map_err(|e| format!("Could not start ssh to {von}: {e}"))?;
+        .map_err(|e| format!("Could not start ssh to {from}: {e}"))?;
 
-    let fehlertext = String::from_utf8_lossy(&ausgabe.stderr).trim().to_string();
-    let text = String::from_utf8_lossy(&ausgabe.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let text = String::from_utf8_lossy(&output.stdout).to_string();
 
-    if kennt_befehl_nicht(&fehlertext) {
+    if is_unknown_command(&stderr) {
         return Err(format!(
-            "{von} runs a harness that does not know 'tunnel' yet.\n\
+            "{from} runs a harness that does not know 'tunnel' yet.\n\
              Update it there: curl -fsSL <instance>/install.sh | sh"
         ));
     }
 
-    if !ausgabe.status.success() {
+    if !output.status.success() {
         return Err(format!(
-            "It failed on {von}: {}",
-            if fehlertext.is_empty() {
+            "It failed on {from}: {}",
+            if stderr.is_empty() {
                 text.trim()
             } else {
-                &fehlertext
+                &stderr
             }
         ));
     }
@@ -888,94 +887,93 @@ fn fern(von: &str, befehl: &str, port: u16) -> Result<String, String> {
 
 /// Whether the remote harness rejected the command as unknown — older
 /// harnesses say it in German, newer ones in English.
-fn kennt_befehl_nicht(fehlertext: &str) -> bool {
-    fehlertext.contains("Unbekannter Befehl") || fehlertext.contains("Unknown command")
+fn is_unknown_command(stderr: &str) -> bool {
+    stderr.contains("Unbekannter Befehl") || stderr.contains("Unknown command")
 }
 
-fn ueber_betreiber(wunsch: &Wunsch) -> Result<String, String> {
-    let (von, nach) = betreiber(wunsch)?;
-    let port = wunsch.port;
+fn via_operator(request: &Request) -> Result<String, String> {
+    let (from, to) = operator(request)?;
+    let port = request.port;
 
-    match wunsch.tat {
-        Tat::Starten => {
-            // **Ein antwortender Port ist noch kein eigener Tunnel.**
-            // Hier stand nur `browser_antwortet`, und damit galt jeder fremde
-            // Browser als Erfolg: am 16.10.2026 meldete `tunnel start` auf dem
-            // Standardport 9222 „Steht schon", wo in Wirklichkeit der Tunnel
-            // des alten Skripts von gestern lag (ohne Merker). Der Agent haette
-            // dort fremde Tabs gesteuert — denselben Riegel hat der lokale Weg
-            // schon, dem Fernweg fehlte er.
+    match request.action {
+        Action::Start => {
+            // **An answering port is not yet our own tunnel.**
+            // Checking only `browser_answers` made every foreign browser count
+            // as success: `tunnel start` on the default port reported "Already
+            // up" where in fact the old script's tunnel (without a marker) was
+            // still running. The agent would have driven foreign tabs — the
+            // local path already had this guard, the remote path lacked it.
             //
-            // Gefragt wird der Rechner des Menschen: nur wenn DORT unser
-            // Browser und unser Tunnel laufen, gehoert der Port uns.
-            if browser_antwortet(port) {
-                let bericht = fern(&von, "status", port).unwrap_or_default();
+            // So the human's machine is asked: only when OUR browser and OUR
+            // tunnel run THERE does the port belong to us.
+            if browser_answers(port) {
+                let report = remote(&from, "status", port).unwrap_or_default();
 
                 // Older harnesses answer in German, newer ones in English.
-                let laeuft = |was: &str| {
-                    bericht.contains(&format!("{was}: laeuft\n"))
-                        || bericht.contains(&format!("{was}: running\n"))
+                let running = |what: &str| {
+                    report.contains(&format!("{what}: laeuft\n"))
+                        || report.contains(&format!("{what}: running\n"))
                 };
 
-                if laeuft("Browser") && laeuft("Tunnel ") {
+                if running("Browser") && running("Tunnel ") {
                     return Ok(format!(
-                        "Already up: 127.0.0.1:{port} points to the browser of {von}.\n{}",
-                        geteilt(port)
+                        "Already up: 127.0.0.1:{port} points to the browser of {from}.\n{}",
+                        shared_window_rule(port)
                     ));
                 }
 
                 return Err(format!(
                     "A browser already answers on port {port}, but no tunnel of this command runs \
-                     on {von} — it is someone else's (old script, another session).\n\
+                     on {from} — it is someone else's (old script, another session).\n\
                      Take another port: ai-brain-harness tunnel start --port <n>"
                 ));
             }
 
-            // **Kein Fortschrittsgeschwaetz auf stdout.** Im MCP-Modus ist
-            // stdout der JSON-RPC-Kanal; eine Zwischenmeldung dort zerstoert
-            // das Protokoll. Was der Mensch sehen soll, steht im Ergebnis.
-            eprintln!("Starting the browser on {von}, tunnel to {nach}:{port} …");
+            // **No progress chatter on stdout.** In MCP mode stdout is the
+            // JSON-RPC channel; an interim message there breaks the protocol.
+            // What the human should see is in the result.
+            eprintln!("Starting the browser on {from}, tunnel to {to}:{port} …");
 
-            fern(&von, &format!("start --nach '{nach}'"), port)?;
+            remote(&from, &format!("start --nach '{to}'"), port)?;
 
-            if !warten_bis_antwortet(port) {
+            if !wait_for_browser(port) {
                 return Err(format!(
-                    "The tunnel is not up. Check on {von}: \
+                    "The tunnel is not up. Check on {from}: \
                      ai-brain-harness tunnel status --port {port}"
                 ));
             }
 
             Ok(format!(
-                "Ready: the browser of {von} is here at 127.0.0.1:{port}.\n{}\n\
+                "Ready: the browser of {from} is here at 127.0.0.1:{port}.\n{}\n\
                  Close it at the end with: tunnel-stop (or ai-brain-harness tunnel stop)",
-                geteilt(port)
+                shared_window_rule(port)
             ))
         }
-        Tat::Zustand | Tat::Beenden => {
-            let tat = if wunsch.tat == Tat::Zustand {
+        Action::Status | Action::Stop => {
+            let command = if request.action == Action::Status {
                 "status"
             } else {
                 "stop"
             };
-            let ausgabe = fern(&von, tat, port)?;
+            let output = remote(&from, command, port)?;
 
-            if wunsch.tat == Tat::Zustand && !browser_antwortet(port) {
+            if request.action == Action::Status && !browser_answers(port) {
                 return Err(format!(
-                    "{ausgabe}\nNo browser answers on port {port} here — \
-                     the tunnel from {von} is not up."
+                    "{output}\nNo browser answers on port {port} here — \
+                     the tunnel from {from} is not up."
                 ));
             }
 
-            Ok(ausgabe)
+            Ok(output)
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Befehlszeile
+// Command line
 // ---------------------------------------------------------------------------
 
-const HILFE: &str = "\
+const HELP: &str = "\
 ai-brain-harness tunnel — lend your machine's browser to an agent
 
   tunnel start    Start the browser on your machine, tunnel it here
@@ -1001,33 +999,33 @@ The port gives full control over the browser that opens it. So never
 your main profile, but one of its own under ~/.cache/agent-chrome.
 ";
 
-fn lesen(args: &[String]) -> Result<Wunsch, String> {
-    let mut wunsch = Wunsch {
-        tat: Tat::Starten,
-        von: None,
-        nach: None,
-        port: PORT_STANDARD,
-        hier: false,
+fn parse_args(args: &[String]) -> Result<Request, String> {
+    let mut request = Request {
+        action: Action::Start,
+        from: None,
+        to: None,
+        port: DEFAULT_PORT,
+        here: false,
     };
 
     let mut i = 0;
 
     while i < args.len() {
         match args[i].as_str() {
-            "start" => wunsch.tat = Tat::Starten,
-            "status" | "zustand" => wunsch.tat = Tat::Zustand,
-            "stop" | "beenden" => wunsch.tat = Tat::Beenden,
-            "--hier" => wunsch.hier = true,
+            "start" => request.action = Action::Start,
+            "status" | "zustand" => request.action = Action::Status,
+            "stop" | "beenden" => request.action = Action::Stop,
+            "--hier" => request.here = true,
             "--von" | "--from" => {
                 i += 1;
-                wunsch.von = args
+                request.from = args
                     .get(i)
                     .map(|v| v.trim().to_string())
                     .filter(|v| !v.is_empty());
             }
             "--nach" | "--to" => {
                 i += 1;
-                wunsch.nach = args
+                request.to = args
                     .get(i)
                     .map(|v| v.trim().to_string())
                     .filter(|v| !v.is_empty());
@@ -1035,17 +1033,17 @@ fn lesen(args: &[String]) -> Result<Wunsch, String> {
             "--port" => {
                 i += 1;
 
-                let roh = args
+                let raw = args
                     .get(i)
                     .ok_or_else(|| "'--port' needs a number.".to_string())?;
 
-                wunsch.port = roh
+                request.port = raw
                     .parse()
-                    .map_err(|_| format!("'{roh}' is not a port number."))?;
+                    .map_err(|_| format!("'{raw}' is not a port number."))?;
             }
-            anders => {
+            other => {
                 return Err(format!(
-                    "Unknown option '{anders}'. See: ai-brain-harness tunnel --help"
+                    "Unknown option '{other}'. See: ai-brain-harness tunnel --help"
                 ));
             }
         }
@@ -1053,67 +1051,66 @@ fn lesen(args: &[String]) -> Result<Wunsch, String> {
         i += 1;
     }
 
-    Ok(wunsch)
+    Ok(request)
 }
 
 pub fn verwalten(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{HILFE}");
+        print!("{HELP}");
         return Ok(());
     }
 
-    let wunsch = lesen(args)?;
+    let request = parse_args(args)?;
 
-    // Wer am Bildschirm sitzt, braucht keinen Umweg über sich selbst.
-    if wunsch.hier || bildschirm_hier() {
-        let bericht = match wunsch.tat {
-            Tat::Starten => hier_starten(&nach_vorgabe(wunsch.nach.clone())?, wunsch.port),
-            Tat::Zustand => hier_zustand(wunsch.port),
-            Tat::Beenden => hier_beenden(wunsch.port),
+    // Whoever sits at the screen needs no detour through themselves.
+    if request.here || screen_here() {
+        let report = match request.action {
+            Action::Start => start_here(&default_target(request.to.clone())?, request.port),
+            Action::Status => status_here(request.port),
+            Action::Stop => Ok(stop_here(request.port)),
         }?;
 
-        println!("{}", bericht.trim_end());
+        println!("{}", report.trim_end());
 
         return Ok(());
     }
 
-    println!("{}", ueber_betreiber(&wunsch)?.trim_end());
+    println!("{}", via_operator(&request)?.trim_end());
 
     Ok(())
 }
 
-/// Wohin der Rueckwaertstunnel geht, wenn er am Bildschirm gestartet wird.
+/// Where the reverse tunnel goes when it is started at the screen.
 ///
-/// Einen festen Vorgabenamen gibt es nicht — welcher Rechner die Agenten
-/// haelt, weiss nur, wer ihn eingerichtet hat. Genannt wird er mit `--nach`
-/// oder dauerhaft ueber `AI_BRAIN_TUNNEL_NACH`.
-fn nach_vorgabe(genannt: Option<String>) -> Result<String, String> {
-    nach_aus(
-        genannt,
+/// There is no fixed default name — which machine holds the agents only the
+/// person who set it up knows. It is given with `--to` or permanently through
+/// `AI_BRAIN_TUNNEL_NACH`.
+fn default_target(given: Option<String>) -> Result<String, String> {
+    target_from(
+        given,
         std::env::var("AI_BRAIN_TUNNEL_NACH").ok(),
         crate::config::config_dir().ok().as_deref(),
     )
 }
 
-/// Das Ziel aus `--nach`, der Variablen oder der ersten Zeile von
-/// `<ordner>/tunnel-nach` — in dieser Reihenfolge, leere Angaben zählen nicht.
-/// Die Datei, weil ein Tunnel über das MCP-Werkzeug aus dem Dienst kommt, der
-/// keine Shell-Variablen erbt.
-fn nach_aus(
-    genannt: Option<String>,
-    umgebung: Option<String>,
-    ordner: Option<&std::path::Path>,
+/// The target from `--to`, the variable or the first line of
+/// `<dir>/tunnel-nach` — in that order; empty values do not count.
+/// The file, because a tunnel through the MCP tool comes from the service,
+/// which inherits no shell variables.
+fn target_from(
+    given: Option<String>,
+    env: Option<String>,
+    dir: Option<&std::path::Path>,
 ) -> Result<String, String> {
-    let datei = || {
-        ordner
-            .and_then(|d| std::fs::read_to_string(d.join("tunnel-nach")).ok())
+    let file = || {
+        dir.and_then(|d| std::fs::read_to_string(d.join("tunnel-nach")).ok())
             .and_then(|t| t.lines().next().map(str::to_owned))
     };
-    let nicht_leer = |n: String| Some(n.trim().to_string()).filter(|n| !n.is_empty());
-    genannt
-        .and_then(nicht_leer)
-        .or_else(|| umgebung.and_then(nicht_leer))
-        .or_else(|| datei().and_then(nicht_leer))
+    let non_empty = |n: String| Some(n.trim().to_string()).filter(|n| !n.is_empty());
+    given
+        .and_then(non_empty)
+        .or_else(|| env.and_then(non_empty))
+        .or_else(|| file().and_then(non_empty))
         .ok_or_else(|| {
             "Where should the tunnel go? Name the agents' machine: \
              ai-brain-harness tunnel start --to <host> \
@@ -1124,20 +1121,20 @@ fn nach_aus(
 }
 
 // ---------------------------------------------------------------------------
-// Als MCP-Werkzeuge
+// As MCP tools
 // ---------------------------------------------------------------------------
 
-/// Die drei Werkzeuge, die jeder Agent rufen kann.
+/// The three tools every agent can call.
 ///
-/// **Warum im Proxy und nicht bei den Rechnerwerkzeugen.** `rechner-mcp` bekommt
-/// nur die Maske; eine gewoehnliche Claude-Code-Sitzung auf diesem Rechner sieht
-/// ausschliesslich den `ai-brain`-Server. Wer „oeffne den Tunnel" sagen will,
-/// ohne zu wissen, in welcher Huelle er sitzt, muss das Werkzeug also dort
-/// finden. Und der Riegel von `rechner.rs` passt hier nicht: er trennt lesen von
-/// aendern, aber den eigenen Browser auf dem eigenen Rechner zu oeffnen ist
-/// keine Rechteerhoehung — es ist genau das, was der Mensch gerade verlangt.
+/// **Why in the proxy and not with the machine tools.** `rechner-mcp` only gets
+/// the mask; an ordinary Claude Code session on this machine sees only the
+/// `ai-brain` server. Whoever wants to say "open the tunnel" without knowing
+/// which shell they sit in has to find the tool there. And the guard from
+/// `rechner.rs` does not fit here: it separates reading from changing, but
+/// opening your own browser on your own machine is no privilege escalation —
+/// it is exactly what the human is asking for.
 pub fn werkzeuge() -> Vec<serde_json::Value> {
-    let von = serde_json::json!({
+    let from = serde_json::json!({
         "type": "string",
         "description": "Which machine the human sits at (e.g. laptop, desktop). \
                         Leave it out unless they name it — the command finds it."
@@ -1161,7 +1158,7 @@ pub fn werkzeuge() -> Vec<serde_json::Value> {
                             never close --all, never navigate existing tabs.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "von": von, "port": port },
+                "properties": { "von": from, "port": port },
             },
             "annotations": { "readOnlyHint": false },
         }),
@@ -1182,365 +1179,359 @@ pub fn werkzeuge() -> Vec<serde_json::Value> {
                             control over this browser.",
             "inputSchema": {
                 "type": "object",
-                "properties": { "von": von.clone(), "port": port.clone() },
+                "properties": { "von": from.clone(), "port": port.clone() },
             },
             "annotations": { "readOnlyHint": false },
         }),
     ]
 }
 
-/// Einen Werkzeugaufruf bedienen — `None`, wenn er uns nicht gehoert.
-pub fn fuer_mcp(name: &str, argumente: &serde_json::Value) -> Option<Result<String, String>> {
-    let tat = match name {
-        "tunnel-start" => Tat::Starten,
-        "tunnel-status" => Tat::Zustand,
-        "tunnel-stop" => Tat::Beenden,
+/// Serve a tool call — `None` when it is not ours.
+pub fn fuer_mcp(name: &str, args: &serde_json::Value) -> Option<Result<String, String>> {
+    let action = match name {
+        "tunnel-start" => Action::Start,
+        "tunnel-status" => Action::Status,
+        "tunnel-stop" => Action::Stop,
         _ => return None,
     };
 
-    let wunsch = Wunsch {
-        tat,
-        von: argumente
+    let request = Request {
+        action,
+        from: args
             .get("von")
             .and_then(|v| v.as_str())
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty()),
-        nach: None,
-        port: argumente
+        to: None,
+        port: args
             .get("port")
             .and_then(serde_json::Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
-            .unwrap_or(PORT_STANDARD),
-        hier: false,
+            .unwrap_or(DEFAULT_PORT),
+        here: false,
     };
 
-    // Dieselbe Weggabelung wie auf der Befehlszeile: wer am Bildschirm sitzt,
-    // braucht keinen Umweg über sich selbst.
-    if bildschirm_hier() {
-        return Some(match wunsch.tat {
-            Tat::Starten => nach_vorgabe(None).and_then(|nach| hier_starten(&nach, wunsch.port)),
-            Tat::Zustand => hier_zustand(wunsch.port),
-            Tat::Beenden => hier_beenden(wunsch.port),
+    // The same fork as on the command line: whoever sits at the screen needs
+    // no detour through themselves.
+    if screen_here() {
+        return Some(match request.action {
+            Action::Start => default_target(None).and_then(|to| start_here(&to, request.port)),
+            Action::Status => status_here(request.port),
+            Action::Stop => Ok(stop_here(request.port)),
         });
     }
 
-    Some(ueber_betreiber(&wunsch))
+    Some(via_operator(&request))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // -- Befehlszeile --------------------------------------------------------
+    // -- Command line --------------------------------------------------------
 
-    fn gelesen(args: &[&str]) -> Wunsch {
-        lesen(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).expect("lesbar")
+    fn parsed(args: &[&str]) -> Request {
+        parse_args(&args.iter().map(ToString::to_string).collect::<Vec<_>>()).expect("parsable")
     }
 
     #[test]
-    fn ohne_angabe_wird_gestartet() {
-        let w = gelesen(&[]);
+    fn no_arguments_means_start() {
+        let r = parsed(&[]);
 
-        assert!(w.tat == Tat::Starten);
-        assert_eq!(w.port, PORT_STANDARD);
-        assert!(!w.hier);
-        assert!(w.von.is_none());
+        assert_eq!(r.action, Action::Start);
+        assert_eq!(r.port, DEFAULT_PORT);
+        assert!(!r.here);
+        assert!(r.from.is_none());
     }
 
     #[test]
-    fn die_drei_taten_werden_erkannt() {
-        assert!(gelesen(&["start"]).tat == Tat::Starten);
-        assert!(gelesen(&["status"]).tat == Tat::Zustand);
-        assert!(gelesen(&["stop"]).tat == Tat::Beenden);
+    fn the_three_actions_are_recognised() {
+        assert_eq!(parsed(&["start"]).action, Action::Start);
+        assert_eq!(parsed(&["status"]).action, Action::Status);
+        assert_eq!(parsed(&["stop"]).action, Action::Stop);
     }
 
     #[test]
-    fn die_englischen_flaggen_des_skripts_gelten_weiter() {
-        // `agent-tunnel` kennt --from/--to. Wer das Skript gewohnt ist, soll
-        // nicht an der Uebersetzung scheitern.
-        let w = gelesen(&["start", "--from", "laptop", "--to", "agent-host"]);
+    fn the_scripts_from_and_to_flags_still_work() {
+        // `agent-tunnel` knows --from/--to. Whoever is used to the script
+        // should not trip over the translation.
+        let r = parsed(&["start", "--from", "laptop", "--to", "agent-host"]);
 
-        assert_eq!(w.von.as_deref(), Some("laptop"));
-        assert_eq!(w.nach.as_deref(), Some("agent-host"));
+        assert_eq!(r.from.as_deref(), Some("laptop"));
+        assert_eq!(r.to.as_deref(), Some("agent-host"));
     }
 
     #[test]
-    fn ein_port_wird_gelesen() {
-        assert_eq!(gelesen(&["start", "--port", "9333"]).port, 9333);
+    fn a_port_is_parsed() {
+        assert_eq!(parsed(&["start", "--port", "9333"]).port, 9333);
     }
 
     #[test]
-    fn ein_unfug_port_wird_abgelehnt() {
-        let fehler =
-            lesen(&["--port".to_string(), "neunzwei".to_string()]).expect_err("muss scheitern");
+    fn a_nonsense_port_is_rejected() {
+        let err =
+            parse_args(&["--port".to_string(), "ninetwo".to_string()]).expect_err("must fail");
 
-        assert!(fehler.contains("not a port number"), "{fehler}");
+        assert!(err.contains("not a port number"), "{err}");
     }
 
     #[test]
-    fn eine_unbekannte_angabe_wird_abgelehnt() {
-        // Still schlucken waere schlimmer: ein vertippter Rechnername wuerde
-        // sonst ignoriert und der Tunnel landete woanders.
-        let fehler = lesen(&["--vonn".to_string()]).expect_err("muss scheitern");
+    fn an_unknown_option_is_rejected() {
+        // Swallowing it silently would be worse: a mistyped machine name would
+        // be ignored and the tunnel would end up somewhere else.
+        let err = parse_args(&["--vonn".to_string()]).expect_err("must fail");
 
-        assert!(fehler.contains("Unknown option"), "{fehler}");
+        assert!(err.contains("Unknown option"), "{err}");
     }
 
     #[test]
-    fn leere_werte_gelten_als_nicht_angegeben() {
-        let w = gelesen(&["start", "--von", "  "]);
+    fn empty_values_count_as_not_given() {
+        let r = parsed(&["start", "--von", "  "]);
 
-        assert!(w.von.is_none(), "ein leerer Rechnername ist keine Angabe");
+        assert!(r.from.is_none(), "an empty machine name is no value");
     }
 
-    // -- imkr ist optional ---------------------------------------------------
+    // -- imkr is optional ----------------------------------------------------
 
     #[test]
-    fn der_eigene_name_kommt_aus_imkrs_konfiguration() {
-        // Diese Maschine heisst `omarchy` und ist als `agent-host`
-        // erreichbar. Der Hostname waere die falsche Antwort — ein `ssh -R`
-        // damit scheitert an der Namensauflösung.
-        // So sieht die echte Datei aus: der Rechnername auf oberster Ebene,
-        // vor dem ersten Abschnitt.
+    fn own_name_comes_from_imkr_config() {
+        // A machine called `omarchy` and reachable as `agent-host`. The
+        // hostname would be the wrong answer — an `ssh -R` with it fails at
+        // name resolution. This is what the real file looks like: the machine
+        // name at the top level, before the first section.
         assert_eq!(
             imkr_name("port = 7\nname = \"agent-host\"\n\n[which_key]").as_deref(),
             Some("agent-host")
         );
         assert_eq!(imkr_name("name=\"laptop\"").as_deref(), Some("laptop"));
-        assert!(imkr_name("kein name hier").is_none());
-        assert!(imkr_name("name = \"\"").is_none(), "leer ist keine Angabe");
+        assert!(imkr_name("no name here").is_none());
+        assert!(imkr_name("name = \"\"").is_none(), "empty is no value");
 
-        // Der Fall aus der echten Konfiguration: der Rechnername steht oben,
-        // ein gleichnamiger Schluessel in einem Abschnitt weiter unten. Wer
-        // den ersten Treffer OHNE Abschnittsgrenze nimmt, trifft hier noch
-        // richtig — aber nur zufaellig.
+        // The case from the real config: the machine name at the top, a key of
+        // the same name in a section further down. Taking the first match
+        // WITHOUT a section boundary still gets this right — but only by luck.
         assert_eq!(
             imkr_name("name = \"agent-host\"\n[[commands]]\nname = \"lazygit\"").as_deref(),
             Some("agent-host")
         );
         assert!(
             imkr_name("[[commands]]\nname = \"lazygit\"").is_none(),
-            "ein Name INNERHALB eines Abschnitts ist nicht der Rechnername"
+            "a name INSIDE a section is not the machine name"
         );
     }
 
     #[test]
-    fn imkr_antwort_wird_gelesen() {
-        let (maschine, weg) =
-            imkr_lesen("{\"here\": false, \"machine\": \"laptop\", \"via\": \"agent-host\"}")
-                .expect("lesbar");
+    fn imkr_answer_is_parsed() {
+        let (machine, via) =
+            parse_imkr("{\"here\": false, \"machine\": \"laptop\", \"via\": \"agent-host\"}")
+                .expect("parsable");
 
-        assert_eq!(maschine, "laptop");
-        assert_eq!(weg.as_deref(), Some("agent-host"));
+        assert_eq!(machine, "laptop");
+        assert_eq!(via.as_deref(), Some("agent-host"));
     }
 
     #[test]
-    fn imkr_ohne_via_liefert_nur_die_maschine() {
-        let (maschine, weg) = imkr_lesen("{\"machine\": \"desktop\"}").expect("lesbar");
+    fn imkr_without_via_gives_only_the_machine() {
+        let (machine, via) = parse_imkr("{\"machine\": \"desktop\"}").expect("parsable");
 
-        assert_eq!(maschine, "desktop");
-        assert!(weg.is_none(), "ohne via entscheidet der eigene Hostname");
+        assert_eq!(machine, "desktop");
+        assert!(via.is_none(), "without via our own hostname decides");
     }
 
     #[test]
-    fn unlesbare_imkr_antwort_blockiert_nicht() {
-        // Der Fall „imkr ist nicht installiert" oder „andere Fassung": die
-        // Suche muss WEITERGEHEN (SSH_CONNECTION), nicht scheitern.
-        assert!(imkr_lesen("").is_none());
-        assert!(imkr_lesen("kein json").is_none());
-        assert!(imkr_lesen("{\"machine\": \"\"}").is_none());
-        assert!(imkr_lesen("{\"here\": true}").is_none());
+    fn unreadable_imkr_answer_does_not_block() {
+        // The case "imkr is not installed" or "another version": the search
+        // must GO ON (SSH_CONNECTION), not fail.
+        assert!(parse_imkr("").is_none());
+        assert!(parse_imkr("not json").is_none());
+        assert!(parse_imkr("{\"machine\": \"\"}").is_none());
+        assert!(parse_imkr("{\"here\": true}").is_none());
     }
 
-    // -- Ablage je Port ------------------------------------------------------
+    // -- Files per port ------------------------------------------------------
 
     #[test]
-    fn der_standardport_hat_das_profil_ohne_nummer() {
-        assert_eq!(profil_name(PORT_STANDARD), "agent-chrome");
-    }
-
-    #[test]
-    fn ein_zweiter_port_bekommt_ein_eigenes_profil() {
-        // Zwei Tunnel sind zwei Browser. Dasselbe Profil hiesse, dass der
-        // zweite Chromium den ersten um sein Schloss bittet.
-        assert_ne!(profil_name(PORT_STANDARD), profil_name(9333));
-        assert_eq!(profil_name(9333), "agent-chrome-9333");
+    fn the_default_port_has_the_profile_without_number() {
+        assert_eq!(profile_name(DEFAULT_PORT), "agent-chrome");
     }
 
     #[test]
-    fn merker_trennen_port_und_sache() {
-        assert_ne!(merker_name(9222, "browser"), merker_name(9222, "ssh"));
-        assert_ne!(merker_name(9222, "ssh"), merker_name(9333, "ssh"));
-        assert_eq!(merker_name(9222, "ssh"), "agent-tunnel-9222.ssh");
+    fn a_second_port_gets_its_own_profile() {
+        // Two tunnels are two browsers. The same profile would mean the second
+        // Chromium asks the first for its lock.
+        assert_ne!(profile_name(DEFAULT_PORT), profile_name(9333));
+        assert_eq!(profile_name(9333), "agent-chrome-9333");
     }
 
-    // -- Bildschirmerkennung -------------------------------------------------
+    #[test]
+    fn markers_separate_port_and_kind() {
+        assert_ne!(marker_name(9222, "browser"), marker_name(9222, "ssh"));
+        assert_ne!(marker_name(9222, "ssh"), marker_name(9333, "ssh"));
+        assert_eq!(marker_name(9222, "ssh"), "agent-tunnel-9222.ssh");
+    }
+
+    // -- Screen detection ----------------------------------------------------
 
     #[test]
-    fn ueber_ssh_gilt_kein_bildschirm_als_eigener() {
-        // Der Kern der Erkennung: ein Agent, der per SSH auf dem Rechner des
-        // Menschen landet, darf sich nicht fuer den Menschen halten — sonst
-        // startet er den Browser auf dem falschen Bildschirm.
-        let vorher = std::env::var("SSH_CONNECTION").ok();
-        let vorher_wayland = std::env::var("WAYLAND_DISPLAY").ok();
+    fn over_ssh_no_screen_counts_as_our_own() {
+        // The core of the detection: an agent that lands on the human's machine
+        // over SSH must not take itself for the human — or it starts the
+        // browser on the wrong screen.
+        let before = std::env::var("SSH_CONNECTION").ok();
+        let before_wayland = std::env::var("WAYLAND_DISPLAY").ok();
 
         std::env::set_var("WAYLAND_DISPLAY", "wayland-1");
         std::env::set_var("SSH_CONNECTION", "100.64.0.2 1234 100.64.0.3 22");
 
-        assert!(!bildschirm_hier());
+        assert!(!screen_here());
 
         std::env::remove_var("SSH_CONNECTION");
         assert!(
-            bildschirm_hier(),
-            "ohne SSH und mit Wayland sitzt hier jemand"
+            screen_here(),
+            "without SSH and with Wayland someone sits here"
         );
 
-        match vorher {
+        match before {
             Some(v) => std::env::set_var("SSH_CONNECTION", v),
             None => std::env::remove_var("SSH_CONNECTION"),
         }
-        match vorher_wayland {
+        match before_wayland {
             Some(v) => std::env::set_var("WAYLAND_DISPLAY", v),
             None => std::env::remove_var("WAYLAND_DISPLAY"),
         }
     }
 
-    // -- Betreiber -----------------------------------------------------------
+    // -- Operator ------------------------------------------------------------
 
     #[test]
-    fn ein_fremder_browser_auf_dem_port_wird_abgelehnt() {
-        // Auf diesem Rechner halten parallele Sitzungen eigene
-        // headless-Chromiums. Antwortet so einer auf dem Port, darf der Tunnel
-        // ihn NICHT durchreichen — der Agent dahinter saehe fremde Tabs mit
-        // fremden angemeldeten Sitzungen.
+    fn a_foreign_browser_on_the_port_is_rejected() {
+        // On an agent machine parallel sessions keep their own headless
+        // Chromiums. If one of them answers on the port, the tunnel must NOT
+        // pass it on — the agent behind it would see foreign tabs with foreign
+        // logged-in sessions.
         //
-        // Geprueft wird die Bedingung, nicht der Netzaufruf: ein Browser
-        // antwortet, aber kein Merker gehoert uns.
-        // Die Ablehnung haengt an einer Kombination: es antwortet etwas, und
-        // kein Merker gehoert uns. Hier als Wahrheitstafel geprueft, damit der
-        // Test weder Netz noch `HOME` braucht.
-        let fremd = |antwortet: bool, unser: bool| antwortet && !unser;
+        // The rejection depends on a combination: something answers, and no
+        // marker is ours. Checked here as a truth table, so the test needs
+        // neither network nor `HOME`.
+        let foreign = |answers: bool, ours: bool| answers && !ours;
 
         assert!(
-            fremd(true, false),
-            "antwortet jemand ohne unseren Merker: Fremder"
+            foreign(true, false),
+            "something answers without our marker: foreign"
         );
-        assert!(!fremd(true, true), "unser eigener Browser ist kein Fremder");
+        assert!(!foreign(true, true), "our own browser is not foreign");
         assert!(
-            !fremd(false, false),
-            "antwortet nichts, ist auch nichts fremd"
+            !foreign(false, false),
+            "if nothing answers, nothing is foreign"
         );
     }
 
     #[test]
     fn an_outdated_remote_is_recognised_in_both_languages() {
-        assert!(kennt_befehl_nicht("Unbekannter Befehl: tunnel\n"));
-        assert!(kennt_befehl_nicht("Unknown command: tunnel\n"));
-        assert!(!kennt_befehl_nicht("ssh: connect to host laptop: refused"));
+        assert!(is_unknown_command("Unbekannter Befehl: tunnel\n"));
+        assert!(is_unknown_command("Unknown command: tunnel\n"));
+        assert!(!is_unknown_command("ssh: connect to host laptop: refused"));
     }
 
-    // -- Als MCP-Werkzeuge ---------------------------------------------------
+    // -- As MCP tools --------------------------------------------------------
 
     #[test]
-    fn wer_den_browser_bekommt_erfaehrt_dass_er_geteilt_ist() {
-        let regel = geteilt(9222);
-        assert!(regel.contains("--cdp 9222 --pin-tab tab new"));
-        assert!(regel.contains("Never close --all"));
+    fn whoever_gets_the_browser_learns_it_is_shared() {
+        let rule = shared_window_rule(9222);
+        assert!(rule.contains("--cdp 9222 --pin-tab tab new"));
+        assert!(rule.contains("Never close --all"));
 
         let start = werkzeuge()[0]["description"].as_str().unwrap().to_string();
         assert!(start.contains("tab you opened yourself"));
     }
 
     #[test]
-    fn die_drei_werkzeuge_sind_da_und_richtig_markiert() {
-        let w = werkzeuge();
-        let namen: Vec<&str> = w.iter().map(|x| x["name"].as_str().unwrap()).collect();
+    fn the_three_tools_exist_and_are_marked_correctly() {
+        let tools = werkzeuge();
+        let names: Vec<&str> = tools.iter().map(|x| x["name"].as_str().unwrap()).collect();
 
-        assert_eq!(namen, vec!["tunnel-start", "tunnel-status", "tunnel-stop"]);
+        assert_eq!(names, vec!["tunnel-start", "tunnel-status", "tunnel-stop"]);
 
-        // Nur das Nachsehen ist lesend. Ein falsches `readOnlyHint` liesse ein
-        // Produkt mit Nur-Lese-Zugang den Tunnel oeffnen.
-        assert_eq!(w[0]["annotations"]["readOnlyHint"], false);
-        assert_eq!(w[1]["annotations"]["readOnlyHint"], true);
-        assert_eq!(w[2]["annotations"]["readOnlyHint"], false);
+        // Only the status check reads. A wrong `readOnlyHint` would let a
+        // product with read-only access open the tunnel.
+        assert_eq!(tools[0]["annotations"]["readOnlyHint"], false);
+        assert_eq!(tools[1]["annotations"]["readOnlyHint"], true);
+        assert_eq!(tools[2]["annotations"]["readOnlyHint"], false);
     }
 
     #[test]
-    fn jedes_werkzeug_hat_ein_schema() {
+    fn every_tool_has_a_schema() {
         for x in werkzeuge() {
             assert_eq!(x["inputSchema"]["type"], "object", "{}", x["name"]);
             assert!(
                 x["description"].as_str().unwrap().len() > 40,
-                "{} braucht eine Beschreibung, aus der ein Modell die Lage erkennt",
+                "{} needs a description a model can tell the situation from",
                 x["name"]
             );
         }
     }
 
     #[test]
-    fn fremde_werkzeugnamen_gehoeren_nicht_uns() {
-        // Der Proxy fragt uns bei JEDEM tools/call. Wer hier zu viel beansprucht,
-        // verschluckt Werkzeuge der Instanz.
+    fn foreign_tool_names_are_not_ours() {
+        // The proxy asks us on EVERY tools/call. Claiming too much here would
+        // swallow the instance's tools.
         assert!(fuer_mcp("list-tasks-tool", &serde_json::json!({})).is_none());
         assert!(fuer_mcp("tunnel", &serde_json::json!({})).is_none());
         assert!(fuer_mcp("", &serde_json::json!({})).is_none());
     }
 
     #[test]
-    fn das_ziel_kommt_aus_flagge_variable_oder_datei() {
-        let ordner = std::env::temp_dir().join(format!("tunnel-nach-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&ordner);
-        std::fs::create_dir_all(&ordner).unwrap();
-        assert!(nach_aus(None, None, Some(&ordner)).is_err());
-        std::fs::write(ordner.join("tunnel-nach"), "agent-host\nRest\n").unwrap();
+    fn the_target_comes_from_flag_variable_or_file() {
+        let dir = std::env::temp_dir().join(format!("tunnel-nach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(target_from(None, None, Some(&dir)).is_err());
+        std::fs::write(dir.join("tunnel-nach"), "agent-host\nRest\n").unwrap();
         assert_eq!(
-            nach_aus(None, None, Some(&ordner)).as_deref(),
+            target_from(None, None, Some(&dir)).as_deref(),
             Ok("agent-host")
         );
         assert_eq!(
-            nach_aus(None, Some(" ".into()), Some(&ordner)).as_deref(),
+            target_from(None, Some(" ".into()), Some(&dir)).as_deref(),
             Ok("agent-host")
         );
         assert_eq!(
-            nach_aus(None, Some("var".into()), Some(&ordner)).as_deref(),
+            target_from(None, Some("var".into()), Some(&dir)).as_deref(),
             Ok("var")
         );
         assert_eq!(
-            nach_aus(Some("flagge".into()), Some("var".into()), Some(&ordner)).as_deref(),
-            Ok("flagge")
+            target_from(Some("flag".into()), Some("var".into()), Some(&dir)).as_deref(),
+            Ok("flag")
         );
-        let _ = std::fs::remove_dir_all(&ordner);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn das_ziel_am_bildschirm_ist_nie_ein_fester_name() {
+    fn the_target_at_the_screen_is_never_a_fixed_name() {
         assert_eq!(
-            nach_vorgabe(Some(" agent-host ".into())).as_deref(),
+            default_target(Some(" agent-host ".into())).as_deref(),
             Ok("agent-host")
         );
 
-        let datei = crate::config::config_dir()
-            .map(|d| d.join("tunnel-nach").exists())
-            .unwrap_or(false);
-        if std::env::var("AI_BRAIN_TUNNEL_NACH").is_err() && !datei {
-            let fehler = nach_vorgabe(None).expect_err("ohne Angabe kein Ziel");
-            assert!(fehler.contains("--to"), "{fehler}");
+        let file = crate::config::config_dir().is_ok_and(|d| d.join("tunnel-nach").exists());
+        if std::env::var("AI_BRAIN_TUNNEL_NACH").is_err() && !file {
+            let err = default_target(None).expect_err("no target without a value");
+            assert!(err.contains("--to"), "{err}");
         }
     }
 
     #[test]
-    fn eine_genannte_angabe_schlaegt_jede_erkennung() {
-        let w = Wunsch {
-            tat: Tat::Starten,
-            von: Some("desktop".to_string()),
-            nach: Some("agent-host".to_string()),
-            port: PORT_STANDARD,
-            hier: false,
+    fn a_named_value_beats_any_detection() {
+        let r = Request {
+            action: Action::Start,
+            from: Some("desktop".to_string()),
+            to: Some("agent-host".to_string()),
+            port: DEFAULT_PORT,
+            here: false,
         };
 
-        let (von, nach) = betreiber(&w).expect("genannt");
+        let (from, to) = operator(&r).expect("named");
 
-        assert_eq!(von, "desktop");
-        assert_eq!(nach, "agent-host");
+        assert_eq!(from, "desktop");
+        assert_eq!(to, "agent-host");
     }
 }

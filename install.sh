@@ -361,7 +361,7 @@ tray_signatur_hinweis() {
 # ein Rechner, der eine aeltere Fassung behaelt —, bleibt alles wie vorher.
 assistent_da() {
     "$INSTALL_DIR/$BIN_NAME" einrichten --help 2>/dev/null \
-        | grep -q "ai-brain-harness einrichten"
+        | grep -qE "ai-brain-harness (einrichten|setup)"
 }
 
 tray_anbieten() {

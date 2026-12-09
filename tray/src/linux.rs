@@ -348,6 +348,26 @@ pub fn check() -> Result<(), String> {
     Ok(())
 }
 
+/// How long the tray waits at start for a bar to take it.
+const WAIT_FOR_BAR: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Calls `attempt` until it succeeds or `limit` has passed, pausing in
+/// between; the last error is returned.
+fn retry_until<T, E>(
+    limit: std::time::Duration,
+    pause: std::time::Duration,
+    mut attempt: impl FnMut() -> Result<T, E>,
+) -> Result<T, E> {
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(e) if std::time::Instant::now() + pause > deadline => return Err(e),
+            Err(_) => std::thread::sleep(pause),
+        }
+    }
+}
+
 pub fn start() -> Result<(), String> {
     match click_mode() {
         // Only here may the bar open the menu on the left click, and only
@@ -360,12 +380,17 @@ pub fn start() -> Result<(), String> {
 fn run<const BAR_MENU: bool>(click: Click) -> Result<(), String> {
     let (signal, woken) = mpsc::channel();
 
-    let handle = Tray::<BAR_MENU> {
-        control: Control::new(signal),
-        click,
-        window: popup::PopupWindow::none(),
-    }
-    .spawn()
+    // At login the tray often starts before the bar: the Omarchy shell
+    // registers its watcher a fraction of a second later. Giving up at the
+    // first try left the tray gone for the whole session.
+    let handle = retry_until(WAIT_FOR_BAR, std::time::Duration::from_secs(1), || {
+        Tray::<BAR_MENU> {
+            control: Control::new(signal.clone()),
+            click,
+            window: popup::PopupWindow::none(),
+        }
+        .spawn()
+    })
     .map_err(|e| {
         format!("No tray available ({e}). Is a bar with StatusNotifier running, e.g. waybar?")
     })?;
@@ -417,6 +442,37 @@ fn run<const BAR_MENU: bool>(click: Click) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_bar_that_comes_late_still_gets_the_tray() {
+        let mut tries = 0;
+        let got = super::retry_until(
+            std::time::Duration::from_millis(500),
+            std::time::Duration::from_millis(10),
+            || {
+                tries += 1;
+                if tries < 5 {
+                    Err("no watcher yet")
+                } else {
+                    Ok("tray")
+                }
+            },
+        );
+        assert_eq!(got, Ok("tray"));
+        assert_eq!(tries, 5);
+    }
+
+    #[test]
+    fn no_bar_at_all_gives_up_with_the_error() {
+        let started = std::time::Instant::now();
+        let got: Result<(), _> = super::retry_until(
+            std::time::Duration::from_millis(100),
+            std::time::Duration::from_millis(10),
+            || Err("no watcher"),
+        );
+        assert_eq!(got, Err("no watcher"));
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
     use super::*;
 
     /// The promise to the click, nailed down in two lines.

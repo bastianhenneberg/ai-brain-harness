@@ -1,6 +1,6 @@
 [package]
 name = "ai-brain-harness"
-version = "0.12.4"
+version = "0.12.5"
 edition = "2021"
 description = "Connects a machine to an AI Brain instance, serves its MCP server and starts local agent runs"
 license = "MIT"

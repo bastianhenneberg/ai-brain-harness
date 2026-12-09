@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 0.12.5 — 2026-12-09
+
+- Linux tray: at login it waits up to a minute for the bar's StatusNotifier watcher instead of
+  quitting at once. The Omarchy shell registers its watcher a moment after the tray starts, so
+  the tray was gone for the whole session.
+
 ## 0.12.4 — 2026-12-09
 
 - The tray no longer starts processes on its 2-second tick (30 per minute before, 0 now): it reads

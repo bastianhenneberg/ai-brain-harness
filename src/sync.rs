@@ -189,29 +189,139 @@ enum Verdict {
     NotFiles,
 }
 
+/// What `sync` was asked to do.
+struct Options {
+    apply: bool,
+    force: bool,
+    prune: bool,
+    consented: bool,
+    only: Option<String>,
+}
+
+/// One planned file entry: what it is, what to do with it, where it goes.
+type FilePlan = Vec<(ManifestItem, Verdict, PathBuf)>;
+
+/// The MCP side of a run: what is chosen, what to write, what to remove.
+struct McpRun {
+    plan: Vec<McpPlan>,
+    not_chosen: Vec<ManifestItem>,
+    failed: usize,
+    surplus: Vec<(String, McpPlaces)>,
+    browser: Option<PathBuf>,
+}
+
+impl McpRun {
+    fn removable(&self) -> usize {
+        self.surplus.iter().map(|(_, w)| w.len()).sum()
+    }
+}
+
+/// The counts the closing report shows.
+#[derive(Default)]
+struct Tally {
+    written: usize,
+    skipped: usize,
+    failed: usize,
+    removed: usize,
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
-    let mut apply = false;
-    let mut force = false;
-    let mut prune = false;
-    let mut consented = false;
-    let mut only: Option<String> = None;
+    let mut options = parse_options(args)?;
+
+    let connection = config::load()?;
+    let token = crate::mcp::access_token(&connection)?;
+
+    let manifest = fetch_manifest(&connection, &token)?;
+    let mut state = load_state()?;
+    let claude = claude_dir()?;
+
+    // ------------------------------------------------------------ plan ----
+    let (plan, mcp_candidates) = plan_files(
+        &connection,
+        &token,
+        &manifest,
+        &mut state,
+        &claude,
+        options.only.as_deref(),
+    )?;
+    let mcp = plan_mcp(&connection, &token, &manifest, &mut state, &mcp_candidates)?;
+    let surplus = plan_surplus_files(&manifest, &state, &claude)?;
+
+    // ---------------------------------------------------------- report ----
+    report_surplus(&surplus, &mcp, options.prune);
+    report(&plan);
+    report_mcp(&mcp.plan, &mcp.not_chosen);
+
+    if !confirm_apply(&mut options, &plan, &surplus, &mcp)? {
+        println!();
+        println!("Nothing written. To apply:  ai-brain-harness sync --apply");
+        return Ok(());
+    }
+
+    // ----------------------------------------------------------- apply ----
+    let mut tally = Tally::default();
+    let mut backed_up: BTreeSet<PathBuf> = BTreeSet::new();
+
+    apply_files(&connection, &token, &options, &plan, &mut state, &mut tally)?;
+    apply_mcp(&options, &mcp, &mut state, &mut tally, &mut backed_up)?;
+
+    tally.failed += mcp.failed;
+
+    // Removing is the only action that takes something away — so we ask
+    // explicitly, and the default is no.
+    let mcp_removable = mcp.removable();
+
+    if !options.prune
+        && (!surplus.is_empty() || mcp_removable > 0)
+        && crate::frage::darf_fragen(options.consented)
+    {
+        println!();
+        options.prune = crate::frage::ja_nein(
+            &format!(
+                "Remove {} entries that are no longer chosen?",
+                surplus.len() + mcp_removable
+            ),
+            false,
+        )?;
+    }
+
+    if options.prune {
+        prune_files(&surplus, &mut state, &mut tally)?;
+        prune_mcp(&mcp, &mut state, &mut tally, &mut backed_up);
+    }
+
+    save_state(&state)?;
+
+    print_tally(&tally);
+
+    Ok(())
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut options = Options {
+        apply: false,
+        force: false,
+        prune: false,
+        consented: false,
+        only: None,
+    };
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--apply" => apply = true,
-            "--force" => force = true,
-            "--aufraeumen" => prune = true,
+            "--apply" => options.apply = true,
+            "--force" => options.force = true,
+            "--aufraeumen" => options.prune = true,
             // Answered in advance: do not ask, take the safe default. Apply
             // yes — but overwrite nothing and remove nothing; that still
             // needs --force and --prune.
             "--ja" | "--headless" => {
-                consented = true;
-                apply = true;
+                options.consented = true;
+                options.apply = true;
             }
             "--only" => {
                 i += 1;
-                only = Some(
+                options.only = Some(
                     args.get(i)
                         .ok_or_else(|| "--only needs a name.".to_string())?
                         .clone(),
@@ -222,22 +332,32 @@ pub fn run(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    let connection = config::load()?;
-    let token = crate::mcp::access_token(&connection)?;
+    Ok(options)
+}
 
-    let manifest = fetch_manifest(&connection, &token)?;
-    let mut state = load_state()?;
-    let claude = claude_dir()?;
-
-    let mut plan: Vec<(ManifestItem, Verdict, PathBuf)> = Vec::new();
+/// Plans skills and agents: one verdict per manifest entry. MCP servers are
+/// only collected here and planned by `plan_mcp`.
+///
+/// Entries that are on disk correctly already are taken into the state
+/// right away — adopting costs nothing and takes nothing away, so it happens
+/// without --apply too; otherwise every run reports the same entries again.
+fn plan_files(
+    connection: &Connection,
+    token: &str,
+    manifest: &Manifest,
+    state: &mut SyncState,
+    claude: &Path,
+    only: Option<&str>,
+) -> Result<(FilePlan, Vec<ManifestItem>), String> {
+    let mut plan: FilePlan = Vec::new();
     // Entries that are on disk correctly already: only record them in the
     // state, do not write.
     let mut adopt: Vec<(String, ItemDetail, PathBuf)> = Vec::new();
     let mut mcp_candidates: Vec<ManifestItem> = Vec::new();
 
     for item in &manifest.items {
-        if let Some(filter) = &only {
-            if &item.slug != filter {
+        if let Some(filter) = only {
+            if item.slug != filter {
                 continue;
             }
         }
@@ -277,77 +397,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         let target = claude.join(&directory).join(&item.slug);
         let key = format!("{}/{}", item.kind, item.slug);
 
-        let verdict = match (target.exists(), state.items.get(&key)) {
-            (false, _) => Verdict::New,
-            // Directory present, but the CLI does not know it. Instead of
-            // calling it foreign outright, look: on a machine that already has
-            // the skills by hand they are usually identical — then there is
-            // nothing to do but adopt them.
-            //
-            // The files themselves are compared, not checksums. That is the
-            // only comparison that holds across the language border.
-            (true, None) => match fetch_item(&connection, &token, &item.kind, &item.slug) {
-                Ok(detail) => {
-                    if files_match(&target, &detail)? {
-                        adopt.push((key.clone(), detail, target.clone()));
-                        Verdict::Adopted
-                    } else {
-                        Verdict::Foreign
-                    }
-                }
-                // If the entry cannot be fetched, that is no reason to abort
-                // the whole run. When in doubt: do not touch.
-                Err(err) => {
-                    eprintln!("Could not check {}/{}: {err}", item.kind, item.slug);
-                    Verdict::Foreign
-                }
-            },
-            (true, Some(known)) => {
-                let local_same = hash_directory(&target)? == known.local_hash;
-                let remote_same = item.checksum == known.remote_checksum;
-
-                match (remote_same, local_same) {
-                    (true, true) => Verdict::Unchanged,
-                    (false, true) => Verdict::Updated,
-                    (true, false) => Verdict::ChangedLocally,
-                    // By the state both sides have moved — but it is only a
-                    // conflict if the content really differs. If the entry was
-                    // written some other way (server-side through the install
-                    // tool, by hand, by a second tool), only the CLI's
-                    // bookkeeping is stale; the files are the same.
-                    //
-                    // So look first, then judge — otherwise every run reports
-                    // the same non-conflict and the real ones get lost in it.
-                    // The fetch costs a request, but only in the rare
-                    // conflict case.
-                    (false, false) => {
-                        match fetch_item(&connection, &token, &item.kind, &item.slug) {
-                            Ok(detail) => {
-                                if files_match(&target, &detail)? {
-                                    adopt.push((key.clone(), detail, target.clone()));
-                                    Verdict::Adopted
-                                } else {
-                                    Verdict::Conflict
-                                }
-                            }
-                            // When in doubt, keep the stricter verdict: better
-                            // to report a conflict someone looks at than to adopt
-                            // unchecked.
-                            Err(err) => {
-                                eprintln!("Could not check {}/{}: {err}", item.kind, item.slug);
-                                Verdict::Conflict
-                            }
-                        }
-                    }
-                }
-            }
-        };
+        let verdict = file_verdict(connection, token, item, state, &key, &target, &mut adopt)?;
 
         plan.push((item.clone(), verdict, target));
     }
 
-    // Adopting costs nothing and takes nothing away — it happens without
-    // --apply too, otherwise every run reports the same entries again.
     if !adopt.is_empty() {
         for (key, detail, target) in &adopt {
             state.items.insert(
@@ -360,19 +414,108 @@ pub fn run(args: &[String]) -> Result<(), String> {
             );
         }
 
-        save_state(&state)?;
+        save_state(state)?;
     }
 
-    // ----------------------------------------------------- MCP servers ----
-    //
-    // The harness asks the instance itself what was chosen explicitly instead
-    // of relying on the manifest alone: a server that slipped in through
-    // "all" would run on this machine without anyone here asking for it.
+    Ok((plan, mcp_candidates))
+}
+
+/// The verdict for one skill or agent. An entry whose files already match
+/// the instance is pushed onto `adopt`.
+fn file_verdict(
+    connection: &Connection,
+    token: &str,
+    item: &ManifestItem,
+    state: &SyncState,
+    key: &str,
+    target: &Path,
+    adopt: &mut Vec<(String, ItemDetail, PathBuf)>,
+) -> Result<Verdict, String> {
+    let verdict = match (target.exists(), state.items.get(key)) {
+        (false, _) => Verdict::New,
+        // Directory present, but the CLI does not know it. Instead of
+        // calling it foreign outright, look: on a machine that already has
+        // the skills by hand they are usually identical — then there is
+        // nothing to do but adopt them.
+        //
+        // The files themselves are compared, not checksums. That is the
+        // only comparison that holds across the language border.
+        (true, None) => match fetch_item(connection, token, &item.kind, &item.slug) {
+            Ok(detail) => {
+                if files_match(target, &detail)? {
+                    adopt.push((key.to_string(), detail, target.to_path_buf()));
+                    Verdict::Adopted
+                } else {
+                    Verdict::Foreign
+                }
+            }
+            // If the entry cannot be fetched, that is no reason to abort
+            // the whole run. When in doubt: do not touch.
+            Err(err) => {
+                eprintln!("Could not check {}/{}: {err}", item.kind, item.slug);
+                Verdict::Foreign
+            }
+        },
+        (true, Some(known)) => {
+            let local_same = hash_directory(target)? == known.local_hash;
+            let remote_same = item.checksum == known.remote_checksum;
+
+            match (remote_same, local_same) {
+                (true, true) => Verdict::Unchanged,
+                (false, true) => Verdict::Updated,
+                (true, false) => Verdict::ChangedLocally,
+                // By the state both sides have moved — but it is only a
+                // conflict if the content really differs. If the entry was
+                // written some other way (server-side through the install
+                // tool, by hand, by a second tool), only the CLI's
+                // bookkeeping is stale; the files are the same.
+                //
+                // So look first, then judge — otherwise every run reports
+                // the same non-conflict and the real ones get lost in it.
+                // The fetch costs a request, but only in the rare
+                // conflict case.
+                (false, false) => match fetch_item(connection, token, &item.kind, &item.slug) {
+                    Ok(detail) => {
+                        if files_match(target, &detail)? {
+                            adopt.push((key.to_string(), detail, target.to_path_buf()));
+                            Verdict::Adopted
+                        } else {
+                            Verdict::Conflict
+                        }
+                    }
+                    // When in doubt, keep the stricter verdict: better
+                    // to report a conflict someone looks at than to adopt
+                    // unchecked.
+                    Err(err) => {
+                        eprintln!("Could not check {}/{}: {err}", item.kind, item.slug);
+                        Verdict::Conflict
+                    }
+                },
+            }
+        }
+    };
+
+    Ok(verdict)
+}
+
+/// Plans the MCP servers: which are chosen, how each stands in every place,
+/// and which once-written ones are no longer chosen.
+///
+/// The harness asks the instance itself what was chosen explicitly instead
+/// of relying on the manifest alone: a server that slipped in through
+/// "all" would run on this machine without anyone here asking for it.
+fn plan_mcp(
+    connection: &Connection,
+    token: &str,
+    manifest: &Manifest,
+    state: &mut SyncState,
+    candidates: &[ManifestItem],
+) -> Result<McpRun, String> {
     let mcp_known = state.items.keys().any(|k| k.starts_with("mcp/"));
     let mcp_in_manifest = manifest.items.iter().any(|i| i.kind == "mcp");
 
     let chosen: Option<crate::select::Auswahl> = if mcp_known || mcp_in_manifest {
-        match crate::select::ausdruecklich_gewaehlt(&connection, &token) {
+        match crate::select::ausdruecklich_gewaehlt(connection, token) {
             Ok(list) => Some(list),
             Err(err) => {
                 eprintln!("Cannot fetch this machine's choice — MCP servers stay untouched: {err}");
@@ -392,84 +535,43 @@ pub fn run(args: &[String]) -> Result<(), String> {
     );
     let codex_present = mcp_eintraege::codex_vorhanden();
 
-    let mut mcp_plan: Vec<McpPlan> = Vec::new();
-    let mut mcp_not_chosen: Vec<ManifestItem> = Vec::new();
-    let mut mcp_failed = 0usize;
+    let mut plan: Vec<McpPlan> = Vec::new();
+    let mut not_chosen: Vec<ManifestItem> = Vec::new();
+    let mut failed = 0usize;
 
-    for item in &mcp_candidates {
+    for item in candidates {
         // Exact kind: a skill with the same name does not choose the server.
         let explicit = chosen
             .as_ref()
             .is_some_and(|g| g.enthaelt("mcp", &item.slug));
 
         if !explicit {
-            mcp_not_chosen.push(item.clone());
+            not_chosen.push(item.clone());
             continue;
         }
 
-        let definition = match fetch_bundle_raw(&connection, &token, &item.kind, &item.slug)
-            .and_then(|b| {
+        let definition =
+            match fetch_bundle_raw(connection, token, &item.kind, &item.slug).and_then(|b| {
                 mcp_eintraege::definition_lesen(&b).map_err(|e| format!("mcp/{}: {e}", item.slug))
             }) {
-            Ok(d) => d,
-            Err(err) => {
-                eprintln!("Skipped: {err}");
-                mcp_failed += 1;
-                continue;
-            }
-        };
+                Ok(d) => d,
+                Err(err) => {
+                    eprintln!("Skipped: {err}");
+                    failed += 1;
+                    continue;
+                }
+            };
 
-        let key = format!("mcp/{}", item.slug);
-        let known = state.items.get(&key);
-        let remote_same = known.is_some_and(|b| b.remote_checksum == item.checksum);
+        let places = mcp_places(
+            item,
+            &definition,
+            state,
+            &claude_configs,
+            codex_present,
+            browser.as_deref(),
+        )?;
 
-        let mut places: Vec<McpPlace> = Vec::new();
-
-        if definition.fuer_claude() {
-            let wanted = definition.claude_eintrag(browser.as_deref());
-
-            for path in &claude_configs {
-                let place = path.to_string_lossy().to_string();
-                let present = mcp_eintraege::claude_lesen(path, &item.slug)?;
-                let situation = mcp_eintraege::urteilen(
-                    present.as_ref(),
-                    &wanted,
-                    known.and_then(|b| b.places.get(&place)).map(String::as_str),
-                    remote_same,
-                );
-
-                places.push(McpPlace {
-                    key: place,
-                    path: Some(path.clone()),
-                    present,
-                    wanted: wanted.clone(),
-                    situation,
-                });
-            }
-        }
-
-        if definition.fuer_codex() && codex_present {
-            let wanted = definition.codex_eintrag(browser.as_deref());
-            let present = mcp_eintraege::codex_lesen(&item.slug)?;
-            let situation = mcp_eintraege::urteilen(
-                present.as_ref(),
-                &wanted,
-                known
-                    .and_then(|b| b.places.get(mcp_eintraege::CODEX))
-                    .map(String::as_str),
-                remote_same,
-            );
-
-            places.push(McpPlace {
-                key: mcp_eintraege::CODEX.to_string(),
-                path: None,
-                present,
-                wanted,
-                situation,
-            });
-        }
-
-        mcp_plan.push(McpPlan {
+        plan.push(McpPlan {
             item: item.clone(),
             definition,
             places,
@@ -480,78 +582,166 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // the state without writing — without --apply too.
     let mut mcp_adopted = false;
 
-    for plan in &mcp_plan {
+    for plan in &plan {
         for place in plan
             .places
             .iter()
             .filter(|o| o.situation == Lage::Uebernommen)
         {
             if let Some(present) = &place.present {
-                record_state(&mut state, &plan.item, &place.key, present);
+                record_state(state, &plan.item, &place.key, present);
                 mcp_adopted = true;
             }
         }
     }
 
     if mcp_adopted {
-        save_state(&state)?;
+        save_state(state)?;
     }
 
-    // MCP servers no longer chosen: only what the harness wrote itself and
-    // what is unchanged since. Without a reliable choice nothing is decided
-    // here at all.
-    let mut mcp_surplus: Vec<(String, McpPlaces)> = Vec::new();
+    let surplus = match &chosen {
+        Some(chosen) => plan_surplus_mcp(manifest, state, chosen, codex_present)?,
+        None => Vec::new(),
+    };
 
-    if let Some(chosen) = &chosen {
-        let active: BTreeSet<String> = manifest
-            .items
-            .iter()
-            .filter(|i| i.kind == "mcp" && chosen.enthaelt("mcp", &i.slug))
-            .map(|i| format!("mcp/{}", i.slug))
-            .collect();
+    Ok(McpRun {
+        plan,
+        not_chosen,
+        failed,
+        surplus,
+        browser,
+    })
+}
 
-        for (key, known) in state.items.iter().filter(|(k, _)| k.starts_with("mcp/")) {
-            if active.contains(key) {
-                continue;
-            }
+/// How one chosen MCP server stands in every Claude config and in Codex.
+fn mcp_places(
+    item: &ManifestItem,
+    definition: &mcp_eintraege::Definition,
+    state: &SyncState,
+    claude_configs: &[PathBuf],
+    codex_present: bool,
+    browser: Option<&Path>,
+) -> Result<Vec<McpPlace>, String> {
+    let key = format!("mcp/{}", item.slug);
+    let known = state.items.get(&key);
+    let remote_same = known.is_some_and(|b| b.remote_checksum == item.checksum);
 
-            let slug = &key["mcp/".len()..];
-            let mut removable: McpPlaces = Vec::new();
+    let mut places: Vec<McpPlace> = Vec::new();
 
-            for (place, hash) in &known.places {
-                let (present, path) = if place == mcp_eintraege::CODEX {
-                    if !codex_present {
-                        continue;
-                    }
-                    (mcp_eintraege::codex_lesen(slug)?, None)
-                } else {
-                    let path = PathBuf::from(place);
-                    (mcp_eintraege::claude_lesen(&path, slug)?, Some(path))
-                };
+    if definition.fuer_claude() {
+        let wanted = definition.claude_eintrag(browser);
 
-                if present.is_none() {
-                    continue;
-                }
+        for path in claude_configs {
+            let place = path.to_string_lossy().to_string();
+            let present = mcp_eintraege::claude_lesen(path, &item.slug)?;
+            let situation = mcp_eintraege::urteilen(
+                present.as_ref(),
+                &wanted,
+                known.and_then(|b| b.places.get(&place)).map(String::as_str),
+                remote_same,
+            );
 
-                if mcp_eintraege::entfernbar(present.as_ref(), hash) {
-                    removable.push((place.clone(), path));
-                } else {
-                    println!();
-                    println!("No longer chosen, but changed here — stays: {key} in {place}");
-                }
-            }
-
-            mcp_surplus.push((key.clone(), removable));
+            places.push(McpPlace {
+                key: place,
+                path: Some(path.clone()),
+                present,
+                wanted: wanted.clone(),
+                situation,
+            });
         }
     }
 
-    // What the CLI once wrote but is no longer in the manifest: deselected
-    // or gone from the repository.
-    //
-    // Removed is ONLY what it created itself AND what is unchanged since. Own
-    // builds, changed versions and anything it never wrote stay — with
-    // --prune too. A sync that can delete other people's work is no longer a
-    // sync.
+    if definition.fuer_codex() && codex_present {
+        let wanted = definition.codex_eintrag(browser);
+        let present = mcp_eintraege::codex_lesen(&item.slug)?;
+        let situation = mcp_eintraege::urteilen(
+            present.as_ref(),
+            &wanted,
+            known
+                .and_then(|b| b.places.get(mcp_eintraege::CODEX))
+                .map(String::as_str),
+            remote_same,
+        );
+
+        places.push(McpPlace {
+            key: mcp_eintraege::CODEX.to_string(),
+            path: None,
+            present,
+            wanted,
+            situation,
+        });
+    }
+
+    Ok(places)
+}
+
+/// MCP servers no longer chosen: only what the harness wrote itself and
+/// what is unchanged since. Without a reliable choice the caller decides
+/// nothing here at all.
+fn plan_surplus_mcp(
+    manifest: &Manifest,
+    state: &SyncState,
+    chosen: &crate::select::Auswahl,
+    codex_present: bool,
+) -> Result<Vec<(String, McpPlaces)>, String> {
+    let mut surplus: Vec<(String, McpPlaces)> = Vec::new();
+
+    let active: BTreeSet<String> = manifest
+        .items
+        .iter()
+        .filter(|i| i.kind == "mcp" && chosen.enthaelt("mcp", &i.slug))
+        .map(|i| format!("mcp/{}", i.slug))
+        .collect();
+
+    for (key, known) in state.items.iter().filter(|(k, _)| k.starts_with("mcp/")) {
+        if active.contains(key) {
+            continue;
+        }
+
+        let slug = &key["mcp/".len()..];
+        let mut removable: McpPlaces = Vec::new();
+
+        for (place, hash) in &known.places {
+            let (present, path) = if place == mcp_eintraege::CODEX {
+                if !codex_present {
+                    continue;
+                }
+                (mcp_eintraege::codex_lesen(slug)?, None)
+            } else {
+                let path = PathBuf::from(place);
+                (mcp_eintraege::claude_lesen(&path, slug)?, Some(path))
+            };
+
+            if present.is_none() {
+                continue;
+            }
+
+            if mcp_eintraege::entfernbar(present.as_ref(), hash) {
+                removable.push((place.clone(), path));
+            } else {
+                println!();
+                println!("No longer chosen, but changed here — stays: {key} in {place}");
+            }
+        }
+
+        surplus.push((key.clone(), removable));
+    }
+
+    Ok(surplus)
+}
+
+/// What the CLI once wrote but is no longer in the manifest: deselected
+/// or gone from the repository.
+///
+/// Removed is ONLY what it created itself AND what is unchanged since. Own
+/// builds, changed versions and anything it never wrote stay — with
+/// --prune too. A sync that can delete other people's work is no longer a
+/// sync.
+fn plan_surplus_files(
+    manifest: &Manifest,
+    state: &SyncState,
+    claude: &Path,
+) -> Result<Vec<(String, PathBuf)>, String> {
     let in_manifest: std::collections::BTreeSet<String> = manifest
         .items
         .iter()
@@ -585,6 +775,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
+    Ok(surplus)
+}
+
+fn report_surplus(surplus: &[(String, PathBuf)], mcp: &McpRun, prune: bool) {
     if !surplus.is_empty() {
         println!();
         println!("No longer chosen ({})", surplus.len());
@@ -598,7 +792,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let mcp_removable: usize = mcp_surplus.iter().map(|(_, w)| w.len()).sum();
+    let mcp_removable = mcp.removable();
 
     if mcp_removable > 0 {
         println!();
@@ -608,27 +802,31 @@ pub fn run(args: &[String]) -> Result<(), String> {
             println!("  stays registered — unregister with --prune");
         }
 
-        for (key, removable) in &mcp_surplus {
+        for (key, removable) in &mcp.surplus {
             for (place, _) in removable {
                 println!("  - {key} in {place}");
             }
         }
     }
+}
 
-    report(&plan);
-    report_mcp(&mcp_plan, &mcp_not_chosen);
-
-    // An explicit --apply answers the question already; we only ask when
-    // someone is there to answer.
-    if !apply && crate::frage::darf_fragen(consented) {
+/// Whether to write. An explicit --apply answers the question already; we
+/// only ask when someone is there to answer.
+fn confirm_apply(
+    options: &mut Options,
+    plan: &FilePlan,
+    surplus: &[(String, PathBuf)],
+    mcp: &McpRun,
+) -> Result<bool, String> {
+    if !options.apply && crate::frage::darf_fragen(options.consented) {
         let has_work = plan.iter().any(|(_, v, _)| {
             matches!(
                 v,
                 Verdict::New | Verdict::Updated | Verdict::Conflict | Verdict::Foreign
             )
         }) || !surplus.is_empty()
-            || mcp_removable > 0
-            || mcp_plan.iter().any(|p| {
+            || mcp.removable() > 0
+            || mcp.plan.iter().any(|p| {
                 p.places.iter().any(|o| {
                     matches!(
                         o.situation,
@@ -639,22 +837,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
         if has_work {
             println!();
-            apply = crate::frage::ja_nein("Apply?", false)?;
+            options.apply = crate::frage::ja_nein("Apply?", false)?;
         }
     }
 
-    if !apply {
-        println!();
-        println!("Nothing written. To apply:  ai-brain-harness sync --apply");
-        return Ok(());
-    }
+    Ok(options.apply)
+}
 
-    let mut written = 0usize;
-    let mut skipped = 0usize;
-    let mut failed = 0usize;
-    let mut removed = 0usize;
-
-    for (item, verdict, target) in &plan {
+/// Writes skills and agents.
+fn apply_files(
+    connection: &Connection,
+    token: &str,
+    options: &Options,
+    plan: &FilePlan,
+    state: &mut SyncState,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    for (item, verdict, target) in plan {
         let disputed = matches!(verdict, Verdict::Conflict | Verdict::Foreign);
         let undisputed = matches!(verdict, Verdict::New | Verdict::Updated);
 
@@ -664,27 +863,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
         // Disputed, no --force, and nobody to ask: leave it. When in doubt,
         // touch nothing — that default does no harm.
-        if disputed && !force && !crate::frage::darf_fragen(consented) {
-            skipped += 1;
+        if disputed && !options.force && !crate::frage::darf_fragen(options.consented) {
+            tally.skipped += 1;
             continue;
         }
 
-        let detail = match fetch_item(&connection, &token, &item.kind, &item.slug) {
+        let detail = match fetch_item(connection, token, &item.kind, &item.slug) {
             Ok(detail) => detail,
             // One entry that cannot be fetched must not block the other 160.
             // That happened: skill/kami answered with 500 and the run ended
             // halfway.
             Err(err) => {
                 eprintln!("Skipped: {err}");
-                failed += 1;
+                tally.failed += 1;
                 continue;
             }
         };
 
         // Decide per entry instead of a blanket --force: whoever sets --force
         // to get rid of one entry overwrites all the others with it.
-        if disputed && !force && !decide(item, verdict, target, &detail)? {
-            skipped += 1;
+        if disputed && !options.force && !decide(item, verdict, target, &detail)? {
+            tally.skipped += 1;
             continue;
         }
 
@@ -717,14 +916,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
             },
         );
 
-        written += 1;
+        tally.written += 1;
     }
 
-    // MCP servers: decide per place, but ask only ONCE per server — three
-    // Claude accounts should not raise the same question three times.
-    let mut backed_up: BTreeSet<PathBuf> = BTreeSet::new();
+    Ok(())
+}
 
-    for plan in &mcp_plan {
+/// Registers MCP servers: decide per place, but ask only ONCE per server —
+/// three Claude accounts should not raise the same question three times.
+fn apply_mcp(
+    options: &Options,
+    mcp: &McpRun,
+    state: &mut SyncState,
+    tally: &mut Tally,
+    backed_up: &mut BTreeSet<PathBuf>,
+) -> Result<(), String> {
+    for plan in &mcp.plan {
         let disputed: Vec<&McpPlace> = plan
             .places
             .iter()
@@ -733,9 +940,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
         let write_disputed = if disputed.is_empty() {
             false
-        } else if force {
+        } else if options.force {
             true
-        } else if !crate::frage::darf_fragen(consented) {
+        } else if !crate::frage::darf_fragen(options.consented) {
             false
         } else {
             decide_mcp(plan, &disputed)?
@@ -750,7 +957,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
             if !write {
                 if matches!(place.situation, Lage::Konflikt | Lage::Fremd) {
-                    skipped += 1;
+                    tally.skipped += 1;
                 }
                 continue;
             }
@@ -760,7 +967,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     path,
                     &plan.item.slug,
                     Some(&place.wanted),
-                    &mut backed_up,
+                    backed_up,
                 )
             } else {
                 // Codex has no file we could back up — so the old entry is
@@ -771,7 +978,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 mcp_eintraege::codex_schreiben(
                     &plan.item.slug,
                     &plan.definition,
-                    browser.as_deref(),
+                    mcp.browser.as_deref(),
                 )
             };
 
@@ -786,102 +993,105 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     };
 
                     record_state(
-                        &mut state,
+                        state,
                         &plan.item,
                         &place.key,
                         actual.as_ref().unwrap_or(&place.wanted),
                     );
-                    written += 1;
+                    tally.written += 1;
                 }
                 Err(err) => {
                     eprintln!("Skipped: mcp/{} in {}: {err}", plan.item.slug, place.key);
-                    failed += 1;
+                    tally.failed += 1;
                 }
             }
         }
-    }
-
-    failed += mcp_failed;
-
-    // Removing is the only action that takes something away — so we ask
-    // explicitly, and the default is no.
-    if !prune && (!surplus.is_empty() || mcp_removable > 0) && crate::frage::darf_fragen(consented)
-    {
-        println!();
-        prune = crate::frage::ja_nein(
-            &format!(
-                "Remove {} entries that are no longer chosen?",
-                surplus.len() + mcp_removable
-            ),
-            false,
-        )?;
-    }
-
-    if prune {
-        for (key, item_dir) in &surplus {
-            fs::remove_dir_all(item_dir)
-                .map_err(|e| format!("cannot remove {}: {e}", item_dir.display()))?;
-
-            state.items.remove(key);
-            removed += 1;
-        }
-
-        for (key, removable) in &mcp_surplus {
-            let slug = &key["mcp/".len()..];
-            let mut all_removed = true;
-
-            for (place, path) in removable {
-                let result = match path {
-                    Some(path) => mcp_eintraege::claude_schreiben(path, slug, None, &mut backed_up),
-                    None => mcp_eintraege::codex_entfernen(slug),
-                };
-
-                match result {
-                    Ok(()) => {
-                        if let Some(known) = state.items.get_mut(key) {
-                            known.places.remove(place);
-                        }
-                        removed += 1;
-                    }
-                    Err(err) => {
-                        eprintln!("cannot unregister {key} in {place}: {err}");
-                        all_removed = false;
-                    }
-                }
-            }
-
-            // What was changed here stays in the state — otherwise the next
-            // run sees it as foreign, although the harness once wrote it.
-            let empty = state.items.get(key).is_none_or(|b| b.places.is_empty());
-
-            if all_removed && empty {
-                state.items.remove(key);
-            }
-        }
-    }
-
-    save_state(&state)?;
-
-    println!();
-    println!("{written} written.");
-
-    if removed > 0 {
-        println!("{removed} removed.");
-    }
-
-    if failed > 0 {
-        println!("{failed} could not be fetched — see the messages above.");
-    }
-
-    if skipped > 0 {
-        println!(
-            "{skipped} skipped, because they were changed here. At a terminal you are asked \
-             for each entry; --force overwrites them all. The local version is backed up \
-             first."
-        );
     }
 
     Ok(())
+}
+
+/// Removes skills and agents that are no longer chosen.
+fn prune_files(
+    surplus: &[(String, PathBuf)],
+    state: &mut SyncState,
+    tally: &mut Tally,
+) -> Result<(), String> {
+    for (key, item_dir) in surplus {
+        fs::remove_dir_all(item_dir)
+            .map_err(|e| format!("cannot remove {}: {e}", item_dir.display()))?;
+
+        state.items.remove(key);
+        tally.removed += 1;
+    }
+
+    Ok(())
+}
+
+/// Unregisters MCP servers that are no longer chosen.
+fn prune_mcp(
+    mcp: &McpRun,
+    state: &mut SyncState,
+    tally: &mut Tally,
+    backed_up: &mut BTreeSet<PathBuf>,
+) {
+    for (key, removable) in &mcp.surplus {
+        let slug = &key["mcp/".len()..];
+        let mut all_removed = true;
+
+        for (place, path) in removable {
+            let result = match path {
+                Some(path) => mcp_eintraege::claude_schreiben(path, slug, None, backed_up),
+                None => mcp_eintraege::codex_entfernen(slug),
+            };
+
+            match result {
+                Ok(()) => {
+                    if let Some(known) = state.items.get_mut(key) {
+                        known.places.remove(place);
+                    }
+                    tally.removed += 1;
+                }
+                Err(err) => {
+                    eprintln!("cannot unregister {key} in {place}: {err}");
+                    all_removed = false;
+                }
+            }
+        }
+
+        // What was changed here stays in the state — otherwise the next
+        // run sees it as foreign, although the harness once wrote it.
+        let empty = state.items.get(key).is_none_or(|b| b.places.is_empty());
+
+        if all_removed && empty {
+            state.items.remove(key);
+        }
+    }
+}
+
+fn print_tally(tally: &Tally) {
+    println!();
+    println!("{} written.", tally.written);
+
+    if tally.removed > 0 {
+        println!("{} removed.", tally.removed);
+    }
+
+    if tally.failed > 0 {
+        println!(
+            "{} could not be fetched — see the messages above.",
+            tally.failed
+        );
+    }
+
+    if tally.skipped > 0 {
+        println!(
+            "{} skipped, because they were changed here. At a terminal you are asked \
+             for each entry; --force overwrites them all. The local version is backed up \
+             first.",
+            tally.skipped
+        );
+    }
 }
 
 /// What to do with a disputed entry — asked one by one.

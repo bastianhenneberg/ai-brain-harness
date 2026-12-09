@@ -326,6 +326,114 @@ pub fn bilanz_wort(b: &Summary, dir: &Path) -> String {
 /// report a failure of single entries instead of aborting on it — the other
 /// steps are not affected.
 pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), String> {
+    let options = read_options(args)?;
+
+    let path = gedaechtnis_pfad(&options.dir)
+        .ok_or_else(|| "HOME is not set — the location of the memory is unknown.".to_string())?;
+
+    let connection = config::load()?;
+
+    // ------------------------------------------------------- collect ----
+    let (here, there) = collect(&connection, &path, options.project.as_deref())?;
+    let state = load_state();
+
+    // ------------------------------------------------------- compare ----
+    let mut comparison = compare(&here, &there, &state);
+    report(&options, &path, &there, &comparison);
+
+    if !options.apply {
+        if !options.quiet {
+            println!();
+            // With the directory, not just the switch: the memory location
+            // depends on the working directory, and a command to copy that
+            // silently means another place is a trap.
+            println!("Nothing written. To apply:");
+            println!(
+                "  ai-brain-harness memories --apply --dir {}",
+                options.dir.display()
+            );
+        }
+
+        return Ok((
+            Summary {
+                applied: false,
+                pending_here: comparison.new_here.len(),
+                pending_there: comparison.new_there.len(),
+                conflicts: comparison.conflict.len(),
+                ..Summary::default()
+            },
+            options.dir,
+        ));
+    }
+
+    // --------------------------------------------------------- write ----
+    let failed = write(
+        &connection,
+        &options,
+        &path,
+        &here,
+        &there,
+        &state,
+        &mut comparison,
+    )?;
+
+    let Comparison {
+        new_here,
+        new_there,
+        conflict,
+        ..
+    } = comparison;
+
+    let given_back = new_there.len() - failed.len();
+
+    if !options.quiet || new_here.len() + given_back > 0 {
+        if !options.quiet {
+            println!();
+        }
+
+        println!("{} fetched, {given_back} given back.", new_here.len());
+    }
+
+    if !failed.is_empty() {
+        println!();
+        println!("Not transferred ({}):", failed.len());
+
+        for (name, reason) in &failed {
+            println!("  - {name}: {reason}");
+        }
+    }
+
+    Ok((
+        Summary {
+            applied: true,
+            fetched: new_here.len(),
+            given_back,
+            pending_here: new_here.len(),
+            pending_there: new_there.len(),
+            // With `--hier-gewinnt`/`--dort-gewinnt` they are decided and
+            // counted above; only the untouched ones belong in the line.
+            conflicts: if options.here_wins || options.there_wins {
+                0
+            } else {
+                conflict.len()
+            },
+            failed: failed.len(),
+        },
+        options.dir,
+    ))
+}
+
+/// What `memories` was asked to do.
+struct Options {
+    apply: bool,
+    quiet: bool,
+    here_wins: bool,
+    there_wins: bool,
+    dir: PathBuf,
+    project: Option<String>,
+}
+
+fn read_options(args: &[String]) -> Result<Options, String> {
     let value = |n: &str| -> Option<String> {
         args.iter()
             .position(|a| a == n)
@@ -357,26 +465,60 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
 
     let project = value("--projekt").or_else(|| crate::chat::projekt_aus_claude_md(&dir));
 
-    let path = gedaechtnis_pfad(&dir)
-        .ok_or_else(|| "HOME is not set — the location of the memory is unknown.".to_string())?;
+    Ok(Options {
+        apply,
+        quiet,
+        here_wins,
+        there_wins,
+        dir,
+        project,
+    })
+}
 
-    let connection = config::load()?;
-    let here = local(&path);
-    let there: BTreeMap<String, Memory> = fetch(&connection, project.as_deref())?
+/// The local entries: content by name.
+type Here = BTreeMap<String, String>;
+/// AI Brain's entries by name.
+type There = BTreeMap<String, Memory>;
+
+/// Both sides: the local files by name, and AI Brain's entries by name.
+fn collect(
+    connection: &Connection,
+    path: &Path,
+    project: Option<&str>,
+) -> Result<(Here, There), String> {
+    let here = local(path);
+    let there: BTreeMap<String, Memory> = fetch(connection, project)?
         .into_iter()
         .map(|e| (e.name.clone(), e))
         .collect();
 
+    Ok((here, there))
+}
+
+/// Which entry goes where.
+struct Comparison {
+    /// To be written here, from AI Brain.
+    new_here: Vec<String>,
+    /// To be given back to AI Brain.
+    new_there: Vec<String>,
+    /// Changed on both sides.
+    conflict: Vec<String>,
+    equal: Vec<String>,
+}
+
+/// Three sides, not two: here, there, and what held last time. Only that
+/// tells "I changed it" apart from "the other side is older".
+fn compare(
+    here: &BTreeMap<String, String>,
+    there: &BTreeMap<String, Memory>,
+    state: &BTreeMap<String, String>,
+) -> Comparison {
     let mut new_here: Vec<String> = Vec::new();
     let mut new_there: Vec<String> = Vec::new();
     let mut conflict = Vec::new();
     let mut equal: Vec<String> = Vec::new();
 
-    let state = load_state();
-
-    // Three sides, not two: here, there, and what held last time. Only that
-    // tells "I changed it" apart from "the other side is older".
-    for (name, content) in &here {
+    for (name, content) in here {
         let mine = checksum(content);
 
         match there.get(name) {
@@ -400,10 +542,31 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
         }
     }
 
-    if !quiet {
+    Comparison {
+        new_here,
+        new_there,
+        conflict,
+        equal,
+    }
+}
+
+fn report(
+    options: &Options,
+    path: &Path,
+    there: &BTreeMap<String, Memory>,
+    comparison: &Comparison,
+) {
+    let Comparison {
+        new_here,
+        new_there,
+        conflict,
+        equal,
+    } = comparison;
+
+    if !options.quiet {
         println!(
             "Memory {} · {}",
-            project.as_deref().unwrap_or("(no project)"),
+            options.project.as_deref().unwrap_or("(no project)"),
             path.display()
         );
         println!();
@@ -413,11 +576,11 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
         println!("  equal                 : {}", equal.len());
     }
 
-    if !new_here.is_empty() && !quiet {
+    if !new_here.is_empty() && !options.quiet {
         println!();
         println!("Comes from AI Brain:");
 
-        for n in &new_here {
+        for n in new_here {
             let Some(e) = there.get(n) else { continue };
             let scope = if e.project.is_empty() {
                 "everywhere"
@@ -432,55 +595,50 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
     if !conflict.is_empty() {
         println!();
 
-        if here_wins {
+        if options.here_wins {
             println!("Changed on both sides — this side wins, goes to AI Brain:");
-        } else if there_wins {
+        } else if options.there_wins {
             println!("Changed on both sides — AI Brain wins, overwritten here:");
         } else {
             println!("Changed on both sides — left alone:");
         }
 
-        for n in &conflict {
+        for n in conflict {
             println!("  - {n}");
         }
 
-        if !here_wins && !there_wins {
+        if !options.here_wins && !options.there_wins {
             println!();
             println!("  Decide with --here-wins or --there-wins.");
         }
     }
+}
 
-    if !apply {
-        if !quiet {
-            println!();
-            // With the directory, not just the switch: the memory location
-            // depends on the working directory, and a command to copy that
-            // silently means another place is a trap.
-            println!("Nothing written. To apply:");
-            println!(
-                "  ai-brain-harness memories --apply --dir {}",
-                dir.display()
-            );
-        }
-
-        return Ok((
-            Summary {
-                applied: false,
-                pending_here: new_here.len(),
-                pending_there: new_there.len(),
-                conflicts: conflict.len(),
-                ..Summary::default()
-            },
-            dir,
-        ));
-    }
+/// Writes both ways and advances the state. A decided conflict is moved
+/// into `new_here` or `new_there`. Returns what did not reach AI Brain,
+/// with the reason.
+fn write(
+    connection: &Connection,
+    options: &Options,
+    path: &Path,
+    here: &BTreeMap<String, String>,
+    there: &BTreeMap<String, Memory>,
+    state: &BTreeMap<String, String>,
+    comparison: &mut Comparison,
+) -> Result<Vec<(String, String)>, String> {
+    let Comparison {
+        new_here,
+        new_there,
+        conflict,
+        equal,
+    } = comparison;
 
     let mut failed: Vec<(String, String)> = Vec::new();
 
-    if there_wins {
+    if options.there_wins {
         // The local version is backed up before it gives way — the same
         // caution as with `sync --force`.
-        for n in &conflict {
+        for n in conflict.iter() {
             if let Some(content) = here.get(n) {
                 let backup = path.join(format!("{n}.vorher.md"));
                 let _ = std::fs::write(backup, content);
@@ -490,14 +648,14 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
         new_here.extend(conflict.iter().cloned());
     }
 
-    if here_wins {
+    if options.here_wins {
         new_there.extend(conflict.iter().cloned());
     }
 
-    std::fs::create_dir_all(&path)
+    std::fs::create_dir_all(path)
         .map_err(|e| format!("{} cannot be created: {e}", path.display()))?;
 
-    for name in &new_here {
+    for name in new_here.iter() {
         let Some(e) = there.get(name) else { continue };
         let target = path.join(format!("{name}.md"));
 
@@ -505,7 +663,7 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
             .map_err(|err| format!("{} not writable: {err}", target.display()))?;
     }
 
-    for name in &new_there {
+    for name in new_there.iter() {
         let Some(content) = here.get(name) else {
             continue;
         };
@@ -515,13 +673,13 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
         let (kind, _) = front_matter(content);
         let target_project = match kind.as_str() {
             "user" | "feedback" => None,
-            _ => project.as_deref(),
+            _ => options.project.as_deref(),
         };
 
         // One entry that does not get through must not take the others with
         // it. An oversized MEMORY.md sorts first alphabetically and would
         // otherwise abort the whole sync before any entry arrived.
-        if let Err(e) = push(&connection, name, content, target_project) {
+        if let Err(e) = push(connection, name, content, target_project) {
             failed.push((name.clone(), e));
         }
     }
@@ -534,13 +692,13 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
     // ALSO what was already equal. Remembering only what was transferred
     // leaves most entries without a state, and the next local change looks
     // like a conflict again.
-    for name in &equal {
+    for name in equal.iter() {
         if let Some(content) = here.get(name) {
             new_state.insert(name.clone(), checksum(content));
         }
     }
 
-    for name in &new_here {
+    for name in new_here.iter() {
         if let Some(e) = there.get(name) {
             new_state.insert(name.clone(), e.checksum.clone());
         }
@@ -548,7 +706,7 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
 
     let failed_names: Vec<&String> = failed.iter().map(|(n, _)| n).collect();
 
-    for name in &new_there {
+    for name in new_there.iter() {
         if failed_names.contains(&name) {
             continue;
         }
@@ -560,43 +718,7 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), Stri
 
     write_state(&new_state);
 
-    let given_back = new_there.len() - failed.len();
-
-    if !quiet || new_here.len() + given_back > 0 {
-        if !quiet {
-            println!();
-        }
-
-        println!("{} fetched, {given_back} given back.", new_here.len());
-    }
-
-    if !failed.is_empty() {
-        println!();
-        println!("Not transferred ({}):", failed.len());
-
-        for (name, reason) in &failed {
-            println!("  - {name}: {reason}");
-        }
-    }
-
-    Ok((
-        Summary {
-            applied: true,
-            fetched: new_here.len(),
-            given_back,
-            pending_here: new_here.len(),
-            pending_there: new_there.len(),
-            // With `--hier-gewinnt`/`--dort-gewinnt` they are decided and
-            // counted above; only the untouched ones belong in the line.
-            conflicts: if here_wins || there_wins {
-                0
-            } else {
-                conflict.len()
-            },
-            failed: failed.len(),
-        },
-        dir,
-    ))
+    Ok(failed)
 }
 
 #[cfg(test)]

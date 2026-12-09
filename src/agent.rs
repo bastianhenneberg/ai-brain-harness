@@ -313,92 +313,27 @@ pub struct RunRequest {
 /// A function of its own so it can be tested without network and without
 /// starting a process — parsing is where careless mistakes settle in.
 pub fn parse_args(args: &[String], working_dir: PathBuf) -> Result<RunRequest, String> {
-    let mut model = Modell::Claude;
-    let mut dir = working_dir;
-    let mut project = None;
-    let mut task = None;
-    let mut dry_run = false;
-    let mut rights = Rechte::Fragend;
-    let mut in_imkr = false;
-    let mut session = SessionChoice::New { id: None };
-    let mut timeout = Some(DEFAULT_TIMEOUT);
-    let mut label: Option<String> = None;
+    let mut request = RunRequest {
+        model: Modell::Claude,
+        dir: working_dir,
+        project: None,
+        task: None,
+        text: None,
+        dry_run: false,
+        rights: Rechte::Fragend,
+        in_imkr: false,
+        session: SessionChoice::New { id: None },
+        timeout: Some(DEFAULT_TIMEOUT),
+        label: None,
+    };
     let mut free = Vec::new();
 
     let mut i = 0;
 
     while i < args.len() {
-        let value = |i: usize, flag: &str| -> Result<String, String> {
-            args.get(i + 1)
-                .cloned()
-                .ok_or_else(|| format!("`{flag}` needs a value."))
-        };
-
         match args[i].as_str() {
-            "--modell" | "--model" => {
-                model = Modell::aus(&value(i, "--modell")?)?;
-                i += 2;
-            }
-            "--marke" => {
-                label = Some(value(i, "--marke")?);
-                i += 2;
-            }
-            "--dir" | "--verzeichnis" => {
-                dir = PathBuf::from(value(i, "--dir")?);
-                i += 2;
-            }
-            "--projekt" | "--project" => {
-                project = Some(value(i, "--projekt")?);
-                i += 2;
-            }
-            "--task" | "--aufgabe" => {
-                let raw = value(i, "--task")?;
-                let number = raw.trim_start_matches('#');
-                task = Some(
-                    number
-                        .parse::<u64>()
-                        .map_err(|_| format!("`{raw}` is not a task number."))?,
-                );
-                i += 2;
-            }
-            "--trocken" | "--dry-run" => {
-                dry_run = true;
-                i += 1;
-            }
-            "--fortsetzen" | "--weiter" => {
-                session = SessionChoice::Last;
-                i += 1;
-            }
-            "--sitzung" | "--session" => {
-                session = SessionChoice::Specific(value(i, "--sitzung")?);
-                i += 2;
-            }
-            "--imkr" | "--pane" => {
-                in_imkr = true;
-                i += 1;
-            }
-            "--schreibend" => {
-                rights = Rechte::Schreibend;
-                i += 1;
-            }
-            "--vollzugriff" => {
-                rights = Rechte::Vollzugriff;
-                i += 1;
-            }
-            "--zeitgrenze" => {
-                let raw = value(i, "--zeitgrenze")?;
-                let seconds: u64 = raw
-                    .parse()
-                    .map_err(|_| format!("`{raw}` is not a number of seconds."))?;
-                timeout = if seconds == 0 {
-                    None
-                } else {
-                    Some(Duration::from_secs(seconds))
-                };
-                i += 2;
-            }
             other if other.starts_with("--") => {
-                return Err(format!("Unknown option `{other}`."));
+                i += request.read_flag(args, i)?;
             }
             other => {
                 free.push(other.to_string());
@@ -407,7 +342,7 @@ pub fn parse_args(args: &[String], working_dir: PathBuf) -> Result<RunRequest, S
         }
     }
 
-    if project.is_none() && task.is_none() && free.is_empty() {
+    if request.project.is_none() && request.task.is_none() && free.is_empty() {
         return Err(
             "Without an instruction, a project or a task there is nothing to do.\n\
                     Examples:\n  \
@@ -417,23 +352,89 @@ pub fn parse_args(args: &[String], working_dir: PathBuf) -> Result<RunRequest, S
         );
     }
 
-    Ok(RunRequest {
-        model,
-        dir,
-        project,
-        task,
-        text: if free.is_empty() {
-            None
-        } else {
-            Some(free.join(" "))
-        },
-        dry_run,
-        rights,
-        in_imkr,
-        session,
-        timeout,
-        label,
-    })
+    if !free.is_empty() {
+        request.text = Some(free.join(" "));
+    }
+
+    Ok(request)
+}
+
+impl RunRequest {
+    /// Applies the flag at `args[i]`. Returns how many arguments it took:
+    /// 1 for a switch, 2 for a flag with a value.
+    fn read_flag(&mut self, args: &[String], i: usize) -> Result<usize, String> {
+        let value = |flag: &str| -> Result<String, String> {
+            args.get(i + 1)
+                .cloned()
+                .ok_or_else(|| format!("`{flag}` needs a value."))
+        };
+
+        match args[i].as_str() {
+            "--modell" | "--model" => {
+                self.model = Modell::aus(&value("--modell")?)?;
+                Ok(2)
+            }
+            "--marke" => {
+                self.label = Some(value("--marke")?);
+                Ok(2)
+            }
+            "--dir" | "--verzeichnis" => {
+                self.dir = PathBuf::from(value("--dir")?);
+                Ok(2)
+            }
+            "--projekt" | "--project" => {
+                self.project = Some(value("--projekt")?);
+                Ok(2)
+            }
+            "--task" | "--aufgabe" => {
+                let raw = value("--task")?;
+                let number = raw.trim_start_matches('#');
+                self.task = Some(
+                    number
+                        .parse::<u64>()
+                        .map_err(|_| format!("`{raw}` is not a task number."))?,
+                );
+                Ok(2)
+            }
+            "--trocken" | "--dry-run" => {
+                self.dry_run = true;
+                Ok(1)
+            }
+            "--fortsetzen" | "--weiter" => {
+                self.session = SessionChoice::Last;
+                Ok(1)
+            }
+            "--sitzung" | "--session" => {
+                self.session = SessionChoice::Specific(value("--sitzung")?);
+                Ok(2)
+            }
+            "--imkr" | "--pane" => {
+                self.in_imkr = true;
+                Ok(1)
+            }
+            "--schreibend" => {
+                self.rights = Rechte::Schreibend;
+                Ok(1)
+            }
+            "--vollzugriff" => {
+                self.rights = Rechte::Vollzugriff;
+                Ok(1)
+            }
+            "--zeitgrenze" => {
+                let raw = value("--zeitgrenze")?;
+                let seconds: u64 = raw
+                    .parse()
+                    .map_err(|_| format!("`{raw}` is not a number of seconds."))?;
+                self.timeout = if seconds == 0 {
+                    None
+                } else {
+                    Some(Duration::from_secs(seconds))
+                };
+                Ok(2)
+            }
+            other => Err(format!("Unknown option `{other}`.")),
+        }
+    }
 }
 
 /// What the agent is told up front.
@@ -703,6 +704,39 @@ fn fetch_task(connection: &Connection, task: u64) -> Result<String, String> {
 }
 
 pub fn starten(args: &[String]) -> Result<(), String> {
+    let (request, connection, text) = prepare(args)?;
+
+    if request.dry_run {
+        return print_dry_run(&request, &text);
+    }
+
+    let run = register_run(&request, connection.as_ref())?;
+
+    // The imkr way ends here: the pane belongs to imkr, not to us. There is
+    // nothing to supervise, no log to write and no heartbeat to stamp — imkr
+    // provides the state, and `logs` shows the screen instead of a file. If we
+    // waited here anyway, the CLI would hold on to a terminal nobody needs.
+    if request.in_imkr {
+        return start_in_imkr(&request, &run, &text);
+    }
+
+    let child = start_supervised(&request, &run, &text)?;
+    let start = std::time::Instant::now();
+    let (outcome, aborted) = wait(&request, &run, child, start);
+
+    finish(
+        &request,
+        connection.as_ref(),
+        &run,
+        outcome,
+        aborted,
+        start.elapsed(),
+    )
+}
+
+/// Parses and checks the request, loads the connection and the task, and
+/// writes the preamble.
+fn prepare(args: &[String]) -> Result<(RunRequest, Option<Connection>, String), String> {
     let here = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
     let request = parse_args(args, here)?;
 
@@ -736,37 +770,46 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     let text = preamble(&request, task.as_deref());
 
-    if request.dry_run {
-        println!(
-            "Would start: {} {:?}",
-            request.model.programm(),
-            request
-                .model
-                .run_args("<preamble>", request.rights, &request.session)?
-        );
-        println!("Directory    : {}", request.dir.display());
-        println!("Rights       : {}", rights_label(request.rights));
-        println!(
-            "Way          : {}",
-            if request.in_imkr {
-                "imkr pane (interactive, state from imkr)"
-            } else {
-                "supervised (child process, log, heartbeat)"
-            }
-        );
-        println!(
-            "Timeout      : {}",
-            request
-                .timeout
-                .map_or_else(|| "none".to_string(), |g| format!("{} s", g.as_secs()))
-        );
-        println!();
-        println!("--- Preamble ---");
-        print!("{text}");
+    Ok((request, connection, text))
+}
 
-        return Ok(());
-    }
+/// `--dry-run`: shows what would start, starts nothing.
+fn print_dry_run(request: &RunRequest, text: &str) -> Result<(), String> {
+    println!(
+        "Would start: {} {:?}",
+        request.model.programm(),
+        request
+            .model
+            .run_args("<preamble>", request.rights, &request.session)?
+    );
+    println!("Directory    : {}", request.dir.display());
+    println!("Rights       : {}", rights_label(request.rights));
+    println!(
+        "Way          : {}",
+        if request.in_imkr {
+            "imkr pane (interactive, state from imkr)"
+        } else {
+            "supervised (child process, log, heartbeat)"
+        }
+    );
+    println!(
+        "Timeout      : {}",
+        request
+            .timeout
+            .map_or_else(|| "none".to_string(), |g| format!("{} s", g.as_secs()))
+    );
+    println!();
+    println!("--- Preamble ---");
+    print!("{text}");
 
+    Ok(())
+}
+
+/// Creates the register entry and reports the start.
+fn register_run(
+    request: &RunRequest,
+    connection: Option<&Connection>,
+) -> Result<register::Lauf, String> {
     let run = register::anlegen(NeuerLauf {
         modell: request.model.name().to_string(),
         verzeichnis: request.dir.display().to_string(),
@@ -788,7 +831,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     })?;
 
     report(
-        connection.as_ref(),
+        connection,
         "agent_run_started",
         request.project.as_deref(),
         "success",
@@ -804,40 +847,46 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         None,
     );
 
-    // The imkr way ends here: the pane belongs to imkr, not to us. There is
-    // nothing to supervise, no log to write and no heartbeat to stamp — imkr
-    // provides the state, and `logs` shows the screen instead of a file. If we
-    // waited here anyway, the CLI would hold on to a terminal nobody needs.
-    if request.in_imkr {
-        let args = request
-            .model
-            .interactive_args(&text, request.rights, &request.session)?;
+    Ok(run)
+}
 
-        match crate::imkr::pane_starten(&request.dir, request.model.programm(), &args) {
-            Ok(address) => {
-                let mut with_pane = register::lesen(&run.id)?;
-                with_pane.pane = Some(address.clone());
-                register::schreiben(&with_pane)?;
+/// Starts the run in an imkr pane and leaves it there.
+fn start_in_imkr(request: &RunRequest, run: &register::Lauf, text: &str) -> Result<(), String> {
+    let args = request
+        .model
+        .interactive_args(text, request.rights, &request.session)?;
 
-                println!("Run {} is running in pane {address}.", run.id);
-                println!("  Directory : {}", request.dir.display());
-                println!();
-                println!("  imkr read {address}");
-                println!("  imkr msg {address} \"...\"");
-                println!("  ai-brain-harness agents");
+    match crate::imkr::pane_starten(&request.dir, request.model.programm(), &args) {
+        Ok(address) => {
+            let mut with_pane = register::lesen(&run.id)?;
+            with_pane.pane = Some(address.clone());
+            register::schreiben(&with_pane)?;
 
-                return Ok(());
-            }
-            Err(e) => {
-                // The run has already been created — without closing it here
-                // it would stay "running" forever although nothing started.
-                register::abschliessen(&run.id, None, Some(e.clone()))?;
+            println!("Run {} is running in pane {address}.", run.id);
+            println!("  Directory : {}", request.dir.display());
+            println!();
+            println!("  imkr read {address}");
+            println!("  imkr msg {address} \"...\"");
+            println!("  ai-brain-harness agents");
 
-                return Err(e);
-            }
+            Ok(())
+        }
+        Err(e) => {
+            // The run has already been created — without closing it here
+            // it would stay "running" forever although nothing started.
+            register::abschliessen(&run.id, None, Some(e.clone()))?;
+
+            Err(e)
         }
     }
+}
 
+/// Starts the run as a child process writing into its log.
+fn start_supervised(
+    request: &RunRequest,
+    run: &register::Lauf,
+    text: &str,
+) -> Result<std::process::Child, String> {
     // Now the run id is fixed, and so is the derived session id. Only Claude
     // accepts a given one; codex assigns its own, so `New` stays without an
     // id there.
@@ -867,7 +916,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     let mut command = Command::new(request.model.programm());
     command
-        .args(request.model.run_args(&text, request.rights, &session)?)
+        .args(request.model.run_args(text, request.rights, &session)?)
         .current_dir(&request.dir)
         .stdin(Stdio::null())
         .stdout(Stdio::from(file))
@@ -877,7 +926,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         command.env_remove(name);
     }
 
-    let mut child = command
+    let child = command
         .spawn()
         .map_err(|e| format!("could not start {}: {e}", request.model.programm()))?;
 
@@ -893,11 +942,21 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     println!("  ai-brain-harness agents");
     println!("  ai-brain-harness logs {}", run.id);
 
-    // Polling loop on the main thread: write heartbeats, enforce the timeout,
-    // detect the end. In one-second slices so the end is not delayed until a
-    // beat is due — with a 30 s interval that would be up to 30 s between
-    // "done" and the report.
-    let start = std::time::Instant::now();
+    Ok(child)
+}
+
+/// Waits for the child: writes heartbeats, enforces the timeout, detects
+/// the end. Returns how it ended and, after a timeout, why it was stopped.
+///
+/// Polling loop on the main thread, in one-second slices so the end is not
+/// delayed until a beat is due — with a 30 s interval that would be up to
+/// 30 s between "done" and the report.
+fn wait(
+    request: &RunRequest,
+    run: &register::Lauf,
+    mut child: std::process::Child,
+    start: std::time::Instant,
+) -> (std::io::Result<std::process::ExitStatus>, Option<String>) {
     let mut since_beat = Duration::ZERO;
     let mut aborted = None;
 
@@ -931,13 +990,26 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         }
     };
 
+    (outcome, aborted)
+}
+
+/// Closes the register entry, reports the end and turns the exit code into
+/// the command's result.
+fn finish(
+    request: &RunRequest,
+    connection: Option<&Connection>,
+    run: &register::Lauf,
+    outcome: std::io::Result<std::process::ExitStatus>,
+    aborted: Option<String>,
+    elapsed: Duration,
+) -> Result<(), String> {
     match outcome {
         Ok(status) => {
             let code = status.code();
             register::abschliessen(&run.id, code, aborted.clone())?;
 
             report(
-                connection.as_ref(),
+                connection,
                 "agent_run_finished",
                 request.project.as_deref(),
                 if code == Some(0) && aborted.is_none() {
@@ -952,7 +1024,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
                     "grund": aborted,
                     "task": request.task,
                 }),
-                Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                Some(u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
             );
 
             let mut out = std::io::stdout();

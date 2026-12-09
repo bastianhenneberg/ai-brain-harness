@@ -1,232 +1,226 @@
-//! Die laufende Rückmeldung der Maske.
+//! Live feedback for the console.
 //!
-//! **Das Problem.** Während ein Werkzeug arbeitet, kommt vom Motor nichts —
-//! kein Ereignis, kein Zeichen. Ein Befehl mit 60 Sekunden Frist sieht dadurch
-//! aus wie ein Hänger, und man drückt Ctrl-C auf etwas, das gerade richtig
-//! läuft. Die Rückmeldung dazu: „Ich sehe aber nicht, was der macht."
+//! **The problem.** While a tool works, the engine sends nothing — no event,
+//! no sign. A command with a 60-second limit then looks like a hang, and one
+//! presses Ctrl-C on something that is running just fine.
 //!
-//! **Warum ein eigener Faden.** Die Zeit müsste sonst von einem Ereignis
-//! fortgeschrieben werden — und genau die kommen während der Arbeit nicht. Ein
-//! Faden, der alle 400 ms malt, ist der einzige Weg zu einer Zahl, die sich
-//! bewegt, während nichts passiert.
+//! **Why a thread of its own.** Otherwise the clock would have to be advanced
+//! by an event, and those are exactly what does not come during the work. A
+//! thread that paints every 400 ms is the only way to a number that moves
+//! while nothing happens.
 //!
-//! **Eine Sperre für Zustand UND Bildschirm.** Zwei Fäden, die auf dieselbe
-//! Zeile schreiben, überschreiben sich gegenseitig mitten im Zeichen. Deshalb
-//! geht JEDE Ausgabe der Maske durch dieses Modul: der malende Faden und die
-//! Hauptschleife teilen dieselbe Sperre, und wer schreibt, löscht vorher die
-//! Fortschrittszeile.
+//! **One lock for state AND screen.** Two threads writing to the same line
+//! overwrite each other mid-character. So EVERY output of the console goes
+//! through this module: the painting thread and the main loop share the same
+//! lock, and whoever writes clears the progress line first.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-struct Innen {
-    /// Was gerade läuft, und seit wann.
-    taetigkeit: Option<(String, Instant)>,
-    /// Steht gerade eine Fortschrittszeile auf dem Bildschirm?
-    gemalt: bool,
-    /// Läuft gerade Text des Modells? Dann gehört kein Umbruch davor.
-    im_text: bool,
+struct Inner {
+    /// What is running right now, and since when.
+    activity: Option<(String, Instant)>,
+    /// Is a progress line on the screen right now?
+    painted: bool,
+    /// Is model text flowing right now? Then no line break goes before it.
+    in_text: bool,
 }
 
 pub struct Anzeige {
-    innen: Mutex<Innen>,
-    schluss: AtomicBool,
+    inner: Mutex<Inner>,
+    stop: AtomicBool,
 }
 
-/// Zeichen für den Takt. Bewusst schlicht — ein Bildschirm, der flackert,
-/// zieht mehr Aufmerksamkeit als der Text, um den es geht.
-const TAKT: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// Spinner frames. Plain on purpose: a flickering screen draws more attention
+/// than the text that matters.
+const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 impl Anzeige {
     pub fn neu() -> Arc<Self> {
         Arc::new(Self {
-            innen: Mutex::new(Innen {
-                taetigkeit: None,
-                gemalt: false,
-                im_text: false,
+            inner: Mutex::new(Inner {
+                activity: None,
+                painted: false,
+                in_text: false,
             }),
-            schluss: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
         })
     }
 
-    /// Den malenden Faden starten. Endet, wenn `beenden` gerufen wurde.
+    /// Start the painting thread. Ends once `beenden` was called.
     pub fn takten(anzeige: &Arc<Self>) -> std::thread::JoinHandle<()> {
         let a = Arc::clone(anzeige);
-        let mut schritt = 0usize;
+        let mut step = 0usize;
 
         std::thread::spawn(move || {
-            while !a.schluss.load(Ordering::Relaxed) {
-                a.malen(schritt);
-                schritt = schritt.wrapping_add(1);
+            while !a.stop.load(Ordering::Relaxed) {
+                a.paint(step);
+                step = step.wrapping_add(1);
                 std::thread::sleep(Duration::from_millis(400));
             }
         })
     }
 
     pub fn beenden(&self) {
-        self.schluss.store(true, Ordering::Relaxed);
-        self.loeschen();
+        self.stop.store(true, Ordering::Relaxed);
+        self.clear();
     }
 
-    /// Was gerade passiert. `None` heisst: nichts anzuzeigen.
+    /// What is happening right now. `None` means: nothing to show.
     ///
-    /// **Die Uhr läuft nur bei einer ANDEREN Tätigkeit neu an.** Der Motor
-    /// schickt `status: requesting` mehrmals je Zug; wer darauf jedes Mal die
-    /// Uhr zurücksetzt, zeigt nie eine Zahl über null. Beim ersten Echttest
-    /// stand deshalb fünfzehn Mal „denkt" ohne eine einzige Sekunde daneben —
-    /// genau die Angabe, um die es ging.
-    pub fn taetigkeit(&self, was: Option<String>) {
-        let Ok(mut i) = self.innen.lock() else { return };
+    /// **The clock only restarts on a DIFFERENT activity.** The engine sends
+    /// `status: requesting` several times per turn; resetting the clock each
+    /// time would never show a number above zero.
+    pub fn taetigkeit(&self, what: Option<String>) {
+        let Ok(mut i) = self.inner.lock() else { return };
 
-        match (was, i.taetigkeit.take()) {
-            (Some(neu), Some((alt, seit))) if neu == alt => {
-                // Unverändert: Uhr weiterlaufen lassen.
-                i.taetigkeit = Some((alt, seit));
+        match (what, i.activity.take()) {
+            (Some(new), Some((old, since))) if new == old => {
+                // Unchanged: keep the clock running.
+                i.activity = Some((old, since));
             }
-            (Some(neu), _) => {
-                i.taetigkeit = Some((neu, Instant::now()));
+            (Some(new), _) => {
+                i.activity = Some((new, Instant::now()));
             }
             (None, _) => {
-                i.taetigkeit = None;
-                Self::zeile_loeschen(&mut i);
+                i.activity = None;
+                Self::clear_line(&mut i);
             }
         }
     }
 
-    /// Ein Textstück des Modells.
-    pub fn text(&self, stueck: &str) {
-        let Ok(mut i) = self.innen.lock() else { return };
+    /// A piece of model text.
+    pub fn text(&self, piece: &str) {
+        let Ok(mut i) = self.inner.lock() else { return };
 
-        Self::zeile_loeschen(&mut i);
+        Self::clear_line(&mut i);
 
-        if !i.im_text {
+        if !i.in_text {
             println!();
-            i.im_text = true;
+            i.in_text = true;
         }
 
-        print!("{stueck}");
+        print!("{piece}");
         let _ = std::io::stdout().flush();
     }
 
-    /// Eine eigene Zeile der Maske (Werkzeuggriff, Hinweis, Fehler).
+    /// A line of the console's own (tool call, hint, error).
     pub fn zeile(&self, text: &str) {
-        let Ok(mut i) = self.innen.lock() else { return };
+        let Ok(mut i) = self.inner.lock() else { return };
 
-        Self::zeile_loeschen(&mut i);
+        Self::clear_line(&mut i);
 
-        if i.im_text {
+        if i.in_text {
             println!();
-            i.im_text = false;
+            i.in_text = false;
         }
 
         println!("{text}");
         let _ = std::io::stdout().flush();
     }
 
-    /// Den Textfluss abschliessen, ohne etwas zu drucken.
+    /// End the text flow without printing anything.
     pub fn absatz(&self) {
-        let Ok(mut i) = self.innen.lock() else { return };
+        let Ok(mut i) = self.inner.lock() else { return };
 
-        Self::zeile_loeschen(&mut i);
+        Self::clear_line(&mut i);
 
-        if i.im_text {
+        if i.in_text {
             println!();
-            i.im_text = false;
+            i.in_text = false;
         }
     }
 
-    fn loeschen(&self) {
-        if let Ok(mut i) = self.innen.lock() {
-            Self::zeile_loeschen(&mut i);
+    fn clear(&self) {
+        if let Ok(mut i) = self.inner.lock() {
+            Self::clear_line(&mut i);
         }
     }
 
-    fn zeile_loeschen(i: &mut Innen) {
-        if i.gemalt {
-            // Wagenrücklauf und Zeilenrest löschen — nicht `\n`, sonst
-            // sammelt sich die Fortschrittszeile im Verlauf.
+    fn clear_line(i: &mut Inner) {
+        if i.painted {
+            // Carriage return and clear to end of line — not `\n`, or the
+            // progress lines pile up in the scrollback.
             print!("\r\x1b[K");
             let _ = std::io::stdout().flush();
-            i.gemalt = false;
+            i.painted = false;
         }
     }
 
-    fn malen(&self, schritt: usize) {
-        let Ok(mut i) = self.innen.lock() else { return };
+    fn paint(&self, step: usize) {
+        let Ok(mut i) = self.inner.lock() else { return };
 
-        let Some((was, seit)) = i.taetigkeit.clone() else {
+        let Some((what, since)) = i.activity.clone() else {
             return;
         };
 
-        // Während Text fliesst, nicht malen: der Satz des Modells wäre sonst
-        // von einem Rad unterbrochen, das nichts hinzufügt.
-        if i.im_text {
+        // Do not paint while text flows: the model's sentence would be cut by
+        // a spinner that adds nothing.
+        if i.in_text {
             return;
         }
 
-        let sekunden = seit.elapsed().as_secs();
-        let rad = TAKT[schritt % TAKT.len()];
+        let seconds = since.elapsed().as_secs();
+        let frame = SPINNER[step % SPINNER.len()];
 
-        print!("\r\x1b[K  \x1b[2m{rad} {was}");
+        print!("\r\x1b[K  \x1b[2m{frame} {what}");
 
-        // Die Zahl erst ab zwei Sekunden: bei allem darunter ist sie Zappeln.
-        if sekunden >= 2 {
-            print!(" · {}", dauer(sekunden));
+        // The number only from two seconds on: below that it is just jitter.
+        if seconds >= 2 {
+            print!(" · {}", duration(seconds));
         }
 
         print!("\x1b[0m");
         let _ = std::io::stdout().flush();
-        i.gemalt = true;
+        i.painted = true;
     }
 }
 
-/// Sekunden lesbar. Über eine Minute zählt niemand mehr in Sekunden.
-pub fn dauer(sekunden: u64) -> String {
-    if sekunden < 60 {
-        return format!("{sekunden}s");
+/// Seconds, readable. Past a minute nobody counts in seconds.
+pub fn duration(seconds: u64) -> String {
+    if seconds < 60 {
+        return format!("{seconds}s");
     }
 
-    format!("{}:{:02}", sekunden / 60, sekunden % 60)
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-/// Den Namen eines Werkzeugs so, wie ein Mensch ihn nennt.
+/// A tool's name the way a person would say it.
 ///
-/// `mcp__rechner__rechner-dienste` ist die Adresse, nicht der Name. Der
-/// Mittelteil ist der Server, und den kennt man schon — er steht im Schirm.
-/// Beim ersten Echttest stand `rechner__rechner-datentraeger` auf dem
-/// Bildschirm: zweimal dasselbe Wort, weil nur `mcp__` abgeschnitten wurde.
-pub fn werkzeugname(roh: &str) -> String {
-    let ohne = roh.strip_prefix("mcp__").unwrap_or(roh);
+/// `mcp__rechner__rechner-dienste` is the address, not the name. The middle
+/// part is the server, which is already on screen. Cutting only `mcp__` would
+/// show the same word twice (`rechner__rechner-datentraeger`).
+pub fn werkzeugname(raw: &str) -> String {
+    let bare = raw.strip_prefix("mcp__").unwrap_or(raw);
 
-    // Nach dem Server folgt der eigentliche Name. Gibt es kein `__`, ist es
-    // ein eingebautes Werkzeug (Bash, Read) — das bleibt, wie es heisst.
-    match ohne.split_once("__") {
+    // The real name follows the server. Without `__` it is a built-in tool
+    // (Bash, Read), which keeps its name.
+    match bare.split_once("__") {
         Some((_server, name)) => name.to_string(),
-        None => ohne.to_string(),
+        None => bare.to_string(),
     }
 }
 
-/// Argumente eines Werkzeugs auf eine Zeile bringen.
+/// A tool's arguments on one line.
 ///
-/// **Warum überhaupt.** `⚒ rechner-befehl` sagt, dass etwas passiert, aber
-/// nicht was. `⚒ rechner-befehl  systemctl is-active reverb` sagt es. Wer
-/// einem Programm die Hoheit über seinen Rechner gibt, soll sehen, womit es
-/// sie benutzt.
-pub fn argumente_kurz(roh: &str, grenze: usize) -> String {
-    let Ok(wert) = serde_json::from_str::<serde_json::Value>(roh) else {
-        // Unvollständiges JSON ist der Normalfall, solange die Argumente noch
-        // strömen — dann eben der Rohtext, ohne Klammern am Anfang.
-        return kurz(roh.trim_start_matches('{').trim(), grenze);
+/// **Why at all.** `⚒ rechner-befehl` says that something happens, not what.
+/// `⚒ rechner-befehl  systemctl is-active reverb` says it. Whoever gives a
+/// program control over their machine should see what it does with it.
+pub fn argumente_kurz(raw: &str, limit: usize) -> String {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        // Incomplete JSON is the normal case while the arguments still
+        // stream: then the raw text, without the leading brace.
+        return shorten(raw.trim_start_matches('{').trim(), limit);
     };
 
-    let Some(objekt) = wert.as_object() else {
-        return kurz(&wert.to_string(), grenze);
+    let Some(object) = value.as_object() else {
+        return shorten(&value.to_string(), limit);
     };
 
-    // Der aussagekräftigste Wert zuerst: ein Befehl oder ein Pfad sagt mehr
-    // als die Aufzählung aller Schlüssel.
+    // The most telling value first: a command or a path says more than a
+    // list of all keys.
     for name in [
         "befehl",
         "inhalt",
@@ -236,12 +230,12 @@ pub fn argumente_kurz(roh: &str, grenze: usize) -> String {
         "file_path",
         "command",
     ] {
-        if let Some(v) = objekt.get(name).and_then(|v| v.as_str()) {
-            return kurz(v, grenze);
+        if let Some(v) = object.get(name).and_then(|v| v.as_str()) {
+            return shorten(v, limit);
         }
     }
 
-    let teile: Vec<String> = objekt
+    let parts: Vec<String> = object
         .iter()
         .map(|(k, v)| match v.as_str() {
             Some(s) => format!("{k}={s}"),
@@ -249,11 +243,11 @@ pub fn argumente_kurz(roh: &str, grenze: usize) -> String {
         })
         .collect();
 
-    kurz(&teile.join(" "), grenze)
+    shorten(&parts.join(" "), limit)
 }
 
-fn kurz(text: &str, grenze: usize) -> String {
-    let eine_zeile: String = text
+fn shorten(text: &str, limit: usize) -> String {
+    let one_line: String = text
         .chars()
         .map(|c| {
             if c == '\n' || c == '\r' || c == '\t' {
@@ -263,18 +257,16 @@ fn kurz(text: &str, grenze: usize) -> String {
             }
         })
         .collect();
-    let gestrafft = eine_zeile.split_whitespace().collect::<Vec<_>>().join(" ");
-    let zeichen: Vec<char> = gestrafft.chars().collect();
+    let squeezed = one_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let chars: Vec<char> = squeezed.chars().collect();
 
-    if zeichen.len() <= grenze {
-        return gestrafft;
+    if chars.len() <= limit {
+        return squeezed;
     }
 
     format!(
         "{}…",
-        zeichen[..grenze.saturating_sub(1)]
-            .iter()
-            .collect::<String>()
+        chars[..limit.saturating_sub(1)].iter().collect::<String>()
     )
 }
 
@@ -283,7 +275,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vom_werkzeugnamen_bleibt_der_name() {
+    fn the_tool_name_keeps_only_the_name() {
         assert_eq!(
             werkzeugname("mcp__rechner__rechner-dienste"),
             "rechner-dienste"
@@ -292,92 +284,89 @@ mod tests {
             werkzeugname("mcp__ai-brain__list-tasks-tool"),
             "list-tasks-tool"
         );
-        // Eingebaute Werkzeuge heissen, wie sie heissen.
+        // Built-in tools keep their names.
         assert_eq!(werkzeugname("Bash"), "Bash");
         assert_eq!(werkzeugname("Read"), "Read");
     }
 
     #[test]
-    fn die_uhr_laeuft_bei_gleicher_taetigkeit_weiter() {
-        // Der Motor schickt `status: requesting` mehrmals je Zug. Wer darauf
-        // jedes Mal die Uhr zuruecksetzt, zeigt nie eine Zahl ueber null.
+    fn the_clock_keeps_running_for_the_same_activity() {
+        // The engine sends `status: requesting` several times per turn.
+        // Resetting the clock each time would never show a number above zero.
         let a = Anzeige::neu();
 
         a.taetigkeit(Some("denkt".into()));
-        let erste = a.innen.lock().unwrap().taetigkeit.as_ref().unwrap().1;
+        let first = a.inner.lock().unwrap().activity.as_ref().unwrap().1;
 
         std::thread::sleep(Duration::from_millis(20));
         a.taetigkeit(Some("denkt".into()));
-        let zweite = a.innen.lock().unwrap().taetigkeit.as_ref().unwrap().1;
+        let second = a.inner.lock().unwrap().activity.as_ref().unwrap().1;
 
-        assert_eq!(
-            erste, zweite,
-            "gleiche Taetigkeit darf die Uhr nicht zuruecksetzen"
-        );
+        assert_eq!(first, second, "the same activity must not reset the clock");
     }
 
     #[test]
-    fn eine_andere_taetigkeit_setzt_die_uhr_zurueck() {
+    fn another_activity_resets_the_clock() {
         let a = Anzeige::neu();
 
         a.taetigkeit(Some("denkt".into()));
-        let erste = a.innen.lock().unwrap().taetigkeit.as_ref().unwrap().1;
+        let first = a.inner.lock().unwrap().activity.as_ref().unwrap().1;
 
         std::thread::sleep(Duration::from_millis(20));
         a.taetigkeit(Some("rechner-befehl arbeitet".into()));
-        let zweite = a.innen.lock().unwrap().taetigkeit.as_ref().unwrap().1;
+        let second = a.inner.lock().unwrap().activity.as_ref().unwrap().1;
 
-        assert!(zweite > erste, "neue Taetigkeit braucht eine neue Uhr");
+        assert!(second > first, "a new activity needs a new clock");
     }
 
     #[test]
-    fn dauer_zaehlt_ab_einer_minute_in_minuten() {
-        assert_eq!(dauer(5), "5s");
-        assert_eq!(dauer(59), "59s");
-        assert_eq!(dauer(60), "1:00");
-        assert_eq!(dauer(125), "2:05");
+    fn duration_counts_in_minutes_from_one_minute() {
+        assert_eq!(duration(5), "5s");
+        assert_eq!(duration(59), "59s");
+        assert_eq!(duration(60), "1:00");
+        assert_eq!(duration(125), "2:05");
     }
 
     #[test]
-    fn der_aussagekraeftigste_wert_kommt_zuerst() {
-        let roh = r#"{"frist":60,"befehl":"systemctl is-active reverb"}"#;
+    fn the_most_telling_value_comes_first() {
+        let raw = r#"{"frist":60,"befehl":"systemctl is-active reverb"}"#;
 
-        assert_eq!(argumente_kurz(roh, 60), "systemctl is-active reverb");
+        assert_eq!(argumente_kurz(raw, 60), "systemctl is-active reverb");
     }
 
     #[test]
-    fn sonst_werden_die_schluessel_aufgezaehlt() {
-        let roh = r#"{"dienste":["reverb.service"]}"#;
+    fn otherwise_the_keys_are_listed() {
+        let raw = r#"{"dienste":["reverb.service"]}"#;
 
-        assert_eq!(argumente_kurz(roh, 60), r#"dienste=["reverb.service"]"#);
+        assert_eq!(argumente_kurz(raw, 60), r#"dienste=["reverb.service"]"#);
     }
 
     #[test]
-    fn unvollstaendiges_json_ergibt_trotzdem_etwas() {
-        // Der Normalfall, solange die Argumente noch stroemen.
-        let aus = argumente_kurz("{\"query\": \"select:mc", 60);
+    fn incomplete_json_still_gives_something() {
+        // The normal case while the arguments still stream.
+        let out = argumente_kurz("{\"query\": \"select:mc", 60);
 
-        assert!(aus.contains("query"), "{aus}");
-        assert!(!aus.starts_with('{'), "{aus}");
+        assert!(out.contains("query"), "{out}");
+        assert!(!out.starts_with('{'), "{out}");
     }
 
     #[test]
-    fn mehrzeiliges_wird_zu_einer_zeile() {
-        let roh = r#"{"befehl":"zeile eins\nzeile zwei"}"#;
-        let aus = argumente_kurz(roh, 60);
+    fn multiple_lines_become_one() {
+        let raw = r#"{"befehl":"zeile eins\nzeile zwei"}"#;
+        let out = argumente_kurz(raw, 60);
 
-        assert!(!aus.contains('\n'), "{aus}");
-        assert_eq!(aus, "zeile eins zeile zwei");
+        assert!(!out.contains('\n'), "{out}");
+        assert_eq!(out, "zeile eins zeile zwei");
     }
 
     #[test]
-    fn gekuerzt_wird_auf_zeichen_nicht_auf_bytes() {
-        // `len()` zaehlt Bytes: ein Schnitt mitten in einem Umlaut ergaebe
-        // ungueltiges UTF-8.
-        let roh = format!(r#"{{"befehl":"{}"}}"#, "ä".repeat(50));
-        let aus = argumente_kurz(&roh, 10);
+    fn shortening_counts_chars_not_bytes() {
+        // `len()` counts bytes: a cut inside an umlaut would give invalid
+        // UTF-8.
+        let raw = format!(r#"{{"befehl":"{}"}}"#, "ä".repeat(50));
+        let out = argumente_kurz(&raw, 10);
 
-        assert_eq!(aus.chars().count(), 10);
-        assert!(aus.ends_with('…'));
+        assert_eq!(out.chars().count(), 10);
+        assert!(out.ends_with('…'));
     }
 }

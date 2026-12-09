@@ -1,12 +1,12 @@
-//! Instanz-Steckbrief lesen.
+//! Reads the instance's discovery document.
 //!
-//! Die CLI kennt nur die Domain — sie steckt in der URL, mit der er
-//! installiert wurde. Alles Weitere steht unter `/.well-known/ai-brain`:
-//! wo der MCP-Endpunkt liegt, wo gekoppelt wird, und mit welcher öffentlichen
-//! Client-ID der Device-Flow zu starten ist.
+//! The harness only knows the domain — it is in the URL it was installed
+//! from. Everything else is under `/.well-known/ai-brain`: where the MCP
+//! endpoint is, where pairing happens, and which public client ID starts the
+//! device flow.
 //!
-//! Damit funktioniert die CLI gegen jede selbstgehostete Instanz, ohne
-//! dass Pfade einkompiliert wären.
+//! So the harness works against any self-hosted instance without compiled-in
+//! paths.
 
 use serde::Deserialize;
 
@@ -29,16 +29,16 @@ pub struct Mcp {
 pub struct OAuth {
     pub token_endpoint: String,
     pub device_authorization_endpoint: String,
-    /// Gehört zum Steckbrief-Vertrag, wird aber im Ablauf nicht gebraucht:
-    /// Die Antwort auf die Kopplungsanfrage liefert ihre eigene, konkretere
-    /// Bestätigungs-URL mit. Das Feld bleibt, damit ein fehlender oder
-    /// umbenannter Schlüssel beim Einlesen auffällt statt still zu verschwinden.
+    /// Part of the discovery contract but not used in the flow: the pairing
+    /// response brings its own, more specific verification URL. The field
+    /// stays so that a missing or renamed key fails on parsing instead of
+    /// vanishing silently.
     #[allow(dead_code)]
     pub verification_uri: String,
-    /// Fehlt, solange auf der Instanz `php artisan mcp:companion-client` nicht
-    /// gelaufen ist. Die Instanz meldet das ehrlich als `null`, statt eine
-    /// Kennung zu erfinden — wir können dem Nutzer deshalb genau sagen, was
-    /// zu tun ist, statt ihn in einen OAuth-Fehler laufen zu lassen.
+    /// Missing until `php artisan mcp:companion-client` has run on the
+    /// instance. The instance reports that as `null` instead of inventing an
+    /// ID, so we can tell the user exactly what to do instead of letting them
+    /// run into an OAuth error.
     pub companion_client_id: Option<String>,
 }
 
@@ -48,9 +48,9 @@ pub struct Companion {
     pub devices_url: String,
 }
 
-/// Nimmt entgegen, was ein Mensch tippt („brain.example.com",
-/// „<https://brain.example.com>", mit oder ohne Schrägstrich am Ende) und macht
-/// eine brauchbare Basis-URL daraus.
+/// Takes what a person types ("brain.example.com",
+/// "<https://brain.example.com>", with or without a trailing slash) and turns
+/// it into a usable base URL.
 pub fn normalize_domain(input: &str) -> String {
     let trimmed = input.trim().trim_end_matches('/');
 
@@ -61,29 +61,29 @@ pub fn normalize_domain(input: &str) -> String {
     }
 }
 
-/// `scheme://host[:port]` einer Adresse, klein geschrieben.
-fn herkunft(adresse: &str) -> Option<String> {
-    let (schema, rest) = adresse.split_once("://")?;
-    let wirt = rest.split(['/', '?', '#']).next()?;
-    (!wirt.is_empty()).then(|| format!("{}://{}", schema.to_lowercase(), wirt.to_lowercase()))
+/// `scheme://host[:port]` of an address, lower-cased.
+fn origin(address: &str) -> Option<String> {
+    let (scheme, rest) = address.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    (!host.is_empty()).then(|| format!("{}://{}", scheme.to_lowercase(), host.to_lowercase()))
 }
 
-/// Unverschlüsselt nur zum eigenen Rechner: Über die Basisadresse gehen danach
-/// das Client-Secret und jedes Token.
-pub fn sichere_basis(base_url: &str) -> Result<(), String> {
-    let herkunft = herkunft(base_url).ok_or_else(|| format!("{base_url} is not an address."))?;
-    if herkunft.starts_with("https://") {
+/// Unencrypted only to this machine: the client secret and every token go
+/// over the base address afterwards.
+pub fn require_secure_base(base_url: &str) -> Result<(), String> {
+    let origin = origin(base_url).ok_or_else(|| format!("{base_url} is not an address."))?;
+    if origin.starts_with("https://") {
         return Ok(());
     }
-    let wirt = herkunft.trim_start_matches("http://");
-    let wirt = wirt.rsplit_once(':').map_or(wirt, |(w, port)| {
+    let host = origin.trim_start_matches("http://");
+    let host = host.rsplit_once(':').map_or(host, |(h, port)| {
         if port.chars().all(|c| c.is_ascii_digit()) {
-            w
+            h
         } else {
-            wirt
+            host
         }
     });
-    if herkunft.starts_with("http://") && ["localhost", "127.0.0.1", "[::1]"].contains(&wirt) {
+    if origin.starts_with("http://") && ["localhost", "127.0.0.1", "[::1]"].contains(&host) {
         return Ok(());
     }
     Err(format!(
@@ -92,11 +92,12 @@ pub fn sichere_basis(base_url: &str) -> Result<(), String> {
     ))
 }
 
-/// Jeder Endpunkt im Steckbrief gehört zur selben Instanz wie die Basisadresse.
-/// Sonst könnte ein Steckbrief das Client-Secret an einen fremden Server lenken.
-fn gleiche_herkunft(base_url: &str, discovery: &Discovery) -> Result<(), String> {
-    let basis = herkunft(base_url);
-    for (name, adresse) in [
+/// Every endpoint in the discovery document belongs to the same instance as
+/// the base address. Otherwise a document could steer the client secret to a
+/// foreign server.
+fn require_same_origin(base_url: &str, discovery: &Discovery) -> Result<(), String> {
+    let base = origin(base_url);
+    for (name, address) in [
         ("mcp.url", &discovery.mcp.url),
         ("oauth.token_endpoint", &discovery.oauth.token_endpoint),
         (
@@ -108,9 +109,9 @@ fn gleiche_herkunft(base_url: &str, discovery: &Discovery) -> Result<(), String>
             &discovery.companion.provision_endpoint,
         ),
     ] {
-        if herkunft(adresse) != basis {
+        if origin(address) != base {
             return Err(format!(
-                "The discovery document of {base_url} sends {name} to {adresse} — another \
+                "The discovery document of {base_url} sends {name} to {address} — another \
                  instance. Stopped, so that no secret goes there."
             ));
         }
@@ -119,7 +120,7 @@ fn gleiche_herkunft(base_url: &str, discovery: &Discovery) -> Result<(), String>
 }
 
 pub fn fetch(base_url: &str) -> Result<Discovery, String> {
-    sichere_basis(base_url)?;
+    require_secure_base(base_url)?;
     let url = format!("{base_url}/.well-known/ai-brain");
 
     let response = ureq::get(&url)
@@ -145,7 +146,7 @@ pub fn fetch(base_url: &str) -> Result<Discovery, String> {
         ));
     }
 
-    gleiche_herkunft(base_url, &discovery)?;
+    require_same_origin(base_url, &discovery)?;
 
     Ok(discovery)
 }
@@ -153,27 +154,27 @@ pub fn fetch(base_url: &str) -> Result<Discovery, String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn klartext_nur_zum_eigenen_rechner() {
-        assert!(super::sichere_basis("https://brain.example.com").is_ok());
-        assert!(super::sichere_basis("http://localhost:8000").is_ok());
-        assert!(super::sichere_basis("http://127.0.0.1").is_ok());
-        assert!(super::sichere_basis("http://brain.example.com").is_err());
-        assert!(super::sichere_basis("http://localhost.evil.example").is_err());
+    fn plain_http_only_to_this_machine() {
+        assert!(super::require_secure_base("https://brain.example.com").is_ok());
+        assert!(super::require_secure_base("http://localhost:8000").is_ok());
+        assert!(super::require_secure_base("http://127.0.0.1").is_ok());
+        assert!(super::require_secure_base("http://brain.example.com").is_err());
+        assert!(super::require_secure_base("http://localhost.evil.example").is_err());
     }
 
     #[test]
-    fn die_herkunft_vergleicht_schema_wirt_und_port() {
+    fn origin_compares_scheme_host_and_port() {
         assert_eq!(
-            super::herkunft("https://Brain.example.com/mcp/brain"),
-            super::herkunft("https://brain.example.com")
+            super::origin("https://Brain.example.com/mcp/brain"),
+            super::origin("https://brain.example.com")
         );
         assert_ne!(
-            super::herkunft("https://brain.example.com.evil.test/oauth"),
-            super::herkunft("https://brain.example.com")
+            super::origin("https://brain.example.com.evil.test/oauth"),
+            super::origin("https://brain.example.com")
         );
         assert_ne!(
-            super::herkunft("https://brain.example.com:8443/x"),
-            super::herkunft("https://brain.example.com")
+            super::origin("https://brain.example.com:8443/x"),
+            super::origin("https://brain.example.com")
         );
     }
 }

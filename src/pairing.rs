@@ -1,10 +1,10 @@
-//! Kopplung über den Device Authorization Grant (RFC 8628).
+//! Pairing via the Device Authorization Grant (RFC 8628).
 //!
-//! Der Grant ist hier nur der **Kanal**. Was am Ende herauskommt, ist nicht der
-//! Zugangstoken, sondern ein eigener Gerätezugang: eigene Client-ID, eigenes
-//! Secret, Besitzer ist der Mensch, der im Browser bestätigt hat. Erst dadurch
-//! bleibt die Zurechnung pro Gerät erhalten — ein geteilter Token für alle
-//! ai-brain-harnesss würde genau die Unterscheidung einebnen, um die es geht.
+//! The grant is only the **channel** here. What comes out at the end is not
+//! the access token but a device access of its own: its own client id, its own
+//! secret, owned by the person who confirmed in the browser. Only that keeps
+//! attribution per device — one shared token for every harness would flatten
+//! exactly the distinction this is about.
 
 use crate::config::{self, Connection};
 use crate::discovery;
@@ -57,7 +57,7 @@ pub fn connect(args: &[String]) -> Result<(), String> {
     let mut domain: Option<String> = None;
     let mut device_name: Option<String> = None;
     let mut configure_claude = true;
-    let mut noch_einer = false;
+    let mut another = false;
     let mut browser = true;
 
     let mut i = 0;
@@ -71,7 +71,7 @@ pub fn connect(args: &[String]) -> Result<(), String> {
                         .clone(),
                 );
             }
-            "--neu" => noch_einer = true,
+            "--neu" => another = true,
             "--no-claude-config" => configure_claude = false,
             "--kein-browser" => browser = false,
             other if other.starts_with("--") => {
@@ -82,28 +82,26 @@ pub fn connect(args: &[String]) -> Result<(), String> {
         i += 1;
     }
 
-    // Schon verbunden? Dann ist ein zweiter Lauf fast immer ein Versehen.
+    // Connected already? Then a second run is almost always a mistake.
     //
-    // Er wuerde naemlich nicht die bestehende Verbindung erneuern, sondern einen
-    // ZWEITEN Geraetezugang anlegen: derselbe Rechner staende zweimal unter
-    // „Meine Geraete", der neue startet mit der Grundausstattung statt der
-    // gepflegten Auswahl, und die Zeiterfassung verteilt sich auf zwei Namen —
-    // `started_by` ist der Geraetename.
+    // It would not renew the existing connection but create a SECOND device
+    // access: the same machine would show up twice under "My devices", the new
+    // one starts with the defaults instead of the curated selection, and time
+    // tracking splits across two names — `started_by` is the device name.
     //
-    // Der haeufigste Weg dorthin: Das Installationsskript riet frueher auch beim
-    // blossen Update zu `connect`. Ein Update braucht das nicht; der Austausch
-    // des Programms laesst die Verbindung unberuehrt.
-    if !noch_einer {
-        if let Ok(vorhanden) = config::load() {
-            // Einrueckung ausdruecklich im Text: `main` stellt "Fehler: " voran,
-            // und eine Zeilenfortsetzung im Quelltext wuerde die fuehrenden
-            // Leerzeichen schlucken.
+    // The usual way there: running `connect` again after an update. An update
+    // does not need it; replacing the program leaves the connection alone.
+    if !another {
+        if let Ok(existing) = config::load() {
+            // Indentation spelled out in the text: `main` puts an error prefix
+            // in front, and a line continuation in the source would swallow
+            // the leading spaces.
             let z = "\n           ";
 
             return Err([
                 "This machine is connected already.".to_string(),
-                format!("{z}Instance : {}", vorhanden.base_url),
-                format!("{z}Device   : {}", vorhanden.device_name),
+                format!("{z}Instance : {}", existing.base_url),
+                format!("{z}Device   : {}", existing.device_name),
                 z.to_string(),
                 format!("{z}For an update, replacing the program is enough — the connection"),
                 format!("{z}stays. Carry on with:"),
@@ -122,12 +120,12 @@ pub fn connect(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Kam das Programm vom Installationsskript einer Instanz, steht deren
-    // Adresse schon fest — dann braucht `connect` kein Argument. Genau dafuer
-    // liefert die Instanz das Skript selbst aus.
+    // If the program came from an instance's install script, its address is
+    // known already — then `connect` needs no argument. That is why the
+    // instance serves the script itself.
     let domain = match domain {
         Some(d) => d,
-        None => gemerkte_instanz().ok_or_else(|| {
+        None => remembered_instance().ok_or_else(|| {
             "Which instance? Example:\n  ai-brain-harness connect brain.example.com\n\n             If the program came from an instance, its address is in\n             ~/.config/ai-brain-harness/instanz — it is not there."
                 .to_string()
         })?,
@@ -154,29 +152,29 @@ pub fn connect(args: &[String]) -> Result<(), String> {
         &instance.mcp.scope,
     )?;
 
-    let adresse = device
+    let address = device
         .verification_uri_complete
         .as_deref()
         .unwrap_or(&device.verification_uri);
 
-    // ## Code ZUERST, Browser danach
+    // ## Code FIRST, browser after
     //
-    // Die Reihenfolge ist nicht Geschmack. Ein Browser, der aufgeht, nimmt
-    // den Fokus — wer dann den Code sucht, muss das Terminal zurückholen.
-    // Steht er vorher da, hat man ihn gelesen, bevor das Fenster kommt.
+    // The order is not taste. A browser that opens takes the focus — whoever
+    // then looks for the code has to bring the terminal back. Printed before,
+    // it has been read before the window comes.
     //
-    // Und er steht **immer** da, auch wenn der Browser aufgeht: `xdg-open`
-    // liefert auf manchen Systemen 0 und tut nichts. Auf diesen Rückgabewert
-    // zu bauen hiesse, jemanden auf ein Fenster warten zu lassen, das nicht
-    // kommt — während die Angabe, die er braucht, ungelesen vor ihm steht.
+    // And it is printed **always**, even when the browser opens: `xdg-open`
+    // returns 0 on some systems and does nothing. Relying on that exit code
+    // would leave someone waiting for a window that never comes, while the
+    // detail they need sits unread in front of them.
     println!();
     println!("  Your code:  {}", device.user_code);
     println!();
     println!("  Confirm it at:");
-    println!("  {adresse}");
+    println!("  {address}");
 
-    if browser && browser_sinnvoll() {
-        if ai_brain_plattform::oeffnen::jetzt(adresse) {
+    if browser && browser_makes_sense() {
+        if ai_brain_plattform::oeffnen::jetzt(address) {
             println!();
             println!("  (Browser opened — if none shows up, use the address above.)");
         } else {
@@ -234,11 +232,11 @@ pub fn connect(args: &[String]) -> Result<(), String> {
                     path.display()
                 );
 
-                // Codex bringt `codex mcp add` mit und kennt sein TOML-Format
-                // selbst — besser, als die config.toml von Hand zu schreiben.
-                // Fehlt Codex, ist das kein Fehler, sondern der Normalfall.
+                // Codex ships `codex mcp add` and knows its own TOML format —
+                // better than writing config.toml by hand. Codex missing is not
+                // an error but the normal case.
                 match config::write_codex_config() {
-                    Ok(Some(stand)) => println!("  Codex          : {}", stand.wort()),
+                    Ok(Some(state)) => println!("  Codex          : {}", state.wort()),
                     Ok(None) => {}
                     Err(err) => eprintln!("  Codex          : not registered ({err})"),
                 }
@@ -247,9 +245,9 @@ pub fn connect(args: &[String]) -> Result<(), String> {
                 println!("Restart your tools, then the commands are there.");
             }
             Err(err) => {
-                // Kein Abbruch: die Kopplung ist gelungen und gespeichert. Nur
-                // der bequeme Teil hat gehakt — das darf den Nutzer nicht um
-                // das Ergebnis bringen.
+                // No abort: the pairing worked and is stored. Only the
+                // convenience part failed — that must not cost the user the
+                // result.
                 eprintln!();
                 eprintln!("Note: Claude Code configuration not changed ({err}).");
                 eprintln!("Add the MCP server \"ai-brain\" by hand, command: ai-brain-harness mcp");
@@ -264,15 +262,14 @@ pub fn connect(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Lohnt es, hier einen Browser zu öffnen?
+/// Is it worth opening a browser here?
 ///
-/// Unter macOS und Windows gibt es immer eine Oberfläche. Unter Linux nicht:
-/// Auf einem Server über ssh würde `xdg-open` entweder scheitern oder — was
-/// schlimmer ist — einen Textbrowser in dieselbe Sitzung starten und die
-/// Ausgabe übernehmen, in der gerade der Code steht.
+/// macOS and Windows always have a desktop. Linux does not: on a server over
+/// ssh, `xdg-open` would either fail or — worse — start a text browser in the
+/// same session and take over the output that shows the code.
 ///
-/// Gefragt wird deshalb nach einer Anzeige, nicht nach dem Betriebssystem.
-fn browser_sinnvoll() -> bool {
+/// So the question is whether there is a display, not which OS this is.
+fn browser_makes_sense() -> bool {
     if cfg!(target_os = "macos") || cfg!(windows) {
         return true;
     }
@@ -331,23 +328,22 @@ fn poll_for_token(
                 return Ok(token.access_token);
             }
             Err(ureq::Error::Status(code, response)) => {
-                // Erst als Text lesen: ist es kein JSON (eine HTML-Fehlerseite
-                // des Proxys, ein 500), sind Code und Anfang des Rumpfs das
-                // Einzige, womit sich die Ursache finden lässt.
+                // Read as text first: if it is not JSON (a proxy's HTML error
+                // page, a 500), status code and the start of the body are all
+                // there is to find the cause with.
                 let text = response.into_string().unwrap_or_default();
                 let err: OAuthError = serde_json::from_str(&text).map_err(|_| {
-                    let anfang: String = text.chars().take(200).collect();
-                    format!("Error answer (HTTP {code}) is not JSON: {}", anfang.trim())
+                    let start: String = text.chars().take(200).collect();
+                    format!("Error answer (HTTP {code}) is not JSON: {}", start.trim())
                 })?;
 
                 match err.error.as_str() {
-                    // Der Normalfall, solange niemand bestätigt hat.
-                    "authorization_pending" => continue,
-                    // Der Server bittet um mehr Geduld — RFC 8628 verlangt,
-                    // das Intervall dauerhaft zu erhöhen, nicht nur einmal.
+                    // The normal case as long as nobody has confirmed.
+                    "authorization_pending" => {}
+                    // The server asks for more patience — RFC 8628 requires
+                    // raising the interval for good, not just once.
                     "slow_down" => {
                         wait += Duration::from_secs(5);
-                        continue;
                     }
                     "access_denied" => {
                         return Err("The pairing was declined in the browser.".to_string());
@@ -386,29 +382,29 @@ fn provision(
         .map_err(|e| format!("The provisioning answer cannot be read: {e}"))
 }
 
-/// Die Adresse, die das Installationsskript der Instanz hinterlassen hat.
+/// The address the instance's install script left behind.
 ///
-/// Wer `curl -fsSL https://brain.example.com/install.sh | sh` ausfuehrt, hat
-/// die Instanz bereits genannt — sie dann noch einmal eintippen zu muessen
-/// waere eine ueberfluessige Gelegenheit, sich zu vertippen.
-fn gemerkte_instanz() -> Option<String> {
-    let pfad = crate::config::config_dir().ok()?.join("instanz");
-    let inhalt = std::fs::read_to_string(pfad).ok()?;
-    let adresse = inhalt.trim().to_string();
+/// Whoever runs `curl -fsSL https://brain.example.com/install.sh | sh` has
+/// named the instance already — typing it again would be a needless chance to
+/// mistype it.
+fn remembered_instance() -> Option<String> {
+    let path = crate::config::config_dir().ok()?.join("instanz");
+    let content = std::fs::read_to_string(path).ok()?;
+    let address = content.trim().to_string();
 
-    if adresse.is_empty() {
+    if address.is_empty() {
         None
     } else {
-        Some(adresse)
+        Some(address)
     }
 }
 
-/// Standard-Gerätename: `konto@rechner`.
+/// Default device name: `account@machine`.
 ///
-/// Der blanke Hostname reicht nicht. Zwei Konten auf derselben Maschine
-/// erzeugen sonst zwei Einträge mit identischem Namen — und weil dieser Name
-/// in der Zeitstatistik als `started_by` erscheint, wäre die Auswertung pro
-/// Gerät damit wertlos. Genau das ist beim ersten Feldtest passiert.
+/// The bare hostname is not enough. Two accounts on the same machine would
+/// otherwise create two entries with the same name — and since that name
+/// shows up as `started_by` in the time statistics, per-device numbers would
+/// be worthless.
 fn default_device_name() -> String {
     let host = gethostname::gethostname().to_string_lossy().to_string();
 
@@ -427,8 +423,8 @@ fn platform_label() -> String {
     format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-/// ureq packt den Antworttext bei Statusfehlern in die Response — ohne das
-/// Auslesen sieht der Nutzer nur „400 Bad Request" und weiß nichts.
+/// On status errors ureq puts the body into the response — without reading
+/// it the user only sees "400 Bad Request" and learns nothing.
 fn describe(error: ureq::Error) -> String {
     match error {
         ureq::Error::Status(code, response) => {
@@ -441,6 +437,6 @@ fn describe(error: ureq::Error) -> String {
                 format!("HTTP {code} — {trimmed}")
             }
         }
-        other => other.to_string(),
+        other @ ureq::Error::Transport(_) => other.to_string(),
     }
 }

@@ -1,41 +1,38 @@
-//! Der Einrichtungsassistent: ein Befehl, danach läuft alles.
+//! The setup assistant: one command, then everything runs.
 //!
-//! ## Warum der Ablauf hier steht und nicht im Installationsskript
+//! ## Why the flow lives here and not in the install script
 //!
-//! Die Frage ist nicht theoretisch — sie hat eine Zahl. Am 27.10.2026 kamen
-//! zwei Fragen dazu (Tray, Leitungsdienst), und sie stehen seitdem in **drei**
-//! Dateien: dem `install.sh` dieses Repositories und den beiden Skripten, die
-//! AI Brain erzeugt (`install.sh` und `install.ps1`, als Heredoc in PHP). Das
-//! sind sechs Frageblöcke für zwei Fragen.
+//! Every setup question used to live in **three** files: this repository's
+//! `install.sh` and the two scripts AI Brain generates (`install.sh` and
+//! `install.ps1`, as heredocs in PHP). Two questions meant six question
+//! blocks.
 //!
-//! Zwei davon stecken in PHP-Zeichenketten, die kein Werkzeug prüft: kein
-//! `shellcheck`, kein Compiler, kein Test. Ein Tippfehler dort fällt erst dem
-//! auf, der installiert — und der installiert gerade.
+//! Two of those sit in PHP strings that no tool checks: no `shellcheck`, no
+//! compiler, no test. A typo there is only noticed by whoever installs — while
+//! they are installing.
 //!
-//! Hier ist es eine Fassung, auf allen drei Plattformen dieselbe, mit Tests.
-//! Die Skripte holen das Programm und rufen diesen Befehl.
+//! Here it is one version, the same on all three platforms, with tests. The
+//! scripts fetch the program and call this command.
 //!
-//! ## Was abbricht und was weiterläuft
+//! ## What aborts and what carries on
 //!
-//! Nur **Schritt 1 ist tödlich**: Ohne Verbindung hat kein weiterer Schritt
-//! einen Sinn. Alles danach meldet seinen Fehlschlag und macht weiter.
+//! Only **step 1 is fatal**: without a connection no later step makes sense.
+//! Everything after it reports its failure and carries on.
 //!
-//! Das ist Absicht und nicht Nachlässigkeit. Ein Rechner, auf dem der Abgleich
-//! am Netz scheiterte, der MCP-Eintrag aber sitzt, ist brauchbar — und die
-//! Zusammenfassung sagt, was fehlt. Ein Assistent, der bei Schritt 2 anhält,
-//! lässt jemanden mit der Frage zurück, was von den fünf Schritten eigentlich
-//! schon passiert ist.
+//! That is on purpose. A machine where the sync failed on the network but the
+//! MCP entry is in place is usable — and the summary says what is missing. An
+//! assistant that stops at step 2 leaves someone wondering which of the five
+//! steps already happened.
 //!
-//! ## Die Zusammenfassung MISST
+//! ## The summary MEASURES
 //!
-//! Jede Zeile am Ende kommt aus dem Nachlesen, nicht aus „wir haben es
-//! versucht". Der Unterschied ist derselbe, der heute zweimal wehgetan hat:
-//! Eine Anzeige, die ihren eigenen Vorsatz wiedergibt, ist technisch richtig
-//! und beantwortet nichts.
+//! Every line at the end comes from reading back, not from "we tried". A
+//! display that repeats its own intention is technically right and answers
+//! nothing.
 
 use crate::{config, erinnerungen, leitung, neustart, pairing, select, sync};
 
-const HILFE: &str = "\
+const HELP: &str = "\
 Sets this machine up completely for AI Brain — in one command.
 
 Usage:
@@ -65,63 +62,63 @@ Step 4 writes, but overwrites nothing: what was changed both here and there
 since the last sync stays as it is, nothing is ever deleted.
 ";
 
-/// Was der Assistent am Ende berichtet. Jedes Feld ist eine Messung.
+/// What the assistant reports at the end. Every field is a measurement.
 #[derive(Default)]
-struct Bericht {
-    verbindung: Option<String>,
-    abgleich: String,
+struct Report {
+    connection: Option<String>,
+    sync: String,
     claude: String,
     codex: String,
     pi: String,
     imkr: String,
-    erinnerungen: String,
-    leitung: String,
+    memories: String,
+    relay: String,
     tray: String,
-    /// Was mit den LAUFENDEN Prozessen geschah.
-    aufgefrischt: Vec<(&'static str, neustart::Lage)>,
+    /// What happened to the RUNNING processes.
+    refreshed: Vec<(&'static str, neustart::Lage)>,
 }
 
-struct Wunsch {
-    fragen: bool,
-    /// Nur die laufenden Programme auffrischen, sonst nichts.
-    nur_auffrischen: bool,
-    dienst: bool,
+struct Wish {
+    ask: bool,
+    /// Only refresh the running programs, nothing else.
+    refresh_only: bool,
+    service: bool,
     tray: bool,
     browser: bool,
-    instanz: Option<String>,
-    geraet: Option<String>,
+    instance: Option<String>,
+    device: Option<String>,
 }
 
-/// Die Befehlszeile lesen. Rein, damit die Vorgaben ohne Lauf prüfbar sind.
-fn gelesen(args: &[String]) -> Result<Wunsch, String> {
-    let mut w = Wunsch {
-        fragen: true,
-        nur_auffrischen: false,
-        dienst: true,
+/// Read the command line. Pure, so the defaults can be checked without a run.
+fn parse(args: &[String]) -> Result<Wish, String> {
+    let mut w = Wish {
+        ask: true,
+        refresh_only: false,
+        service: true,
         tray: true,
         browser: true,
-        instanz: None,
-        geraet: None,
+        instance: None,
+        device: None,
     };
 
     let mut i = 0;
 
     while i < args.len() {
         match args[i].as_str() {
-            "--ja" => w.fragen = false,
-            "--kein-dienst" => w.dienst = false,
+            "--ja" => w.ask = false,
+            "--kein-dienst" => w.service = false,
             "--kein-tray" => w.tray = false,
             "--kein-browser" => w.browser = false,
-            "--nur-auffrischen" => w.nur_auffrischen = true,
+            "--nur-auffrischen" => w.refresh_only = true,
             "--instanz" => {
                 i += 1;
-                w.instanz = Some(args.get(i).ok_or("--instance needs an address.")?.clone());
+                w.instance = Some(args.get(i).ok_or("--instance needs an address.")?.clone());
             }
             "--geraet" | "--gerät" => {
                 i += 1;
-                w.geraet = Some(args.get(i).ok_or("--device needs a name.")?.clone());
+                w.device = Some(args.get(i).ok_or("--device needs a name.")?.clone());
             }
-            anders => return Err(format!("Unknown: {anders}\n\n{HILFE}")),
+            other => return Err(format!("Unknown: {other}\n\n{HELP}")),
         }
 
         i += 1;
@@ -135,99 +132,96 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         .iter()
         .any(|a| a == "--help" || a == "-h" || a == "help")
     {
-        print!("{HILFE}");
+        print!("{HELP}");
         return Ok(());
     }
 
-    let wunsch = gelesen(args)?;
-    let mut bericht = Bericht::default();
+    let wish = parse(args)?;
+    let mut report = Report::default();
 
-    // ## Nur auffrischen
+    // ## Refresh only
     //
-    // Der kurze Weg nach einem Update: Was läuft, auf die Fassung bringen,
-    // die auf der Platte liegt — und sonst nichts. Kein Verbinden, kein
-    // Abgleich, keine Einträge.
+    // The short path after an update: bring what runs up to the version on
+    // disk — and nothing else. No connecting, no sync, no entries.
     //
-    // Es gibt ihn aus zwei Gründen. Erstens braucht jemand, bei dem der
-    // Neustart im vollen Lauf schiefging, einen zweiten Versuch, der nicht
-    // fünf Minuten dauert. Zweitens ist dieser Schritt damit **für sich**
-    // prüfbar: Sonst hinge die einzige Probe an einem Lauf, der eine
-    // Verbindung ins Netz braucht.
-    if wunsch.nur_auffrischen {
+    // It exists for two reasons. First, someone whose restart failed in the
+    // full run needs a second try that does not take five minutes. Second,
+    // this step can be checked **on its own**: otherwise the only test would
+    // hang on a run that needs a network connection.
+    if wish.refresh_only {
         println!("── Refresh running programs");
         println!();
-        auffrischen(&mut bericht);
+        refresh(&mut report);
         println!();
 
-        for (was, lage) in &bericht.aufgefrischt {
-            println!("  {was:<22}: {}", lage.wort());
+        for (what, state) in &report.refreshed {
+            println!("  {what:<22}: {}", state.wort());
         }
 
         println!();
-        raten(&bericht);
+        advise(&report);
 
         return Ok(());
     }
 
-    schritt(1, "Connection");
-    verbinden(&wunsch, &mut bericht)?;
+    step(1, "Connection");
+    connect(&wish, &mut report)?;
 
-    schritt(2, "Sync skills, agents and MCP servers");
-    abgleichen(&mut bericht);
+    step(2, "Sync skills, agents and MCP servers");
+    sync_selection(&mut report);
 
-    schritt(3, "MCP entry in the tools");
+    step(3, "MCP entry in the tools");
 
-    // Der Riegel steht VOR Schritt 3 und bricht nicht ab: Die Verbindung und
-    // der Abgleich sind da, und die Zusammenfassung soll sagen, was fehlt.
-    // Siehe {@link config::riegel_bauverzeichnis} für den Vorfall dahinter.
+    // The guard sits BEFORE step 3 and does not abort: connection and sync
+    // are done, and the summary should say what is missing. See
+    // `config::riegel_bauverzeichnis` for the reason behind it.
     match config::riegel_bauverzeichnis() {
-        Ok(()) => werkzeuge(&mut bericht),
-        Err(grund) => {
-            println!("{grund}");
+        Ok(()) => tools(&mut report),
+        Err(reason) => {
+            println!("{reason}");
 
-            let hinweis = "skipped (running from the build directory)".to_string();
+            let note = "skipped (running from the build directory)".to_string();
 
-            bericht.claude = hinweis.clone();
-            bericht.codex = hinweis.clone();
-            bericht.pi = hinweis.clone();
-            bericht.imkr = hinweis;
+            report.claude = note.clone();
+            report.codex = note.clone();
+            report.pi = note.clone();
+            report.imkr = note;
         }
     }
 
-    schritt(4, "Memories");
-    bericht.erinnerungen = erinnerungen_abgleichen();
+    step(4, "Memories");
+    report.memories = sync_memories();
 
-    schritt(5, "Relay and tray");
-    leitung_und_leiste(&wunsch, &mut bericht);
+    step(5, "Relay and tray");
+    relay_and_tray(&wish, &mut report);
 
-    zusammenfassen(&bericht);
+    summarize(&report);
 
     Ok(())
 }
 
-fn schritt(nummer: u8, was: &str) {
+fn step(number: u8, what: &str) {
     println!();
-    println!("── Step {nummer}/5 · {was}");
+    println!("── Step {number}/5 · {what}");
     println!();
 }
 
-/// Schritt 1. Der einzige, der abbricht.
-fn verbinden(wunsch: &Wunsch, bericht: &mut Bericht) -> Result<(), String> {
-    // Schon verbunden ist der Normalfall bei einem Update — und ein zweiter
-    // `connect` würde nicht erneuern, sondern einen ZWEITEN Gerätezugang
-    // anlegen: derselbe Rechner zweimal unter „Meine Geräte", der neue mit
-    // der Grundausstattung statt der gepflegten Auswahl, und die
-    // Zeiterfassung auf zwei Namen.
-    if let Ok(vorhanden) = config::load() {
+/// Step 1. The only one that aborts.
+fn connect(wish: &Wish, report: &mut Report) -> Result<(), String> {
+    // Already connected is the normal case on an update — and a second
+    // `connect` would not renew but create a SECOND device access: the same
+    // machine twice under "My devices", the new one with the default set
+    // instead of the curated choice, and time tracking under two names.
+    if let Ok(existing) = config::load() {
         println!(
             "Connected already to {} as \"{}\" — skipped.",
-            vorhanden.base_url, vorhanden.device_name
+            existing.base_url, existing.device_name
         );
         println!("Pairing again is a step of its own: first `disconnect`, then `connect`.");
 
-        bericht.verbindung = Some(format!(
+        report.connection = Some(format!(
             "{} as \"{}\", belongs to {}",
-            vorhanden.base_url, vorhanden.device_name, vorhanden.owner
+            existing.base_url, existing.device_name, existing.owner
         ));
 
         return Ok(());
@@ -235,120 +229,119 @@ fn verbinden(wunsch: &Wunsch, bericht: &mut Bericht) -> Result<(), String> {
 
     let mut args: Vec<String> = Vec::new();
 
-    if let Some(adresse) = &wunsch.instanz {
-        args.push(adresse.clone());
+    if let Some(address) = &wish.instance {
+        args.push(address.clone());
     }
 
-    if let Some(name) = &wunsch.geraet {
+    if let Some(name) = &wish.device {
         args.push("--name".to_string());
         args.push(name.clone());
     }
 
-    if !wunsch.browser {
+    if !wish.browser {
         args.push("--kein-browser".to_string());
     }
 
     pairing::connect(&args)?;
 
-    let neu = config::load()?;
+    let new = config::load()?;
 
-    bericht.verbindung = Some(format!(
+    report.connection = Some(format!(
         "{} as \"{}\", belongs to {}",
-        neu.base_url, neu.device_name, neu.owner
+        new.base_url, new.device_name, new.owner
     ));
 
     Ok(())
 }
 
-/// Schritt 2. Zeigen, was ausgewählt ist — und dann holen.
+/// Step 2. Show what is chosen — then fetch it.
 ///
-/// **Kein interaktives `select`.** Es wäre der naheliegende Schritt („lass ihn
-/// auswählen, was er will"), und es wäre falsch: Ein Assistent, der in eine
-/// Auswahlmaske springt, ist nicht mehr „ein Befehl, danach läuft alles".
-/// Stattdessen `select --zeigen` — dieselbe Auskunft ohne Rückfrage — und der
-/// Hinweis, wie man sie ändert.
+/// **No interactive `select`.** It would be the obvious step ("let them pick
+/// what they want"), and it would be wrong: an assistant that jumps into a
+/// selection screen is no longer "one command, then everything runs".
+/// Instead `select --zeigen` — the same information without a question — and
+/// a hint how to change it.
 ///
-/// `sync --apply --ja` heisst: anwenden ja, aber nichts überschreiben und
-/// nichts entfernen. Ein Assistent, der beim Einrichten lokale Änderungen
-/// überschreibt, ist einer, den man einmal benutzt.
-fn abgleichen(bericht: &mut Bericht) {
-    if let Err(grund) = select::run(&["--zeigen".to_string()]) {
-        println!("Cannot read the choice: {grund}");
+/// `sync --apply --ja` means: apply, but overwrite nothing and remove
+/// nothing. An assistant that overwrites local changes during setup is one
+/// you use once.
+fn sync_selection(report: &mut Report) {
+    if let Err(reason) = select::run(&["--zeigen".to_string()]) {
+        println!("Cannot read the choice: {reason}");
     }
 
     println!();
 
     let args = ["--apply".to_string(), "--ja".to_string()];
 
-    bericht.abgleich = match sync::run(&args) {
+    report.sync = match sync::run(&args) {
         Ok(()) => "applied (nothing overwritten, nothing removed)".to_string(),
-        Err(grund) => format!("not synced: {}", kurz(&grund)),
+        Err(reason) => format!("not synced: {}", short(&reason)),
     };
 
     println!();
     println!("To change the choice later:  ai-brain-harness select");
 }
 
-/// Schritt 3. Die Reihenfolge ist nicht beliebig: `imkr account sync` verteilt
-/// AUS `~/.claude.json`, muss also nach dem Schreiben kommen.
-fn werkzeuge(bericht: &mut Bericht) {
-    // VOR dem Schreiben gefragt, sonst ist die Antwort immer „ja".
-    // Geschrieben wird trotzdem in jedem Fall: Das Schreiben raeumt auch alte
-    // Schluessel weg, und das soll ein zweiter Lauf nachholen koennen.
-    let claude_vorher = config::claude_eintrag_genau();
+/// Step 3. The order matters: `imkr account sync` spreads FROM
+/// `~/.claude.json`, so it has to come after the write.
+fn tools(report: &mut Report) {
+    // Asked BEFORE writing, or the answer is always "yes". The write happens
+    // either way: it also clears out old keys, and a second run should be
+    // able to catch up on that.
+    let claude_before = config::claude_eintrag_genau();
 
-    bericht.claude = match config::write_claude_config_mit_bericht() {
-        Ok((pfad, geraeumt)) => {
-            println!("Claude Code   : {}", pfad.display());
+    report.claude = match config::write_claude_config_mit_bericht() {
+        Ok((path, removed)) => {
+            println!("Claude Code   : {}", path.display());
 
-            for schluessel in &geraeumt {
-                println!("                old entry \"{schluessel}\" removed");
+            for key in &removed {
+                println!("                old entry \"{key}\" removed");
             }
 
-            // Nachgelesen, nicht behauptet.
+            // Read back, not claimed.
             if !config::claude_hat_eintrag() {
                 "written, but not found again — please check".to_string()
-            } else if claude_vorher {
-                format!("unchanged in {}", pfad.display())
+            } else if claude_before {
+                format!("unchanged in {}", path.display())
             } else {
-                format!("registered in {}", pfad.display())
+                format!("registered in {}", path.display())
             }
         }
-        Err(grund) => {
-            println!("Claude Code   : {grund}");
-            format!("not registered: {}", kurz(&grund))
+        Err(reason) => {
+            println!("Claude Code   : {reason}");
+            format!("not registered: {}", short(&reason))
         }
     };
 
-    bericht.codex = melden("Codex         ", config::write_codex_config());
-    bericht.pi = melden("pi            ", config::write_pi_config());
+    report.codex = entry_line("Codex         ", config::write_codex_config());
+    report.pi = entry_line("pi            ", config::write_pi_config());
 
-    // Eigene Meldung, nicht `melden`: Dort hiesse es „Eintrag angelegt", und
-    // das ist hier falsch. `imkr account sync` legt keinen Eintrag an — es
-    // VERTEILT den aus `~/.claude.json` in die Konten. Beim ersten Durchlauf
-    // der Probe stand genau das da („Eintrag ai-brain angelegt"), obwohl es
-    // gar keine Konten gab. Eine Zeile, die mehr behauptet als geschah, ist
-    // schlimmer als keine.
-    bericht.imkr = match config::imkr_konten_versorgen() {
+    // A message of its own, not `entry_line`: that would say "entry created",
+    // which is wrong here. `imkr account sync` creates no entry — it SPREADS
+    // the one from `~/.claude.json` into the accounts, and there may be no
+    // accounts at all. A line that claims more than happened is worse than
+    // none.
+    report.imkr = match config::imkr_konten_versorgen() {
         Ok(Some(_)) => {
             println!("imkr accounts : spread through \"imkr account sync\"");
 
-            // NACH dem Verteilen nachlesen, nicht davor — sonst prüfte man
-            // den Stand, den man gerade ändern wollte.
+            // Read back AFTER spreading, not before — otherwise one would
+            // check the state one just meant to change.
             //
-            // `None` heisst „keine Auskunft": imkr vor v0.21.76 kennt
-            // `account ls --json` nicht. Das ist etwas anderes als „keine
-            // Konten", und die Zeile sagt beides getrennt.
+            // `None` means "no information": older imkr does not know
+            // `account ls --json`. That is different from "no accounts", and
+            // the line says the two apart.
             match config::imkr_konten_stand() {
-                Some(konten) if konten.is_empty() => {
+                Some(accounts) if accounts.is_empty() => {
                     println!("                no claude accounts");
                     "spread, no claude accounts".to_string()
                 }
-                Some(konten) => {
-                    for (name, drin) in &konten {
+                Some(accounts) => {
+                    for (name, present) in &accounts {
                         println!(
                             "                {name}: {}",
-                            if *drin {
+                            if *present {
                                 "entry there"
                             } else {
                                 "entry MISSING"
@@ -356,19 +349,19 @@ fn werkzeuge(bericht: &mut Bericht) {
                         );
                     }
 
-                    let fehlen: Vec<&str> = konten
+                    let missing: Vec<&str> = accounts
                         .iter()
-                        .filter(|(_, drin)| !drin)
+                        .filter(|(_, present)| !present)
                         .map(|(n, _)| n.as_str())
                         .collect();
 
-                    if fehlen.is_empty() {
-                        format!("{}, entry everywhere", konten_wort(konten.len()))
+                    if missing.is_empty() {
+                        format!("{}, entry everywhere", accounts_word(accounts.len()))
                     } else {
                         format!(
                             "{}, entry missing in: {}",
-                            konten_wort(konten.len()),
-                            fehlen.join(", ")
+                            accounts_word(accounts.len()),
+                            missing.join(", ")
                         )
                     }
                 }
@@ -382,51 +375,50 @@ fn werkzeuge(bericht: &mut Bericht) {
             println!("imkr accounts : imkr not installed, skipped");
             "imkr not installed".to_string()
         }
-        Err(grund) => {
-            println!("imkr accounts : {grund}");
-            format!("not spread: {}", kurz(&grund))
+        Err(reason) => {
+            println!("imkr accounts : {reason}");
+            format!("not spread: {}", short(&reason))
         }
     };
 }
 
-/// Schritt 4. Das Gedaechtnis abgleichen — und zwar ANWENDEN.
+/// Step 4. Sync the memory — and APPLY it.
 ///
-/// ## Warum angewendet wird und nicht nur angesehen
+/// ## Why it is applied and not only shown
 ///
-/// Bis v0.5.0 lief hier ein Trockenlauf, und die Zusammenfassung sagte
-/// trotzdem „abgeglichen". Zwei Wege standen offen: ehrlich
-/// melden, oder anwenden. Es ist anwenden, weil der Auftrag „ein Befehl,
-/// danach läuft alles" lautet — und weil `--apply` **ohne** eine
-/// Konfliktseite nachweisbar nichts verliert:
+/// A dry run here once led to a summary that said "synced" anyway. The
+/// choice was to report honestly or to apply. It applies, because the promise
+/// is "one command, then everything runs" — and because `--apply` **without**
+/// a conflict side provably loses nothing:
 ///
-/// - Eine Datei, die hier anders ist als beim letzten Abgleich, gilt als
-///   hiesige Änderung und geht NACH AI Brain — sie wird nicht überschrieben.
-/// - Geschrieben wird hier nur, was es hier nicht gibt oder was sich seit dem
-///   letzten Abgleich ausschliesslich DORT geändert hat.
-/// - Beidseitig Geändertes bleibt unangetastet; dafür braucht es
-///   ausdrücklich `--hier-gewinnt` oder `--dort-gewinnt`.
-/// - Gelöscht wird nie, auf keiner Seite.
+/// - A file that differs here from the last sync counts as a local change and
+///   goes TO AI Brain — it is not overwritten.
+/// - Only what does not exist here, or changed only THERE since the last
+///   sync, is written here.
+/// - What changed on both sides stays untouched; that takes an explicit
+///   `--hier-gewinnt` or `--dort-gewinnt`.
+/// - Nothing is ever deleted, on either side.
 ///
-/// Der Fall ohne gemerkten Stand ist der strengste: Dort gilt jede Abweichung
-/// als Konflikt, und ein Konflikt wird nicht angefasst. Genau das macht den
-/// ersten Lauf auf einem fremden Rechner harmlos.
+/// Without a remembered state the rule is strictest: every difference counts
+/// as a conflict, and a conflict is not touched. That makes the first run on
+/// an unfamiliar machine harmless.
 ///
-/// ## Und die Zeile sagt die Zahlen
+/// ## And the line gives the numbers
 ///
-/// Nicht „abgeglichen", sondern was bewegt wurde. Ein Fehlschlag einzelner
-/// Einträge bricht den Assistenten nicht ab — er steht in der Zeile.
-fn erinnerungen_abgleichen() -> String {
+/// Not "synced", but what moved. Single entries failing do not abort the
+/// assistant — they are in the line.
+fn sync_memories() -> String {
     let args = ["--apply".to_string()];
 
     match erinnerungen::abgleichen_mit_bilanz(&args) {
-        Ok((bilanz, verzeichnis)) => erinnerungen::bilanz_wort(&bilanz, &verzeichnis),
-        Err(grund) => format!("not synced: {}", kurz(&grund)),
+        Ok((tally, dir)) => erinnerungen::bilanz_wort(&tally, &dir),
+        Err(reason) => format!("not synced: {}", short(&reason)),
     }
 }
 
-/// „1 Konto" statt „1 Konten". Eine Zeile, die falsch beugt, liest sich wie
-/// eine, die niemand gelesen hat.
-fn konten_wort(n: usize) -> String {
+/// "1 account", not "1 accounts". A line with the wrong plural reads like one
+/// nobody has read.
+fn accounts_word(n: usize) -> String {
     if n == 1 {
         "1 account".to_string()
     } else {
@@ -434,60 +426,58 @@ fn konten_wort(n: usize) -> String {
     }
 }
 
-/// Lange Fehlertexte für die Zusammenfassung kürzen.
+/// Shorten long error texts for the summary.
 ///
-/// Eine Übersicht, deren Zeilen über drei Zeilen umbrechen, ist keine
-/// Übersicht mehr — in der Probe nahm eine DNS-Meldung die halbe
-/// Zusammenfassung ein. Der ganze Text steht oben beim Schritt; hier zählt,
-/// DASS etwas fehlt und woran es grob lag.
-fn kurz(grund: &str) -> String {
-    let erste = grund.lines().next().unwrap_or(grund).trim();
+/// An overview whose lines wrap over three lines is no overview — a DNS
+/// message once took half the summary. The full text is up at the step; here
+/// what counts is THAT something is missing and roughly why.
+fn short(reason: &str) -> String {
+    let first = reason.lines().next().unwrap_or(reason).trim();
 
-    if erste.chars().count() <= 70 {
-        return erste.to_string();
+    if first.chars().count() <= 70 {
+        return first.to_string();
     }
 
-    let gekuerzt: String = erste.chars().take(70).collect();
+    let cut: String = first.chars().take(70).collect();
 
-    format!("{gekuerzt}… (full text above at the step)")
+    format!("{cut}… (full text above at the step)")
 }
 
-/// Eine Zeile für ein Werkzeug, das es geben kann oder nicht.
+/// A line for a tool that may or may not be installed.
 ///
-/// **Der Stand kommt aus dem Nachlesen**. Bis v0.5.0 stand hier
-/// „Eintrag „ai-brain" angelegt", und zwar bei jedem Lauf: Codex und `pi`
-/// ersetzen einen vorhandenen Eintrag stillschweigend, also war die Zeile beim
-/// zweiten Lauf eine Behauptung über etwas, das nicht geschehen war. Siehe
-/// {@link `config::Eintragsstand`}.
-fn melden(spalte: &str, ergebnis: Result<Option<config::Eintragsstand>, String>) -> String {
-    match ergebnis {
-        Ok(Some(stand)) => {
-            println!("{spalte}: {}", stand.wort());
-            stand.kurz().clone()
+/// **The state comes from reading back.** This line once said "entry created"
+/// on every run: Codex and `pi` replace an existing entry silently, so on the
+/// second run the line claimed something that had not happened. See
+/// `config::Eintragsstand`.
+fn entry_line(column: &str, result: Result<Option<config::Eintragsstand>, String>) -> String {
+    match result {
+        Ok(Some(state)) => {
+            println!("{column}: {}", state.wort());
+            state.kurz().clone()
         }
         Ok(None) => {
-            println!("{spalte}: not installed, skipped");
+            println!("{column}: not installed, skipped");
             "not installed".to_string()
         }
-        Err(grund) => {
-            println!("{spalte}: {grund}");
-            format!("not registered: {}", kurz(&grund))
+        Err(reason) => {
+            println!("{column}: {reason}");
+            format!("not registered: {}", short(&reason))
         }
     }
 }
 
-/// Schritt 5. Die zwei Fragen, die ausdrücklich gewollt sind — und nur die.
-fn leitung_und_leiste(wunsch: &Wunsch, bericht: &mut Bericht) {
-    bericht.leitung = if wunsch.dienst {
+/// Step 5. The two questions that are explicitly wanted — and only those.
+fn relay_and_tray(wish: &Wish, report: &mut Report) {
+    report.relay = if wish.service {
         println!("The live relay lets AI Brain see this machine's windows —");
         println!("but only while a channel there has shared it. Without that it");
         println!("stays off, and `relay off` switches it off at any time.");
         println!();
 
-        if frage("Start the relay service at login?", wunsch.fragen) {
+        if ask("Start the relay service at login?", wish.ask) {
             match leitung::autostart_ein() {
                 Ok(()) => "set up".to_string(),
-                Err(grund) => format!("not set up: {}", kurz(&grund)),
+                Err(reason) => format!("not set up: {}", short(&reason)),
             }
         } else {
             println!("Later:  ai-brain-harness relay autostart");
@@ -500,55 +490,53 @@ fn leitung_und_leiste(wunsch: &Wunsch, bericht: &mut Bericht) {
 
     println!();
 
-    bericht.tray = if wunsch.tray {
-        tray_anbieten(wunsch.fragen)
+    report.tray = if wish.tray {
+        offer_tray(wish.ask)
     } else {
         println!("Tray: skipped as asked.");
         "not set up (--no-tray)".to_string()
     };
 
     println!();
-    auffrischen(bericht);
+    refresh(report);
 }
 
-/// Schritt 5b: Was schon läuft, auf die neue Fassung bringen.
+/// Step 5b: bring what already runs up to the new version.
 ///
-/// ## Warum das ein eigener Schritt ist und nicht Teil des Autostarts
+/// ## Why this is a step of its own and not part of the autostart
 ///
-/// Der Autostart ist eine Zusage für das **nächste Anmelden**. Nach einem
-/// Update sitzt aber jemand vor einem Rechner, auf dem die alte Fassung noch
-/// läuft — und prüft gleich, ob der Fix da ist. Am 28.10.2026 ist genau das
-/// passiert: Die Zusammenfassung sagte „Tray: eingerichtet", der Prozess war
-/// der vom Vortag, und über D-Bus liess sich nachweisen, dass noch das alte
-/// Verhalten galt.
+/// The autostart is a promise for the **next login**. After an update,
+/// though, someone sits at a machine where the old version still runs — and
+/// checks right away whether the fix is there. Without this step the summary
+/// said "Tray: set up" while the process was still the old one, with the old
+/// behaviour.
 ///
-/// Gestartet wird nur, was vorher schon lief. Wer seinen Tray beendet hat,
-/// hat ihn beendet.
-fn auffrischen(bericht: &mut Bericht) {
-    let eigen = std::env::current_exe().ok();
+/// Only what already ran is started. Whoever quit their tray has quit it.
+fn refresh(report: &mut Report) {
+    let own = std::env::current_exe().ok();
 
-    if let Some(tray) = tray_programm() {
-        let lage = neustart::tray_auffrischen(&tray);
-        println!("Tray, running         : {}", lage.wort());
-        bericht.aufgefrischt.push(("Tray", lage));
+    if let Some(tray) = tray_program() {
+        let state = neustart::tray_auffrischen(&tray);
+        println!("Tray, running         : {}", state.wort());
+        report.refreshed.push(("Tray", state));
     }
 
-    if let Some(harness) = eigen {
-        let lage = neustart::dienst_auffrischen(&harness);
-        println!("Relay service, running: {}", lage.wort());
-        bericht.aufgefrischt.push(("Relay service", lage));
+    if let Some(harness) = own {
+        let state = neustart::dienst_auffrischen(&harness);
+        println!("Relay service, running: {}", state.wort());
+        report.refreshed.push(("Relay service", state));
     }
 }
 
-/// Der Tray ist ein eigenes Programm — wir richten nur seinen Autostart ein,
-/// und nur wenn es da ist. Geholt hat es das Installationsskript.
-fn tray_anbieten(fragen: bool) -> String {
-    let Some(tray) = tray_programm() else {
+/// The tray is a program of its own — we only set up its autostart, and only
+/// if it is there. The install script fetched it.
+fn offer_tray(ask_user: bool) -> String {
+    let Some(tray) = tray_program() else {
         println!("Tray: not installed, skipped.");
         return "not installed".to_string();
     };
 
-    if !frage("Start the tray at login?", fragen) {
+    if !ask("Start the tray at login?", ask_user) {
         println!("Later:  ai-brain-tray --autostart");
         return "declined".to_string();
     }
@@ -563,48 +551,47 @@ fn tray_anbieten(fragen: bool) -> String {
     }
 }
 
-/// Den Tray neben dem eigenen Programm suchen, dann im PATH.
+/// Look for the tray next to this program, then in PATH.
 ///
-/// Dieselbe Reihenfolge wie beim Tray selbst, der den Harness sucht, und aus
-/// demselben Grund: Beide werden ins gleiche Verzeichnis installiert, und ein
-/// Autostart-Eintrag startet ohne die Shell des Nutzers — `~/.local/bin` steht
-/// dort oft nicht im PATH.
-fn tray_programm() -> Option<std::path::PathBuf> {
+/// The same order as the tray uses to find the harness, for the same reason:
+/// both are installed into the same directory, and an autostart entry starts
+/// without the user's shell — `~/.local/bin` is often not in PATH there.
+fn tray_program() -> Option<std::path::PathBuf> {
     let name = if cfg!(windows) {
         "ai-brain-tray.exe"
     } else {
         "ai-brain-tray"
     };
 
-    if let Some(ordner) = std::env::current_exe().ok().and_then(|p| {
+    if let Some(dir) = std::env::current_exe().ok().and_then(|p| {
         let o = p.parent()?.to_path_buf();
         Some(o)
     }) {
-        let daneben = ordner.join(name);
+        let beside = dir.join(name);
 
-        if daneben.is_file() {
-            return Some(daneben);
+        if beside.is_file() {
+            return Some(beside);
         }
     }
 
-    let pfad = std::env::var_os("PATH")?;
+    let path = std::env::var_os("PATH")?;
 
-    std::env::split_paths(&pfad)
+    std::env::split_paths(&path)
         .map(|v| v.join(name))
         .find(|k| k.is_file())
 }
 
-/// Eine Ja-/Nein-Frage — oder die Vorgabe, wenn nicht gefragt wird.
+/// A yes/no question — or the default when not asking.
 ///
-/// **Ohne Terminal wird nicht gefragt, sondern JA genommen**, und das ist der
-/// Unterschied zu den Installationsskripten: Dort hiess „kein Terminal" nein,
-/// weil ein Skript ungefragt nichts einrichten soll. Hier hat jemand
-/// `einrichten` getippt — das IST die Zustimmung zum Einrichten. Wer einzelne
-/// Schritte nicht will, sagt `--kein-dienst` bzw. `--kein-tray`.
-fn frage(text: &str, fragen: bool) -> bool {
+/// **Without a terminal the answer is YES, not a question.** That is the
+/// difference from the install scripts: there "no terminal" meant no, because
+/// a script should set nothing up unasked. Here someone typed `setup` — that
+/// IS the consent to set up. Whoever does not want single steps says
+/// `--no-service` or `--no-tray`.
+fn ask(text: &str, ask_user: bool) -> bool {
     use std::io::{BufRead, IsTerminal, Write};
 
-    if !fragen {
+    if !ask_user {
         println!("{text} yes (--yes)");
         return true;
     }
@@ -617,33 +604,32 @@ fn frage(text: &str, fragen: bool) -> bool {
     print!("{text} [Y/n] ");
     let _ = std::io::stdout().flush();
 
-    let mut zeile = String::new();
+    let mut line = String::new();
 
-    if std::io::stdin().lock().read_line(&mut zeile).is_err() {
+    if std::io::stdin().lock().read_line(&mut line).is_err() {
         return true;
     }
 
-    let antwort = zeile.trim().to_lowercase();
+    let answer = line.trim().to_lowercase();
 
-    antwort.is_empty() || antwort.starts_with('j') || antwort.starts_with('y')
+    answer.is_empty() || answer.starts_with('j') || answer.starts_with('y')
 }
 
-/// Die Hinweise zu den aufgefrischten Programmen — in beiden Wegen dieselben.
+/// The hints for the refreshed programs — the same on both paths.
 ///
-/// Als eigene Funktion, weil `--nur-auffrischen` früh zurückkehrt und die
-/// Zusammenfassung gar nicht erreicht. Beim ersten Lauf fehlte der Hinweis
-/// dort deshalb genau in dem Fall, für den er gedacht ist — und das ist der
-/// Fall, den jemand über ssh zu sehen bekommt.
+/// A function of its own, because `--refresh-only` returns early and never
+/// reaches the summary. Otherwise the hint would be missing in exactly the
+/// case it is meant for — the one someone sees over ssh.
 ///
-/// Der Rat selbst steht an der Lage, nicht hier: Welcher Satz zu welchem
-/// Ausgang gehört, weiss `neustart`.
-fn raten(b: &Bericht) {
-    for (was, lage) in &b.aufgefrischt {
-        if let Some(rat) = lage.rat() {
-            println!("⚠ {was}: {}", lage.wort());
+/// The advice itself lives with the state, not here: `neustart` knows which
+/// sentence belongs to which outcome.
+fn advise(b: &Report) {
+    for (what, state) in &b.refreshed {
+        if let Some(advice) = state.rat() {
+            println!("⚠ {what}: {}", state.wort());
 
-            for zeile in rat.split_inclusive(". ") {
-                println!("  {}", zeile.trim());
+            for line in advice.split_inclusive(". ") {
+                println!("  {}", line.trim());
             }
 
             println!();
@@ -651,34 +637,33 @@ fn raten(b: &Bericht) {
     }
 }
 
-fn zusammenfassen(b: &Bericht) {
+fn summarize(b: &Report) {
     println!();
     println!("── Done");
     println!();
     println!(
         "  Connection    : {}",
-        b.verbindung.as_deref().unwrap_or("none")
+        b.connection.as_deref().unwrap_or("none")
     );
-    println!("  Sync          : {}", b.abgleich);
+    println!("  Sync          : {}", b.sync);
     println!("  Claude Code   : {}", b.claude);
     println!("  Codex         : {}", b.codex);
     println!("  pi            : {}", b.pi);
     println!("  imkr accounts : {}", b.imkr);
-    println!("  Memories      : {}", b.erinnerungen);
-    println!("  Relay service : {}", b.leitung);
+    println!("  Memories      : {}", b.memories);
+    println!("  Relay service : {}", b.relay);
     println!("  Tray          : {}", b.tray);
 
-    // Was eingerichtet ist, sagt nichts darüber, was LÄUFT. Die zwei
-    // Begriffe standen früher in einer Zeile, und die Zeile
-    // behauptete das Falsche.
-    for (was, lage) in &b.aufgefrischt {
-        println!("  {was:<14}: {} (running process)", lage.wort());
+    // What is set up says nothing about what RUNS. Both once shared one line,
+    // and the line claimed the wrong thing.
+    for (what, state) in &b.refreshed {
+        println!("  {what:<14}: {} (running process)", state.wort());
     }
 
     println!("  Relay now     : {}", leitung::stand_wort());
     println!();
 
-    raten(b);
+    advise(b);
 
     println!("Restart your tools so that the MCP entries take effect.");
 }
@@ -688,51 +673,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lange_gruende_sprengen_die_uebersicht_nicht() {
-        // Der echte Fall aus der Probe: eine DNS-Meldung, die in der
-        // Zusammenfassung drei Zeilen nahm.
-        let lang = "Cannot get a token: https://attrappe.example.invalid/oauth/token: \
+    fn long_reasons_do_not_break_the_overview() {
+        // A DNS message that once took three lines of the summary.
+        let long = "Cannot get a token: https://attrappe.example.invalid/oauth/token: \
                     Dns Failed: resolve dns name 'attrappe.example.invalid:443': failed to \
                     lookup address information: Name or service not known";
 
-        let k = kurz(lang);
+        let k = short(long);
 
         assert!(k.chars().count() < 120, "{k}");
         assert!(k.contains("full text above"), "{k}");
-        // Der Anfang bleibt lesbar — er sagt, WORAN es lag.
+        // The start stays readable — it says WHAT went wrong.
         assert!(k.starts_with("Cannot get a token"), "{k}");
     }
 
     #[test]
-    fn ein_konto_ist_kein_konten() {
-        assert_eq!(konten_wort(1), "1 account");
-        assert_eq!(konten_wort(3), "3 accounts");
-        assert_eq!(konten_wort(0), "0 accounts");
+    fn one_account_is_not_accounts() {
+        assert_eq!(accounts_word(1), "1 account");
+        assert_eq!(accounts_word(3), "3 accounts");
+        assert_eq!(accounts_word(0), "0 accounts");
     }
 
     #[test]
-    fn ein_kurzer_grund_bleibt_unangetastet() {
-        assert_eq!(kurz("network gone"), "network gone");
-        // Nur die erste Zeile: Ein mehrzeiliger Fehler würde die Tabelle
-        // auseinanderreissen.
-        assert_eq!(kurz("first line\nsecond line"), "first line");
+    fn a_short_reason_stays_untouched() {
+        assert_eq!(short("network gone"), "network gone");
+        // Only the first line: a multi-line error would tear the table apart.
+        assert_eq!(short("first line\nsecond line"), "first line");
     }
 
     #[test]
-    fn ohne_optionen_wird_alles_angeboten() {
-        let w = gelesen(&[]).unwrap();
+    fn without_options_everything_is_offered() {
+        let w = parse(&[]).unwrap();
 
-        assert!(w.fragen);
-        assert!(w.dienst);
+        assert!(w.ask);
+        assert!(w.service);
         assert!(w.tray);
         assert!(w.browser);
-        assert!(w.instanz.is_none());
-        assert!(w.geraet.is_none());
+        assert!(w.instance.is_none());
+        assert!(w.device.is_none());
     }
 
     #[test]
-    fn die_abwahl_gilt_einzeln() {
-        let w = gelesen(&[
+    fn opting_out_applies_one_by_one() {
+        let w = parse(&[
             "--kein-tray".to_string(),
             "--ja".to_string(),
             "--instanz".to_string(),
@@ -740,25 +723,25 @@ mod tests {
         ])
         .unwrap();
 
-        assert!(!w.fragen);
+        assert!(!w.ask);
         assert!(!w.tray);
-        // Der Dienst ist davon NICHT betroffen: Zwei Fragen, zwei Schalter.
-        assert!(w.dienst);
-        assert_eq!(w.instanz.as_deref(), Some("https://brain.example.com"));
+        // The service is NOT affected: two questions, two switches.
+        assert!(w.service);
+        assert_eq!(w.instance.as_deref(), Some("https://brain.example.com"));
     }
 
     #[test]
-    fn eine_option_ohne_wert_bricht_ab_statt_zu_raten() {
-        assert!(gelesen(&["--instanz".to_string()]).is_err());
-        assert!(gelesen(&["--geraet".to_string()]).is_err());
-        assert!(gelesen(&["--quatsch".to_string()]).is_err());
+    fn an_option_without_a_value_aborts_instead_of_guessing() {
+        assert!(parse(&["--instanz".to_string()]).is_err());
+        assert!(parse(&["--geraet".to_string()]).is_err());
+        assert!(parse(&["--quatsch".to_string()]).is_err());
     }
 
-    /// Die deutsche Schreibweise gilt auch — `select` nimmt sie ebenfalls.
+    /// The umlaut spelling works too — `select` takes it as well.
     #[test]
-    fn geraet_auch_mit_umlaut() {
-        let w = gelesen(&["--gerät".to_string(), "Laptop".to_string()]).unwrap();
+    fn device_with_umlaut_too() {
+        let w = parse(&["--gerät".to_string(), "Laptop".to_string()]).unwrap();
 
-        assert_eq!(w.geraet.as_deref(), Some("Laptop"));
+        assert_eq!(w.device.as_deref(), Some("Laptop"));
     }
 }

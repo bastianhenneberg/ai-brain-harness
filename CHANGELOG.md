@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 0.12.0 — 2026-12-09
+
+- Output, help texts, prompts and errors are in English; so are the README and the docs.
+  Words that other programs read (JSON keys and values, status words the tray compares,
+  file names) stay as they were.
+- `sync` asks keep/overwrite/diff with k/o/d; the select prompt and yes/no questions take
+  the English and the German answers.
+- `usage hook install|remove` (German `ein|aus` still works).
+- `tunnel` understands an older remote harness that answers in German.
+
 ## 0.11.0 — 2026-12-09
 
 - English command line: `setup`, `message send --from --to`, `notice send --kind --machine

@@ -98,7 +98,7 @@ pub fn rufen(args: &[String]) -> Result<String, String> {
     let ausgabe = Command::new(&pfad)
         .args(args)
         .output()
-        .map_err(|e| format!("{} nicht startbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("{} could not be started: {e}", pfad.display()))?;
 
     if ausgabe.status.success() {
         return Ok(String::from_utf8_lossy(&ausgabe.stdout).into_owned());
@@ -109,7 +109,7 @@ pub fn rufen(args: &[String]) -> Result<String, String> {
     Err(text
         .lines()
         .last()
-        .unwrap_or("unbekannter Fehler")
+        .unwrap_or("unknown error")
         .trim()
         .to_string())
 }
@@ -119,7 +119,7 @@ pub fn abfragen() -> Wissen {
     match rufen(&["leitung".into(), "status".into(), "--json".into()]) {
         Ok(text) => match serde_json::from_str::<Status>(text.trim()) {
             Ok(s) => Wissen::Da(s),
-            Err(_) => Wissen::Fehler("Harness zu alt: kennt `leitung status --json` nicht".into()),
+            Err(_) => Wissen::Fehler("Harness too old: does not know `relay status --json`".into()),
         },
         Err(grund) => Wissen::Fehler(grund),
     }

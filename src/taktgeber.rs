@@ -36,7 +36,7 @@ const AUFTRAG_DIENST: &str = "ai-brain-auftraege.service";
 const AUFTRAG_TIMER: &str = "ai-brain-auftraege.timer";
 
 fn unit_verzeichnis() -> Result<PathBuf, String> {
-    let heimat = std::env::var("HOME").map_err(|_| "HOME ist nicht gesetzt.".to_string())?;
+    let heimat = std::env::var("HOME").map_err(|_| "HOME is not set.".to_string())?;
 
     Ok(PathBuf::from(heimat).join(".config/systemd/user"))
 }
@@ -50,7 +50,7 @@ fn unit_verzeichnis() -> Result<PathBuf, String> {
 pub fn units(programm: &str, takt: &str) -> (String, String) {
     let dienst = format!(
         "[Unit]\n\
-         Description=AI Brain Harness — Dauerauftraege abholen und fahren\n\
+         Description=AI Brain Harness — fetch and run routines\n\
          After=network-online.target\n\
          \n\
          [Service]\n\
@@ -60,7 +60,7 @@ pub fn units(programm: &str, takt: &str) -> (String, String) {
 
     let timer = format!(
         "[Unit]\n\
-         Description=AI Brain Harness — Taktgeber fuer Dauerauftraege\n\
+         Description=AI Brain Harness — scheduler for routines\n\
          \n\
          [Timer]\n\
          OnCalendar={takt}\n\
@@ -78,7 +78,7 @@ pub fn units(programm: &str, takt: &str) -> (String, String) {
 pub fn auftrag_units(programm: &str, takt: &str) -> (String, String) {
     let dienst = format!(
         "[Unit]\n\
-         Description=AI Brain Harness — Auftraege aus AI Brain abholen und fahren\n\
+         Description=AI Brain Harness — fetch and run jobs from AI Brain\n\
          After=network-online.target\n\
          \n\
          [Service]\n\
@@ -88,7 +88,7 @@ pub fn auftrag_units(programm: &str, takt: &str) -> (String, String) {
 
     let timer = format!(
         "[Unit]\n\
-         Description=AI Brain Harness — Taktgeber fuer Auftraege\n\
+         Description=AI Brain Harness — scheduler for jobs\n\
          \n\
          [Timer]\n\
          OnCalendar={takt}\n\
@@ -131,42 +131,42 @@ fn einrichten(takt: &str) -> Result<(), String> {
     let verzeichnis = unit_verzeichnis()?;
 
     std::fs::create_dir_all(&verzeichnis)
-        .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", verzeichnis.display()))?;
+        .map_err(|e| format!("Cannot create {}: {e}", verzeichnis.display()))?;
 
     let programm = std::env::current_exe()
-        .map_err(|e| format!("Eigener Pfad nicht ermittelbar: {e}"))?
+        .map_err(|e| format!("Cannot find this program's own path: {e}"))?
         .display()
         .to_string();
 
     let (dienst, timer) = units(&programm, takt);
 
     std::fs::write(verzeichnis.join(DIENST), &dienst)
-        .map_err(|e| format!("{DIENST} nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("Cannot write {DIENST}: {e}"))?;
     std::fs::write(verzeichnis.join(TIMER), &timer)
-        .map_err(|e| format!("{TIMER} nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("Cannot write {TIMER}: {e}"))?;
 
     let (a_dienst, a_timer) = auftrag_units(&programm, takt);
 
     std::fs::write(verzeichnis.join(AUFTRAG_DIENST), &a_dienst)
-        .map_err(|e| format!("{AUFTRAG_DIENST} nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("Cannot write {AUFTRAG_DIENST}: {e}"))?;
     std::fs::write(verzeichnis.join(AUFTRAG_TIMER), &a_timer)
-        .map_err(|e| format!("{AUFTRAG_TIMER} nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("Cannot write {AUFTRAG_TIMER}: {e}"))?;
 
     systemctl(&["daemon-reload"])?;
     systemctl(&["enable", "--now", TIMER])?;
     systemctl(&["enable", "--now", AUFTRAG_TIMER])?;
 
-    println!("Taktgeber eingerichtet.");
+    println!("Scheduler installed.");
     println!();
-    println!("  Dauerauftraege  {}", verzeichnis.join(DIENST).display());
+    println!("  Routines        {}", verzeichnis.join(DIENST).display());
     println!(
-        "  Auftraege       {}",
+        "  Jobs            {}",
         verzeichnis.join(AUFTRAG_DIENST).display()
     );
-    println!("  Takt            {takt}");
+    println!("  Interval        {takt}");
     println!();
-    println!("  Bis jetzt wartete ein Auftrag aus der Oberflaeche UNBEGRENZT —");
-    println!("  bis jemand `auftraege` tippte. Jetzt hoechstens einen Takt.");
+    println!("  Until now a job from the web interface waited FOREVER —");
+    println!("  until someone typed `jobs`. Now at most one interval.");
     println!();
 
     // Ohne Lingering läuft der Timer nur, solange jemand angemeldet ist — und
@@ -174,21 +174,21 @@ fn einrichten(takt: &str) -> Result<(), String> {
     // Lücke, gegen die Dauerauftraege gebaut sind.
     match lingering() {
         Some(true) => {
-            println!("  Lingering ist an — der Taktgeber läuft auch ohne angemeldete Sitzung.")
+            println!("  Lingering is on — the scheduler runs even without a logged-in session.")
         }
         Some(false) => {
-            println!("  \x1b[33mLingering ist AUS.\x1b[0m Der Taktgeber läuft dann nur, solange");
-            println!("  jemand angemeldet ist. Einschalten:");
+            println!("  \x1b[33mLingering is OFF.\x1b[0m The scheduler then only runs while");
+            println!("  someone is logged in. Turn it on:");
             println!(
                 "    sudo loginctl enable-linger {}",
                 std::env::var("USER").unwrap_or_default()
             );
         }
-        None => println!("  Lingering liess sich nicht feststellen — bitte nachsehen."),
+        None => println!("  Cannot tell whether lingering is on — please check."),
     }
 
     println!();
-    println!("Zustand ansehen:  ai-brain-harness taktgeber");
+    println!("See its state:  ai-brain-harness scheduler");
 
     Ok(())
 }
@@ -206,17 +206,17 @@ fn entfernen() -> Result<(), String> {
 
         if pfad.exists() {
             std::fs::remove_file(&pfad)
-                .map_err(|e| format!("{} nicht löschbar: {e}", pfad.display()))?;
+                .map_err(|e| format!("Cannot delete {}: {e}", pfad.display()))?;
         }
     }
 
     systemctl(&["daemon-reload"])?;
 
-    println!("Taktgeber entfernt.");
+    println!("Scheduler removed.");
     println!();
-    println!("Achtung: Ohne Abholer melden die Daueraufträge nicht mehr. AI Brain");
-    println!("schlägt nach ihrer Stillfrist Alarm — das ist gewollt, aber es kommt.");
-    println!("Wer sie wirklich nicht mehr braucht, schaltet sie dort ab.");
+    println!("Note: with nothing fetching them, the routines no longer report. AI Brain");
+    println!("raises an alarm after their quiet period — that is intended, but it will come.");
+    println!("If you really do not need them any more, turn them off there.");
 
     Ok(())
 }
@@ -225,19 +225,19 @@ fn zustand() -> Result<(), String> {
     let verzeichnis = unit_verzeichnis()?;
 
     if !verzeichnis.join(TIMER).exists() {
-        println!("Kein Taktgeber eingerichtet.");
+        println!("No scheduler installed.");
         println!();
-        println!("Ohne ihn holt niemand die Daueraufträge dieses Rechners ab — und");
-        println!("das sieht aus wie Ruhe, bis die Stillfrist zuschlägt.");
+        println!("Without it nobody fetches this machine's routines — and that");
+        println!("looks like quiet until the quiet period runs out.");
         println!();
-        println!("Einrichten:  ai-brain-harness taktgeber --einrichten");
+        println!("Install:  ai-brain-harness scheduler --install");
 
         return Ok(());
     }
 
-    let aktiv = ausgabe(&["is-active", TIMER]).unwrap_or_else(|| "unbekannt".into());
+    let aktiv = ausgabe(&["is-active", TIMER]).unwrap_or_else(|| "unknown".into());
 
-    println!("Taktgeber: {aktiv}");
+    println!("Scheduler: {aktiv}");
     println!();
 
     if let Some(naechster) = ausgabe(&["list-timers", "--no-legend", "--no-pager", TIMER]) {
@@ -264,13 +264,13 @@ fn zustand() -> Result<(), String> {
             .unwrap_or_else(|| "—".to_string())
     };
 
-    println!("  Letzter Lauf   {}", feld("ExecMainExitTimestamp"));
-    println!("  Ergebnis       {}", feld("Result"));
-    println!("  Rückgabewert   {}", feld("ExecMainStatus"));
+    println!("  Last run       {}", feld("ExecMainExitTimestamp"));
+    println!("  Result         {}", feld("Result"));
+    println!("  Exit status    {}", feld("ExecMainStatus"));
 
     if lingering() == Some(false) {
         println!();
-        println!("  \x1b[33mLingering ist AUS\x1b[0m — der Taktgeber steht, sobald niemand angemeldet ist.");
+        println!("  \x1b[33mLingering is OFF\x1b[0m — the scheduler stops as soon as nobody is logged in.");
     }
 
     Ok(())
@@ -339,14 +339,14 @@ fn systemctl(args: &[&str]) -> Result<(), String> {
     let aus = Command::new("systemctl")
         .args(&alle)
         .output()
-        .map_err(|e| format!("systemctl liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("Cannot start systemctl: {e}"))?;
 
     if aus.status.success() {
         return Ok(());
     }
 
     Err(format!(
-        "`systemctl {}` scheiterte: {}",
+        "`systemctl {}` failed: {}",
         alle.join(" "),
         String::from_utf8_lossy(&aus.stderr).trim()
     ))

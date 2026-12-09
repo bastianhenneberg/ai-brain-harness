@@ -75,7 +75,7 @@ fn holen(connection: &Connection, nur_faellige: bool) -> Result<Vec<Dauerauftrag
     )?;
 
     let antwort: Antwort = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf list-device-jobs-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of list-device-jobs-tool: {e}"))?;
 
     Ok(antwort.auftraege)
 }
@@ -144,22 +144,19 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
     }
 
     if auftraege.is_empty() {
-        println!("Für diesen Rechner ist kein Dauerauftrag eingerichtet.");
+        println!("No routine is set up for this machine.");
         println!();
-        println!("Einen anlegen lässt sich im Gespräch — sag der Maske, was überwacht");
-        println!("werden soll. Sie nutzt dafür `create-device-job-tool`.");
+        println!("You can create one in a conversation — tell the chat what should be");
+        println!("watched. It uses `create-device-job-tool` for that.");
 
         return Ok(());
     }
 
-    println!(
-        "{} Dauerauftrag/Daueraufträge für diesen Rechner:",
-        auftraege.len()
-    );
+    println!("{} routine(s) for this machine:", auftraege.len());
     println!();
     println!(
-        "  \x1b[2m{:<5} {:<30} {:<10} {:<8} {:<13} Zustand\x1b[0m",
-        "#", "Name", "Takt", "Art", "Letzte Meld."
+        "  \x1b[2m{:<5} {:<30} {:<10} {:<8} {:<13} State\x1b[0m",
+        "#", "Name", "Interval", "Kind", "Last report"
     );
 
     for a in &auftraege {
@@ -170,9 +167,9 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         };
 
         let zustand = if !a.aktiv {
-            "\x1b[2mABGESCHALTET\x1b[0m".to_string()
+            "\x1b[2mOFF\x1b[0m".to_string()
         } else if a.verstummt {
-            "\x1b[31mVERSTUMMT\x1b[0m".to_string()
+            "\x1b[31mSILENT\x1b[0m".to_string()
         } else {
             a.letzter_status.clone().unwrap_or_else(|| "—".to_string())
         };
@@ -198,10 +195,10 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         .filter_map(|a| a.naechster_lauf.as_deref())
         .min()
     {
-        println!("Nächster Lauf:  {}", crate::auftrag::seit(Some(naechster)));
+        println!("Next run:  {}", crate::auftrag::seit(Some(naechster)));
     }
 
-    println!("Jetzt Fälliges abarbeiten:  ai-brain-harness daueraufgaben --fahren");
+    println!("Run what is due now:  ai-brain-harness routines --run");
 
     Ok(())
 }
@@ -232,7 +229,7 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
 
     if faellige.is_empty() {
         if !still {
-            println!("Nichts fällig.");
+            println!("Nothing due.");
         }
 
         return Ok(());
@@ -261,7 +258,7 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
             // einen eigenen Schritt, mit eigener Entscheidung.
             if !still {
                 println!(
-                    "  #{} {} — Art `{}` braucht einen Motor, hier übersprungen.",
+                    "  #{} {} — kind `{}` needs an engine, skipped here.",
                     auftrag.id, auftrag.name, auftrag.art
                 );
             }
@@ -293,7 +290,7 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
             Err(e) => {
                 gescheitert += 1;
                 eprintln!(
-                    "  #{} {}: Meldung nicht angekommen — {e}",
+                    "  #{} {}: report did not arrive — {e}",
                     auftrag.id, auftrag.name
                 );
             }
@@ -302,7 +299,7 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
 
     if !still || gescheitert > 0 {
         println!();
-        println!("{gefahren} gemeldet, {gescheitert} ohne Meldung.");
+        println!("{gefahren} reported, {gescheitert} without a report.");
     }
 
     // **Eine nicht angekommene Meldung ist ein Fehlschlag des Laufs.** Sonst
@@ -310,8 +307,8 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
     // hält — und man sucht den Fehler auf der falschen Seite.
     if gescheitert > 0 {
         return Err(format!(
-            "{gescheitert} Meldung(en) sind nicht angekommen. AI Brain hält diese Daueraufträge \
-             weiter für offen und schlägt nach ihrer Stillfrist Alarm."
+            "{gescheitert} report(s) did not arrive. AI Brain still considers these routines \
+             open and raises an alarm after their quiet period."
         ));
     }
 
@@ -324,16 +321,16 @@ pub fn fuer_maske() -> Result<String, String> {
     let auftraege = holen(&connection, false)?;
 
     if auftraege.is_empty() {
-        return Ok("Für diesen Rechner ist kein Dauerauftrag eingerichtet.".to_string());
+        return Ok("No routine is set up for this machine.".to_string());
     }
 
     let mut zeilen = Vec::new();
 
     for a in &auftraege {
         let zustand = if !a.aktiv {
-            "abgeschaltet"
+            "off"
         } else if a.verstummt {
-            "VERSTUMMT"
+            "SILENT"
         } else {
             a.letzter_status.as_deref().unwrap_or("—")
         };

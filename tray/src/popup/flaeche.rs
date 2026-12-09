@@ -254,7 +254,7 @@ struct Zustand {
 /// der Nutzer beim zweiten Klick sehen will.
 pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
     let verbindung =
-        Connection::connect_to_env().map_err(|e| format!("Keine Wayland-Verbindung: {e}"))?;
+        Connection::connect_to_env().map_err(|e| format!("No Wayland connection: {e}"))?;
 
     let mut schlange = verbindung.new_event_queue();
     let qh = schlange.handle();
@@ -287,13 +287,12 @@ pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
     for _ in 0..2 {
         schlange
             .roundtrip(&mut z)
-            .map_err(|e| format!("Wayland antwortet nicht: {e}"))?;
+            .map_err(|e| format!("Wayland does not answer: {e}"))?;
     }
 
     if z.schichten.is_none() {
         return Err(
-            "Diese Oberfläche kennt wlr-layer-shell nicht — hier bleibt das Menü der Leiste."
-                .into(),
+            "This desktop does not know wlr-layer-shell — the bar's menu stays here.".into(),
         );
     }
 
@@ -315,7 +314,7 @@ pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
     // würde dann falsch antworten. Wer die Auskunft hat, soll sie nehmen.
     if let Some(stelle) = hyprland::zeigerstelle() {
         sagen!(
-            "Hyprland: Zeiger auf {} bei {},{}",
+            "Hyprland: pointer on {} at {},{}",
             stelle.ausgabe,
             stelle.x,
             stelle.y
@@ -328,7 +327,7 @@ pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
         while !z.faenger.iter().all(|f| f.breite > 0) && beginn.elapsed() < GEDULD_ZEIGER {
             schlange
                 .roundtrip(&mut z)
-                .map_err(|e| format!("Wayland antwortet nicht: {e}"))?;
+                .map_err(|e| format!("Wayland does not answer: {e}"))?;
         }
 
         let i = z
@@ -349,7 +348,7 @@ pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
             }
         } else {
             sagen!(
-                "Ausgabe {} ist nicht unsere — weiter mit enter",
+                "Output {} is not ours — going on with enter",
                 stelle.ausgabe
             );
         }
@@ -366,7 +365,7 @@ pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
     while z.kasten.is_none() && !z.fertig && beginn.elapsed() < GEDULD_ZEIGER {
         schlange
             .roundtrip(&mut z)
-            .map_err(|e| format!("Wayland antwortet nicht: {e}"))?;
+            .map_err(|e| format!("Wayland does not answer: {e}"))?;
 
         if z.kasten.is_some() || z.fertig {
             break;
@@ -388,7 +387,7 @@ pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
             .map(|f| (f.breite.max(1), f.hoehe.max(1)))
             .unwrap_or((1920, 1080));
 
-        sagen!("kein Zeiger zu finden, Kasten in die Ecke");
+        sagen!("no pointer found, box into the corner");
 
         let anker = Anker {
             maus_x: (b - 24) as f64,
@@ -509,8 +508,8 @@ fn entscheiden(zeiger: Option<(Wer, f64, f64)>, kasten: Option<&Aufbau>) -> Klic
 impl Zustand {
     /// Je Ausgabe eine bildschirmgrosse, durchsichtige Fläche.
     fn faenger_anlegen(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
-        let compositor = self.compositor.clone().ok_or("Kein wl_compositor.")?;
-        let schichten = self.schichten.clone().ok_or("Kein wlr-layer-shell.")?;
+        let compositor = self.compositor.clone().ok_or("No wl_compositor.")?;
+        let schichten = self.schichten.clone().ok_or("No wlr-layer-shell.")?;
 
         // Ohne eine einzige Ausgabe bindet wlroots die Fläche an die, die der
         // Compositor für richtig hält — für einen Auffänger ist das in
@@ -608,7 +607,7 @@ impl Zustand {
         let datei = match leere_datei(groesse) {
             Ok(d) => d,
             Err(e) => {
-                self.fehler = Some(format!("Kein Puffer anzulegen: {e}"));
+                self.fehler = Some(format!("Cannot create a buffer: {e}"));
                 self.fertig = true;
                 return;
             }
@@ -668,9 +667,9 @@ impl Zustand {
             return Ok(());
         }
 
-        let compositor = self.compositor.clone().ok_or("Kein wl_compositor.")?;
-        let schichten = self.schichten.clone().ok_or("Kein wlr-layer-shell.")?;
-        let shm = self.shm.clone().ok_or("Kein wl_shm.")?;
+        let compositor = self.compositor.clone().ok_or("No wl_compositor.")?;
+        let schichten = self.schichten.clone().ok_or("No wlr-layer-shell.")?;
+        let shm = self.shm.clone().ok_or("No wl_shm.")?;
 
         let skalierung = self.skalierung(i);
         let (flaeche_breite, flaeche_hoehe) = self
@@ -696,7 +695,7 @@ impl Zustand {
         );
 
         let groesse = aufbau.pixel() * 4;
-        let datei = leere_datei(groesse).map_err(|e| format!("Kein Puffer anzulegen: {e}"))?;
+        let datei = leere_datei(groesse).map_err(|e| format!("Cannot create a buffer: {e}"))?;
 
         let pool = shm.create_pool(datei.as_fd(), groesse as i32, qh, ());
         let puffer = pool.create_buffer(
@@ -781,7 +780,7 @@ impl Zustand {
         }
 
         if let Err(e) = kasten.datei.write_all_at(&bytes, 0) {
-            self.fehler = Some(format!("Puffer nicht beschreibbar: {e}"));
+            self.fehler = Some(format!("Buffer not writable: {e}"));
             self.fertig = true;
             return;
         }
@@ -955,7 +954,7 @@ fn leere_datei(groesse: usize) -> IoResult<File> {
 
     Err(Error::new(
         ErrorKind::AlreadyExists,
-        "kein freier Name für den Puffer",
+        "no free name for the buffer",
     ))
 }
 
@@ -1126,7 +1125,7 @@ impl Dispatch<ZwlrLayerSurfaceV1, Wer> for Zustand {
             }
 
             zwlr_layer_surface_v1::Event::Closed => {
-                sagen!("{wer:?} wurde geschlossen");
+                sagen!("{wer:?} was closed");
 
                 // Der Compositor nimmt uns die Fläche weg (Ausgabe
                 // abgemeldet, Sitzung endet). Dann ist das Menü zu — ohne
@@ -1177,7 +1176,7 @@ impl Dispatch<WlPointer, ()> for Zustand {
                 ..
             } => {
                 sagen!(
-                    "enter {:?} bei {surface_x:.0},{surface_y:.0}",
+                    "enter {:?} at {surface_x:.0},{surface_y:.0}",
                     z.wer(&surface)
                 );
 
@@ -1214,7 +1213,7 @@ impl Dispatch<WlPointer, ()> for Zustand {
 
             wl_pointer::Event::Button { state, button, .. } => {
                 sagen!(
-                    "taste {button} {state:?}, Zeiger auf {:?}",
+                    "button {button} {state:?}, pointer on {:?}",
                     z.zeiger.map(|(w, _, _)| w)
                 );
 
@@ -1243,11 +1242,11 @@ impl Dispatch<WlKeyboard, ()> for Zustand {
         _: &QueueHandle<Self>,
     ) {
         let wl_keyboard::Event::Key { key, state, .. } = ereignis else {
-            sagen!("tastatur {ereignis:?}");
+            sagen!("keyboard {ereignis:?}");
             return;
         };
 
-        sagen!("taste {key} {state:?}");
+        sagen!("key {key} {state:?}");
 
         if state != WEnum::Value(wl_keyboard::KeyState::Pressed) {
             return;
@@ -1291,16 +1290,16 @@ mod tests {
 
     fn eintraege() -> Vec<Eintrag> {
         vec![
-            Eintrag::Zeile("Verbunden mit AI Brain".into()),
+            Eintrag::Zeile("Connected to AI Brain".into()),
             Eintrag::Trenner,
             Eintrag::Haken {
-                text: "Live-Leitung".into(),
+                text: "Live relay".into(),
                 gesetzt: false,
                 aktiv: true,
                 aktion: Aktion::Umschalten,
             },
             Eintrag::Punkt {
-                text: "Tray beenden".into(),
+                text: "Quit tray".into(),
                 aktiv: true,
                 aktion: Aktion::Beenden,
             },

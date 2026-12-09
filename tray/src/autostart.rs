@@ -13,7 +13,7 @@ const TRAY: Eintrag = Eintrag {
     label: "de.peppermint.ai-brain-tray",
     datei: "ai-brain-tray",
     name: "AI Brain",
-    kommentar: "Live-Leitung des AI-Brain-Harness",
+    kommentar: "Live relay of the AI Brain Harness",
     run_wert: "ai-brain-tray",
     args: &[],
 };

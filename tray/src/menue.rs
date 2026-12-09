@@ -127,7 +127,7 @@ pub fn bauen(kern: &Kern) -> Vec<Eintrag> {
     }
 
     if let Some(fehler) = &kern.letzter_fehler {
-        eintraege.push(Eintrag::Zeile(format!("Fehler: {fehler}")));
+        eintraege.push(Eintrag::Zeile(format!("Error: {fehler}")));
     }
 
     eintraege.push(Eintrag::Trenner);
@@ -142,7 +142,7 @@ pub fn bauen(kern: &Kern) -> Vec<Eintrag> {
     // Ohne Antwort nicht schalten: Ein Klick, der mangels Wissen das
     // Gegenteil des Gewollten tut, wäre der nächste Ärger.
     eintraege.push(Eintrag::Haken {
-        text: "Live-Leitung".into(),
+        text: "Live relay".into(),
         gesetzt: kern.an(),
         aktiv: kern.weiss_etwas(),
         aktion: Aktion::Umschalten,
@@ -150,7 +150,7 @@ pub fn bauen(kern: &Kern) -> Vec<Eintrag> {
 
     for (beschriftung, dauer) in DAUERN {
         eintraege.push(Eintrag::Punkt {
-            text: format!("… ab jetzt {beschriftung}"),
+            text: format!("… from now for {beschriftung}"),
             aktiv: true,
             aktion: Aktion::An(dauer.to_string()),
         });
@@ -168,7 +168,7 @@ pub fn bauen(kern: &Kern) -> Vec<Eintrag> {
     // darauf würde einschalten, nicht aufräumen.
     if kern.aufraeumen_noetig() {
         eintraege.push(Eintrag::Punkt {
-            text: "Leitung aufräumen (Prozess läuft ohne Schalter)".into(),
+            text: "Clean up relay (process runs without switch)".into(),
             aktiv: true,
             aktion: Aktion::Aus,
         });
@@ -179,19 +179,19 @@ pub fn bauen(kern: &Kern) -> Vec<Eintrag> {
     // Ohne bekannte Adresse ist der Punkt ausgegraut und sagt damit, woran es
     // liegt; eine erfundene URL wäre schlimmer als ein Klick, der nichts tut.
     eintraege.push(Eintrag::Punkt {
-        text: "AI Brain öffnen".into(),
+        text: "Open AI Brain".into(),
         aktiv: kern.instanz_adresse().is_some(),
         aktion: Aktion::Brain,
     });
 
     eintraege.push(Eintrag::Punkt {
-        text: "Protokoll öffnen".into(),
+        text: "Open log".into(),
         aktiv: kern.protokoll().is_some(),
         aktion: Aktion::Protokoll,
     });
 
     eintraege.push(Eintrag::Punkt {
-        text: "Tray beenden".into(),
+        text: "Quit tray".into(),
         aktiv: true,
         aktion: Aktion::Beenden,
     });
@@ -293,7 +293,7 @@ mod tests {
 
         let punkt = eintraege
             .iter()
-            .find(|e| e.text() == Some("AI Brain öffnen"))
+            .find(|e| e.text() == Some("Open AI Brain"))
             .expect("Punkt fehlt");
 
         assert_eq!(punkt.aktion(), None);

@@ -69,9 +69,9 @@ pub fn fuehren(args: &[String]) -> Result<(), String> {
         Some("gelesen") => gelesen(&args[1..]),
         Some("bestaetigen") => bestaetigen(&args[1..]),
         Some(anderes) => Err(format!(
-            "`{anderes}` kenne ich nicht. Möglich: senden, gelesen, bestaetigen."
+            "I do not know `{anderes}`. Possible: send, read, confirm."
         )),
-        None => Err("`ai-brain-harness meldung <senden|gelesen|bestaetigen>`".to_string()),
+        None => Err("`ai-brain-harness notice <send|read|confirm>`".to_string()),
     }
 }
 
@@ -113,10 +113,14 @@ fn wert<'a>(gefunden: &'a [(&str, String)], name: &str) -> Option<&'a str> {
 fn zahl(gefunden: &[(&str, String)], name: &str) -> Result<Option<u64>, String> {
     match wert(gefunden, name) {
         None => Ok(None),
-        Some(roh) => roh
-            .parse()
-            .map(Some)
-            .map_err(|_| format!("`{name} {roh}` ist keine Zahl.")),
+        Some(roh) => roh.parse().map(Some).map_err(|_| {
+            let name = if name == "--fenster" {
+                "--window"
+            } else {
+                name
+            };
+            format!("`{name} {roh}` is not a number.")
+        }),
     }
 }
 
@@ -135,11 +139,11 @@ fn senden(args: &[String]) -> Result<(), String> {
     );
 
     let art = wert(&gefunden, "--art")
-        .ok_or_else(|| format!("`--art` fehlt. Möglich: {}.", ARTEN.join(", ")))?;
+        .ok_or_else(|| format!("`--kind` is missing. Possible: {}.", ARTEN.join(", ")))?;
 
     if !ARTEN.contains(&art) {
         return Err(format!(
-            "`{art}` ist keine Meldungsart. Möglich: {}.",
+            "`{art}` is not a notice kind. Possible: {}.",
             ARTEN.join(", ")
         ));
     }
@@ -147,13 +151,13 @@ fn senden(args: &[String]) -> Result<(), String> {
     // Rechner, Sitzung und Pane sind die Rückadresse. Ohne sie findet das
     // Abhaken nicht zurück, und das ✦ bliebe im Terminal stehen — eine Zeile,
     // deren Haken nichts tut, ist schlimmer als keine Zeile.
-    let rechner = wert(&gefunden, "--rechner").ok_or("`--rechner` fehlt.")?;
-    let sitzung = wert(&gefunden, "--sitzung").ok_or("`--sitzung` fehlt.")?;
-    let pane = zahl(&gefunden, "--pane")?.ok_or("`--pane` fehlt.")?;
+    let rechner = wert(&gefunden, "--rechner").ok_or("`--machine` is missing.")?;
+    let sitzung = wert(&gefunden, "--sitzung").ok_or("`--session` is missing.")?;
+    let pane = zahl(&gefunden, "--pane")?.ok_or("`--pane` is missing.")?;
 
     if titel.trim().is_empty() {
         return Err(
-            "Ohne Titel steht im Posteingang eine leere Zeile. `meldung senden --art … <titel>`"
+            "Without a title the inbox shows an empty line. `notice send --kind … <title>`"
                 .to_string(),
         );
     }
@@ -201,9 +205,9 @@ fn senden(args: &[String]) -> Result<(), String> {
     }
 
     let gemeldet: Gemeldet = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf report-imkr-event-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of report-imkr-event-tool: {e}"))?;
 
-    println!("Meldung #{} liegt im Posteingang.", gemeldet.id);
+    println!("Notice #{} is in the inbox.", gemeldet.id);
 
     Ok(())
 }
@@ -229,10 +233,10 @@ fn gelesen(args: &[String]) -> Result<(), String> {
     }
 
     let rueckweg: Rueckweg = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf fetch-imkr-read-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of fetch-imkr-read-tool: {e}"))?;
 
     if rueckweg.gelesen.is_empty() {
-        println!("Nichts abgehakt.");
+        println!("Nothing checked off.");
 
         return Ok(());
     }
@@ -246,7 +250,7 @@ fn gelesen(args: &[String]) -> Result<(), String> {
             g.pane.map(|p| p.to_string()).unwrap_or("?".into()),
             // Grösser als eins heisst: schon einmal geholt, nie bestätigt.
             if g.abholungen > 1 {
-                format!(" (zum {}. Mal geholt)", g.abholungen)
+                format!(" (fetched {} times)", g.abholungen)
             } else {
                 String::new()
             }
@@ -254,20 +258,20 @@ fn gelesen(args: &[String]) -> Result<(), String> {
     }
 
     println!();
-    println!("Erledigt melden:  ai-brain-harness meldung bestaetigen <nummer>");
+    println!("Report as done:  ai-brain-harness notice confirm <number>");
 
     Ok(())
 }
 
 fn bestaetigen(args: &[String]) -> Result<(), String> {
     let Some(roh) = args.first() else {
-        return Err("`ai-brain-harness meldung bestaetigen <nummer>`".to_string());
+        return Err("`ai-brain-harness notice confirm <number>`".to_string());
     };
 
     let nummer: u64 = roh
         .trim_start_matches('#')
         .parse()
-        .map_err(|_| format!("`{roh}` ist keine Meldungsnummer."))?;
+        .map_err(|_| format!("`{roh}` is not a notice number."))?;
 
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;

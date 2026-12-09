@@ -93,12 +93,8 @@ pub struct Verbindung {
 impl Verbindung {
     /// Verbindet und wartet auf `pusher:connection_established`.
     pub fn oeffnen(adresse: &str) -> Result<Self, String> {
-        let (ws, _) = tungstenite::connect(adresse).map_err(|e| {
-            format!(
-                "Reverb unter {} nicht erreichbar: {e}",
-                ohne_abfrage(adresse)
-            )
-        })?;
+        let (ws, _) = tungstenite::connect(adresse)
+            .map_err(|e| format!("Reverb at {} is not reachable: {e}", ohne_abfrage(adresse)))?;
 
         let mut verbindung = Verbindung {
             ws,
@@ -117,11 +113,11 @@ impl Verbindung {
         })?;
 
         if rahmen.ereignis == "pusher:error" {
-            return Err(format!("Reverb lehnt die Verbindung ab: {}", rahmen.daten));
+            return Err(format!("Reverb refuses the connection: {}", rahmen.daten));
         }
 
         let daten: serde_json::Value = serde_json::from_str(&rahmen.daten)
-            .map_err(|e| format!("connection_established ist unlesbar: {e}"))?;
+            .map_err(|e| format!("Cannot read connection_established: {e}"))?;
 
         verbindung.socket_id = daten
             .get("socket_id")
@@ -152,10 +148,7 @@ impl Verbindung {
         })?;
 
         if rahmen.ereignis != "pusher_internal:subscription_succeeded" {
-            return Err(format!(
-                "Abonnement von {kanal} abgelehnt: {}",
-                rahmen.daten
-            ));
+            return Err(format!("Subscription to {kanal} refused: {}", rahmen.daten));
         }
 
         Ok(())
@@ -169,7 +162,7 @@ impl Verbindung {
     pub fn naechster(&mut self) -> Result<Option<Rahmen>, String> {
         if let Some(seit) = self.ping_seit {
             if seit.elapsed() > FRIST_PONG {
-                return Err("Reverb antwortet nicht mehr auf Ping.".to_string());
+                return Err("Reverb no longer answers ping.".to_string());
             }
         } else if self.zuletzt.elapsed() > self.stille {
             self.senden(serde_json::json!({ "event": "pusher:ping", "data": {} }))?;
@@ -189,7 +182,7 @@ impl Verbindung {
             "pusher:error" => {
                 // 4000–4099: nicht wiederholen; alles andere: neu verbinden.
                 // Beides ist für die Leitung dasselbe — die Verbindung ist weg.
-                Err(format!("Reverb meldet einen Fehler: {}", rahmen.daten))
+                Err(format!("Reverb reports an error: {}", rahmen.daten))
             }
             _ => Ok(Some(rahmen)),
         }
@@ -205,17 +198,17 @@ impl Verbindung {
         let tcp = match self.ws.get_mut() {
             MaybeTlsStream::Plain(s) => s,
             MaybeTlsStream::Rustls(s) => s.get_mut(),
-            _ => return Err("Unbekannte Socket-Art.".to_string()),
+            _ => return Err("Unknown socket kind.".to_string()),
         };
 
         tcp.set_read_timeout(Some(frist))
-            .map_err(|e| format!("Lesefrist nicht setzbar: {e}"))
+            .map_err(|e| format!("Cannot set the read timeout: {e}"))
     }
 
     fn senden(&mut self, wert: serde_json::Value) -> Result<(), String> {
         self.ws
             .send(Message::text(wert.to_string()))
-            .map_err(|e| format!("Senden an Reverb scheiterte: {e}"))
+            .map_err(|e| format!("Sending to Reverb failed: {e}"))
     }
 
     /// Ein Rahmen oder `None` nach Ablauf der Lesefrist.
@@ -226,7 +219,7 @@ impl Verbindung {
                 self.ping_seit = None;
                 Ok(rahmen_lesen(text.as_str()))
             }
-            Ok(Message::Close(_)) => Err("Reverb hat die Verbindung geschlossen.".to_string()),
+            Ok(Message::Close(_)) => Err("Reverb closed the connection.".to_string()),
             Ok(_) => {
                 // WebSocket-Ping/Pong beantwortet tungstenite selbst; auch das
                 // ist ein Lebenszeichen.
@@ -241,7 +234,7 @@ impl Verbindung {
             {
                 Ok(None)
             }
-            Err(e) => Err(format!("Lesen von Reverb scheiterte: {e}")),
+            Err(e) => Err(format!("Reading from Reverb failed: {e}")),
         }
     }
 
@@ -257,7 +250,7 @@ impl Verbindung {
         }
 
         Err(format!(
-            "Reverb hat binnen {} s nicht geantwortet.",
+            "Reverb did not answer within {} s.",
             FRIST_AUFBAU.as_secs()
         ))
     }

@@ -174,7 +174,7 @@ impl<const LEISTE: bool> ksni::Tray for Tray<LEISTE> {
                     // genau die Beschwerde, mit der alles angefangen hat. Die
                     // Zeile steht im Protokoll des Trays, und der Fehler im
                     // Menü selbst.
-                    eprintln!("Menüfenster ging nicht auf: {grund}");
+                    eprintln!("Menu window did not open: {grund}");
                     crate::kern::fehler_melden(grund);
                 }
             }
@@ -323,8 +323,8 @@ fn entscheiden(wert: &str, layer_shell: impl FnOnce() -> bool) -> Klick {
                 Klick::EigenesFenster
             } else {
                 eprintln!(
-                    "{SCHALTER}=eigen, aber hier gibt es kein wlr-layer-shell — \
-                     der Linksklick schaltet stattdessen die Leitung."
+                    "{SCHALTER}=eigen, but there is no wlr-layer-shell here — \
+                     a left click switches the relay instead."
                 );
                 Klick::Schalter
             }
@@ -357,7 +357,7 @@ pub fn pruefen() -> Result<(), String> {
         fenster: popup::Fenster::keins(),
     }
     .spawn()
-    .map_err(|e| format!("Keine Leiste mit StatusNotifier: {e}"))?;
+    .map_err(|e| format!("No bar with StatusNotifier: {e}"))?;
 
     handle.shutdown().wait();
 
@@ -383,7 +383,7 @@ fn laufen<const LEISTE: bool>(klick: Klick) -> Result<(), String> {
     }
     .spawn()
     .map_err(|e| {
-        format!("Kein Tray verfügbar ({e}). Läuft eine Leiste mit StatusNotifier, z. B. waybar?")
+        format!("No tray available ({e}). Is a bar with StatusNotifier running, e.g. waybar?")
     })?;
 
     loop {
@@ -520,11 +520,11 @@ mod tests {
         let eintraege = menue::bauen(&kern);
 
         assert!(
-            eintraege.iter().any(|e| e.text() == Some("Live-Leitung")),
+            eintraege.iter().any(|e| e.text() == Some("Live relay")),
             "{eintraege:?}"
         );
         assert!(
-            eintraege.iter().any(|e| e.text() == Some("Tray beenden")),
+            eintraege.iter().any(|e| e.text() == Some("Quit tray")),
             "{eintraege:?}"
         );
     }

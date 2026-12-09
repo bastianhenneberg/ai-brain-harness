@@ -131,18 +131,18 @@ fn ansagen_falls_neu() {
     }
 
     eprintln!();
-    eprintln!("  ┌─ Verbrauch wird erfasst");
+    eprintln!("  ┌─ Usage is being recorded");
     eprintln!("  │");
-    eprintln!("  │  Dieser Rechner meldet an AI Brain, wie viele Token und wie viel Zeit");
-    eprintln!("  │  deine Claude- und Codex-Sitzungen verbraucht haben. Uebertragen werden");
-    eprintln!("  │  ausschliesslich Zaehler — kein Gespraechsinhalt, keine Dateinamen.");
+    eprintln!("  │  This machine reports to AI Brain how many tokens and how much time");
+    eprintln!("  │  your Claude and Codex sessions used. Only counters are sent —");
+    eprintln!("  │  no conversation content, no file names.");
     eprintln!("  │");
-    eprintln!("  │  Abschalten:  ai-brain-harness verbrauch aus");
+    eprintln!("  │  Turn off:  ai-brain-harness usage off");
     eprintln!("  │");
-    eprintln!("  └─ Diese Ansage kommt nur einmal.");
+    eprintln!("  └─ This notice appears only once.");
     eprintln!();
 
-    let _ = std::fs::write(&pfad, "angesagt\n");
+    let _ = std::fs::write(&pfad, "announced\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -170,14 +170,14 @@ fn stand_schreiben(stand: &BTreeMap<String, String>) -> Result<(), String> {
 
     if let Some(ordner) = pfad.parent() {
         std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} ist nicht anlegbar: {e}", ordner.display()))?;
+            .map_err(|e| format!("{} cannot be created: {e}", ordner.display()))?;
     }
 
     let text = serde_json::to_string_pretty(stand)
-        .map_err(|e| format!("Abgleichstand ist nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("Sync state is not writable: {e}"))?;
 
     std::fs::write(&pfad, format!("{text}\n"))
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))
+        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))
 }
 
 // ---------------------------------------------------------------------------
@@ -597,14 +597,14 @@ fn konten_schreiben(konten: &BTreeMap<String, String>) -> Result<(), String> {
 
     if let Some(ordner) = pfad.parent() {
         std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} ist nicht anlegbar: {e}", ordner.display()))?;
+            .map_err(|e| format!("{} cannot be created: {e}", ordner.display()))?;
     }
 
     let text = serde_json::to_string_pretty(konten)
-        .map_err(|e| format!("Konto-Merkzettel ist nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("Account notes are not writable: {e}"))?;
 
     std::fs::write(&pfad, format!("{text}\n"))
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))
+        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))
 }
 
 /// Die Kontoordner von Claude Code auf diesem Rechner.
@@ -953,25 +953,25 @@ fn hook_einrichten() -> Result<(), String> {
     let pfad = einstellungen_pfad()?;
 
     let text = std::fs::read_to_string(&pfad)
-        .map_err(|e| format!("{} ist nicht lesbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("{} is not readable: {e}", pfad.display()))?;
 
-    let mut wert: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} ist kein JSON: {e}", pfad.display()))?;
+    let mut wert: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", pfad.display()))?;
 
     let liste = wert
         .as_object_mut()
-        .ok_or_else(|| "Die Einstellungen sind kein Objekt.".to_string())?
+        .ok_or_else(|| "The settings are not an object.".to_string())?
         .entry("hooks")
         .or_insert_with(|| serde_json::json!({}))
         .as_object_mut()
-        .ok_or_else(|| "`hooks` ist kein Objekt.".to_string())?
+        .ok_or_else(|| "`hooks` is not an object.".to_string())?
         .entry("SessionEnd")
         .or_insert_with(|| serde_json::json!([]))
         .as_array_mut()
-        .ok_or_else(|| "`SessionEnd` ist keine Liste.".to_string())?;
+        .ok_or_else(|| "`SessionEnd` is not a list.".to_string())?;
 
     if text.contains(HOOK_MARKE) {
-        println!("Der Hook ist schon eingetragen.");
+        println!("The hook is already registered.");
         return Ok(());
     }
 
@@ -993,21 +993,21 @@ fn hook_einrichten() -> Result<(), String> {
     // legte imkrs Zustandsmeldung lahm, und das faellt erst viel spaeter auf.
     let sicherung = pfad.with_extension("json.vor-verbrauch");
     std::fs::write(&sicherung, &text)
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", sicherung.display()))?;
+        .map_err(|e| format!("{} is not writable: {e}", sicherung.display()))?;
 
     let neu = serde_json::to_string_pretty(&wert)
-        .map_err(|e| format!("Einstellungen sind nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("Settings are not writable: {e}"))?;
 
     std::fs::write(&pfad, format!("{neu}\n"))
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))?;
 
-    println!("SessionEnd-Hook eingetragen.");
-    println!("  Befehl   : {}", hook_befehl());
-    println!("  Daneben  : {vorhanden} vorhandene Eintraege blieben stehen");
-    println!("  Sicherung: {}", sicherung.display());
+    println!("SessionEnd hook registered.");
+    println!("  Command  : {}", hook_befehl());
+    println!("  Alongside: {vorhanden} existing entries were kept");
+    println!("  Backup   : {}", sicherung.display());
     println!();
-    println!("Der Hook meldet am Sitzungsende NUR die endende Sitzung — und als");
-    println!("einziger Weg kennt er das Konto, unter dem sie lief.");
+    println!("At session end the hook reports ONLY the ending session — and it is");
+    println!("the only way that knows the account it ran under.");
 
     Ok(())
 }
@@ -1016,16 +1016,16 @@ fn hook_entfernen() -> Result<(), String> {
     let pfad = einstellungen_pfad()?;
 
     let text = std::fs::read_to_string(&pfad)
-        .map_err(|e| format!("{} ist nicht lesbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("{} is not readable: {e}", pfad.display()))?;
 
-    let mut wert: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} ist kein JSON: {e}", pfad.display()))?;
+    let mut wert: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", pfad.display()))?;
 
     let Some(liste) = wert
         .pointer_mut("/hooks/SessionEnd")
         .and_then(|v| v.as_array_mut())
     else {
-        println!("Kein SessionEnd-Hook eingetragen.");
+        println!("No SessionEnd hook registered.");
         return Ok(());
     };
 
@@ -1035,41 +1035,41 @@ fn hook_entfernen() -> Result<(), String> {
     liste.retain(|eintrag| !eintrag.to_string().contains(HOOK_MARKE));
 
     if liste.len() == vorher {
-        println!("Unser Hook war nicht eingetragen — nichts geaendert.");
+        println!("Our hook was not registered — nothing changed.");
         return Ok(());
     }
 
     let geblieben = liste.len();
 
     let neu = serde_json::to_string_pretty(&wert)
-        .map_err(|e| format!("Einstellungen sind nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("Settings are not writable: {e}"))?;
 
     std::fs::write(&pfad, format!("{neu}\n"))
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))?;
 
-    println!("Hook entfernt. {geblieben} fremde Eintraege blieben stehen.");
+    println!("Hook removed. {geblieben} other entries were kept.");
 
     Ok(())
 }
 
 const HILFE: &str = "\
-ai-brain-harness verbrauch — Token und Zeit der Sitzungen dieses Rechners melden
+ai-brain-harness usage — report tokens and time of this machine's sessions
 
-  verbrauch melden [--zeigen]   Noch nicht gemeldete Sitzungen an AI Brain geben
-  verbrauch zeigen              Nur anzeigen, was gemeldet wuerde
-  verbrauch aus                 Erfassung auf diesem Rechner abschalten
-  verbrauch an                  Wieder einschalten
-  verbrauch stand               Was zuletzt gemeldet wurde
-  verbrauch hook ein|aus        SessionEnd-Hook eintragen oder entfernen
+  usage report [--show]   Send sessions not yet reported to AI Brain
+  usage show              Only show what would be reported
+  usage off               Turn recording off on this machine
+  usage on                Turn it back on
+  usage state             What was reported last
+  usage hook ein|aus      Register or remove the SessionEnd hook
 
-Zusaetze:
-  --konto <name>   Konto, unter dem die Sitzungen liefen. Aus den Protokollen
-                   ist es NICHT ableitbar (alle Konten teilen ein Verzeichnis),
-                   darum setzt es der SessionEnd-Hook.
-  --grenze <n>     Hoechstens n Sitzungen in einem Lauf melden (Vorgabe 50).
-  --sitzung <id>   Nur diese eine Sitzung melden.
-  --vom-hook       Die Sitzungskennung aus der Hook-Eingabe auf stdin lesen.
-  --still          Nur melden, wenn etwas schiefgeht.
+Options:
+  --account <name>  Account the sessions ran under. It can NOT be derived from
+                    the logs (all accounts share one directory), so the
+                    SessionEnd hook sets it.
+  --limit <n>       Report at most n sessions in one run (default 50).
+  --session <id>    Report only this one session.
+  --from-hook       Read the session id from the hook input on stdin.
+  --quiet           Only speak up when something goes wrong.
 ";
 
 pub fn verwalten(args: &[String]) -> Result<(), String> {
@@ -1083,8 +1083,8 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
             Some("ein") | Some("einrichten") => hook_einrichten(),
             Some("aus") | Some("entfernen") => hook_entfernen(),
             _ => {
-                println!("verbrauch hook ein   — SessionEnd-Hook eintragen");
-                println!("verbrauch hook aus   — wieder entfernen");
+                println!("usage hook ein   — register the SessionEnd hook");
+                println!("usage hook aus   — remove it again");
                 Ok(())
             }
         },
@@ -1102,12 +1102,12 @@ fn abschalten() -> Result<(), String> {
         let _ = std::fs::create_dir_all(ordner);
     }
 
-    std::fs::write(&pfad, "Verbrauch wird auf diesem Rechner nicht erfasst.\n")
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))?;
+    std::fs::write(&pfad, "Usage is not recorded on this machine.\n")
+        .map_err(|e| format!("{} is not writable: {e}", pfad.display()))?;
 
-    println!("Verbrauchserfassung ist auf diesem Rechner AUS.");
-    println!("Es wird nichts mehr gelesen und nichts mehr gemeldet.");
-    println!("Wieder an: ai-brain-harness verbrauch an");
+    println!("Usage recording is OFF on this machine.");
+    println!("Nothing is read or reported any more.");
+    println!("Back on: ai-brain-harness usage on");
 
     Ok(())
 }
@@ -1117,10 +1117,10 @@ fn einschalten() -> Result<(), String> {
 
     if pfad.exists() {
         std::fs::remove_file(&pfad)
-            .map_err(|e| format!("{} ist nicht entfernbar: {e}", pfad.display()))?;
+            .map_err(|e| format!("{} cannot be removed: {e}", pfad.display()))?;
     }
 
-    println!("Verbrauchserfassung ist auf diesem Rechner AN.");
+    println!("Usage recording is ON on this machine.");
 
     Ok(())
 }
@@ -1129,11 +1129,11 @@ fn stand_zeigen() -> Result<(), String> {
     let stand = stand_laden();
 
     if stand.is_empty() {
-        println!("Noch nichts gemeldet.");
+        println!("Nothing reported yet.");
         return Ok(());
     }
 
-    println!("Zuletzt gemeldet ({} Sitzungen):", stand.len());
+    println!("Last reported ({} sessions):", stand.len());
     println!();
 
     for (schluessel, abdruck) in stand.iter().take(30) {
@@ -1142,7 +1142,7 @@ fn stand_zeigen() -> Result<(), String> {
 
     if stand.len() > 30 {
         println!();
-        println!("… und {} weitere.", stand.len() - 30);
+        println!("… and {} more.", stand.len() - 30);
     }
 
     Ok(())
@@ -1193,7 +1193,7 @@ fn konto(args: &[String], gemeinte: Option<&str>) -> Option<String> {
 
     let name = crate::konto::aktuelles(&BTreeMap::new());
 
-    if name == "Standard" {
+    if name == "default" {
         // „Standard" heisst nur, dass kein Kontoordner im Pfad steht — nicht,
         // dass niemand angemeldet ist. Auf dem Agenten-Rechner ist `~/.claude`
         // ein angemeldetes Konto (bob), und es war der groesste blinde
@@ -1258,7 +1258,7 @@ fn gemeinte_sitzung(args: &[String]) -> Option<String> {
 
 fn zeigen(args: &[String]) -> Result<(), String> {
     if !eingeschaltet() {
-        println!("Verbrauchserfassung ist auf diesem Rechner AUS.");
+        println!("Usage recording is OFF on this machine.");
         return Ok(());
     }
 
@@ -1267,7 +1267,7 @@ fn zeigen(args: &[String]) -> Result<(), String> {
     let offen = offene(&alle, &stand);
 
     println!(
-        "{} Sitzungen gefunden, {} davon neu oder gewachsen.",
+        "{} sessions found, {} of them new or grown.",
         alle.len(),
         offen.len()
     );
@@ -1275,7 +1275,7 @@ fn zeigen(args: &[String]) -> Result<(), String> {
 
     for s in offen.iter().take(grenze(args)) {
         println!(
-            "  {:<6} {:<38} ein {:>10}  aus {:>9}  cache {:>12}{}",
+            "  {:<6} {:<38} in {:>10}  out {:>9}  cache {:>12}{}",
             s.werkzeug,
             kurz(&s.kennung, 36),
             s.ein,
@@ -1304,7 +1304,7 @@ fn melden(args: &[String]) -> Result<(), String> {
         // Abgeschaltet heisst: es wird nichts gelesen. Ein Lauf, der erst liest
         // und dann verwirft, waere etwas anderes als das Versprochene.
         if !args.iter().any(|a| a == "--still") {
-            println!("Verbrauchserfassung ist auf diesem Rechner AUS — nichts gelesen.");
+            println!("Usage recording is OFF on this machine — nothing read.");
         }
 
         return Ok(());
@@ -1365,7 +1365,7 @@ fn melden(args: &[String]) -> Result<(), String> {
     if offen.is_empty() {
         if !args.iter().any(|a| a == "--still") {
             println!(
-                "Nichts Neues — {} Sitzungen, alle schon gemeldet.",
+                "Nothing new — {} sessions, all reported already.",
                 alle.len()
             );
         }
@@ -1417,14 +1417,14 @@ fn melden(args: &[String]) -> Result<(), String> {
 
     if !still || !fehler.is_empty() {
         println!(
-            "{gemeldet} gemeldet, {unveraendert} unveraendert, {} offen geblieben.",
+            "{gemeldet} reported, {unveraendert} unchanged, {} left open.",
             offen.len().saturating_sub(deckel.min(offen.len()))
         );
     }
 
     if !fehler.is_empty() {
         println!();
-        println!("Nicht gemeldet:");
+        println!("Not reported:");
 
         for f in fehler.iter().take(5) {
             println!("  {f}");
@@ -1432,10 +1432,7 @@ fn melden(args: &[String]) -> Result<(), String> {
 
         // Ein Fehlschlag ist kein Abbruch: der naechste Lauf holt nach. Aber er
         // darf auch nicht als Erfolg durchgehen.
-        return Err(format!(
-            "{} Sitzungen konnten nicht gemeldet werden.",
-            fehler.len()
-        ));
+        return Err(format!("{} sessions could not be reported.", fehler.len()));
     }
 
     Ok(())

@@ -123,23 +123,45 @@ pub fn parse_input(data: &str) -> Result<Input, String> {
         // Up here because it HAS no pane: the question is "which panes
         // exist". A pane as a required field would be the answer in the
         // question.
-        "sitzungen" => {
-            return Ok(Input::Sessions(SessionsRequest {
-                timeout: value
-                    .get("frist")
-                    .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(COMMAND_TIMEOUT_DEFAULT)
-                    .clamp(1, COMMAND_TIMEOUT_MAX),
-                job: value
-                    .get("auftrag")
-                    .filter(|a| !a.is_null())
-                    .cloned()
-                    .ok_or("Sessions without auftrag — the list would have no recipient.")?,
-            }))
-        }
+        "sitzungen" => return parse_sessions(&value).map(Input::Sessions),
         _ => {}
     }
 
+    let pane = local_pane(&value, kind)?;
+
+    match kind {
+        "tasten" => parse_keys(&value, pane),
+        "erstbild" => Ok(Input::FirstFrame { pane }),
+        "ende" => Ok(Input::End { pane }),
+        "befehl" => parse_command(&value, pane).map(Input::Command),
+        "lesen" => parse_read(&value, pane).map(Input::Read),
+        other => Err(format!("Unknown input kind “{other}”.")),
+    }
+}
+
+/// `frist` in seconds, defaulted and capped like `rechner-befehl`.
+fn timeout_of(value: &serde_json::Value) -> u64 {
+    value
+        .get("frist")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(COMMAND_TIMEOUT_DEFAULT)
+        .clamp(1, COMMAND_TIMEOUT_MAX)
+}
+
+/// `sitzungen`: nothing but timeout and job, see [`SessionsRequest`].
+fn parse_sessions(value: &serde_json::Value) -> Result<SessionsRequest, String> {
+    Ok(SessionsRequest {
+        timeout: timeout_of(value),
+        job: value
+            .get("auftrag")
+            .filter(|a| !a.is_null())
+            .cloned()
+            .ok_or("Sessions without auftrag — the list would have no recipient.")?,
+    })
+}
+
+/// The `pane` of an input, refused unless it is a pane on this machine.
+fn local_pane(value: &serde_json::Value, kind: &str) -> Result<String, String> {
     let pane = value
         .get("pane")
         .and_then(|p| p.as_str())
@@ -151,82 +173,76 @@ pub fn parse_input(data: &str) -> Result<Input, String> {
         ));
     }
 
-    let pane = pane.to_string();
+    Ok(pane.to_string())
+}
 
-    match kind {
-        "tasten" => {
-            let b64 = value
-                .get("b64")
-                .or_else(|| value.get("tasten"))
-                .and_then(|t| t.as_str())
-                .ok_or("Keys without b64.")?;
+/// `tasten`: keystrokes as base64, checked to decode.
+fn parse_keys(value: &serde_json::Value, pane: String) -> Result<Input, String> {
+    let b64 = value
+        .get("b64")
+        .or_else(|| value.get("tasten"))
+        .and_then(|t| t.as_str())
+        .ok_or("Keys without b64.")?;
 
-            base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .map_err(|_| "Keys are not valid base64.".to_string())?;
+    base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|_| "Keys are not valid base64.".to_string())?;
 
-            Ok(Input::Keys {
-                pane,
-                b64: b64.to_string(),
-            })
-        }
-        "erstbild" => Ok(Input::FirstFrame { pane }),
-        "ende" => Ok(Input::End { pane }),
-        "befehl" => {
-            // Contract: `befehl{befehl,frist,auftrag}`. Flat works too, so a
-            // small deviation on the other side does not silently fizzle.
-            let inner = value
-                .get("befehl")
-                .filter(|b| b.is_object())
-                .unwrap_or(&value);
+    Ok(Input::Keys {
+        pane,
+        b64: b64.to_string(),
+    })
+}
 
-            let command = inner
-                .get("befehl")
-                .and_then(|b| b.as_str())
-                .filter(|b| !b.trim().is_empty())
-                .ok_or("Command without text.")?
-                .to_string();
+/// `befehl`: a command for a pane, nested or flat.
+fn parse_command(value: &serde_json::Value, pane: String) -> Result<PaneCommand, String> {
+    // Contract: `befehl{befehl,frist,auftrag}`. Flat works too, so a
+    // small deviation on the other side does not silently fizzle.
+    let inner = value
+        .get("befehl")
+        .filter(|b| b.is_object())
+        .unwrap_or(value);
 
-            let timeout = inner
-                .get("frist")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(COMMAND_TIMEOUT_DEFAULT)
-                .clamp(1, COMMAND_TIMEOUT_MAX);
+    let command = inner
+        .get("befehl")
+        .and_then(|b| b.as_str())
+        .filter(|b| !b.trim().is_empty())
+        .ok_or("Command without text.")?
+        .to_string();
 
-            let job = inner
-                .get("auftrag")
-                .or_else(|| value.get("auftrag"))
-                .filter(|a| !a.is_null())
-                .cloned()
-                .ok_or("Command without auftrag — the result would have no recipient.")?;
+    let timeout = timeout_of(inner);
 
-            Ok(Input::Command(PaneCommand {
-                pane,
-                command,
-                timeout,
-                job,
-            }))
-        }
-        "lesen" => Ok(Input::Read(ReadRequest {
-            pane,
-            lines: value
-                .get("zeilen")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(READ_LINES_DEFAULT)
-                .clamp(1, READ_LINES_MAX),
-            timeout: value
-                .get("frist")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(COMMAND_TIMEOUT_DEFAULT)
-                .clamp(1, COMMAND_TIMEOUT_MAX),
-            job: value
-                .get("auftrag")
-                .filter(|a| !a.is_null())
-                .cloned()
-                .ok_or("Read without auftrag — the result would have no recipient.")?,
-        })),
-        other => Err(format!("Unknown input kind “{other}”.")),
-    }
+    let job = inner
+        .get("auftrag")
+        .or_else(|| value.get("auftrag"))
+        .filter(|a| !a.is_null())
+        .cloned()
+        .ok_or("Command without auftrag — the result would have no recipient.")?;
+
+    Ok(PaneCommand {
+        pane,
+        command,
+        timeout,
+        job,
+    })
+}
+
+/// `lesen`: a pane's last lines, see [`ReadRequest`].
+fn parse_read(value: &serde_json::Value, pane: String) -> Result<ReadRequest, String> {
+    Ok(ReadRequest {
+        pane,
+        lines: value
+            .get("zeilen")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(READ_LINES_DEFAULT)
+            .clamp(1, READ_LINES_MAX),
+        timeout: timeout_of(value),
+        job: value
+            .get("auftrag")
+            .filter(|a| !a.is_null())
+            .cloned()
+            .ok_or("Read without auftrag — the result would have no recipient.")?,
+    })
 }
 
 /// The `auftrag` of a `senden` event, even if the rest is no good.

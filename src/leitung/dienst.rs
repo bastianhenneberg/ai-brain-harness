@@ -136,53 +136,11 @@ pub(super) fn service() -> Result<(), String> {
         }
 
         // 2 ─ Track the grant. Only the service writes `auto`.
-        let grant = ask_grant(&connection);
-        let before = matches!(state_now(), SwitchState::Automatic);
-
-        match &grant {
-            Some((on, channels)) => {
-                set_auto(*on);
-                set_relay_grants(channels);
-
-                if *on && !before {
-                    log(&format!(
-                        "This machine is granted: {} — the relay goes on automatically.",
-                        if channels.is_empty() {
-                            "yes".to_string()
-                        } else {
-                            channels.join(", ")
-                        }
-                    ));
-                }
-            }
-            // No answer does not mean "no": `auto` stays as it was. A network
-            // outage should not hang up a relay that was rightly up.
-            //
-            // Only the FIRST outage and the recovery are logged, not every
-            // attempt (the same pattern as for the heartbeat and the bundler's
-            // Brain outages). The same line every five minutes makes the log
-            // unreadable exactly when you search it for a real event.
-            None => {
-                if !INSTANCE_SILENT.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    log("No answer about the grant — the switch stays as it is.");
-                }
-            }
-        }
-
-        if grant.is_some() && INSTANCE_SILENT.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            log("AI Brain answers again.");
-        }
+        let grant = track_grant(&connection);
 
         // 3 ─ On? Then hold. Otherwise wait and ask again.
         if !switch_is_on() {
-            set_relay_status(
-                "wartet",
-                Some(match &grant {
-                    Some((false, _)) => "no channel has granted this machine",
-                    Some((true, _)) => "the switch is off",
-                    None => "AI Brain does not answer",
-                }),
-            );
+            set_relay_status("wartet", Some(waiting_reason(grant.as_ref())));
 
             wait_until_on(GRANT_POLL_INTERVAL);
             continue;
@@ -192,6 +150,57 @@ pub(super) fn service() -> Result<(), String> {
         // Running against it would not change the answer, and an autostart
         // without KeepAlive brings it back at the next login.
         hold(&connection)?;
+    }
+}
+
+/// Asks AI Brain for the grant and writes the answer into `auto`.
+fn track_grant(connection: &Connection) -> Option<(bool, Vec<String>)> {
+    let grant = ask_grant(connection);
+    let before = matches!(state_now(), SwitchState::Automatic);
+
+    match &grant {
+        Some((on, channels)) => {
+            set_auto(*on);
+            set_relay_grants(channels);
+
+            if *on && !before {
+                log(&format!(
+                    "This machine is granted: {} — the relay goes on automatically.",
+                    if channels.is_empty() {
+                        "yes".to_string()
+                    } else {
+                        channels.join(", ")
+                    }
+                ));
+            }
+        }
+        // No answer does not mean "no": `auto` stays as it was. A network
+        // outage should not hang up a relay that was rightly up.
+        //
+        // Only the FIRST outage and the recovery are logged, not every
+        // attempt (the same pattern as for the heartbeat and the bundler's
+        // Brain outages). The same line every five minutes makes the log
+        // unreadable exactly when you search it for a real event.
+        None => {
+            if !INSTANCE_SILENT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                log("No answer about the grant — the switch stays as it is.");
+            }
+        }
+    }
+
+    if grant.is_some() && INSTANCE_SILENT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        log("AI Brain answers again.");
+    }
+
+    grant
+}
+
+/// Why the service waits instead of holding the relay.
+fn waiting_reason(grant: Option<&(bool, Vec<String>)>) -> &'static str {
+    match grant {
+        Some((false, _)) => "no channel has granted this machine",
+        Some((true, _)) => "the switch is off",
+        None => "AI Brain does not answer",
     }
 }
 
@@ -266,6 +275,27 @@ pub(super) fn hold(connection: &Connection) -> Result<(), String> {
 
 /// One connection from setup to drop. `Ok` means: the switch dropped.
 pub(super) fn run_session(c: &Connection, st: &mut Control, pause: &mut u64) -> Result<(), Abort> {
+    let (conn, channel) = connect(c)?;
+
+    log(&format!(
+        "connected, listening on {}",
+        channel.input_channel
+    ));
+    set_relay_status("verbunden", None);
+    *pause = 1;
+
+    {
+        let c = c.clone();
+        let e = st.fatal.clone();
+        std::thread::spawn(move || send_page_if_new(&c, &e));
+    }
+
+    listen(c, st, conn, &channel.input_channel)
+}
+
+/// Asks Brain for the channel, opens the socket and subscribes to the input
+/// channel with Brain's signature.
+fn connect(c: &Connection) -> Result<(Verbindung, ChannelInfo), Abort> {
     let raw = request(c, "GET", "geraete/kanal", None).map_err(HttpError::into_abort)?;
     let channel: ChannelInfo = serde_json::from_str(&raw)
         .map_err(|e| Abort::Retry(format!("Cannot read the channel info: {e}")))?;
@@ -300,19 +330,17 @@ pub(super) fn run_session(c: &Connection, st: &mut Control, pause: &mut u64) -> 
     conn.abonnieren(&channel.input_channel, &auth)
         .map_err(Abort::Retry)?;
 
-    log(&format!(
-        "connected, listening on {}",
-        channel.input_channel
-    ));
-    set_relay_status("verbunden", None);
-    *pause = 1;
+    Ok((conn, channel))
+}
 
-    {
-        let c = c.clone();
-        let e = st.fatal.clone();
-        std::thread::spawn(move || send_page_if_new(&c, &e));
-    }
-
+/// The read loop of an open connection: switch, heartbeat, fatal errors,
+/// held-back inputs, then the next frame.
+fn listen(
+    c: &Connection,
+    st: &mut Control,
+    mut conn: Verbindung,
+    input_channel: &str,
+) -> Result<(), Abort> {
     // New per connection: after a reconnect the other side may count on
     // differently, and an old buffer would then hold on to events.
     let mut order = InputOrder::new();
@@ -325,13 +353,7 @@ pub(super) fn run_session(c: &Connection, st: &mut Control, pause: &mut u64) -> 
             return Ok(());
         }
 
-        if last_beat.is_none_or(|t| t.elapsed() >= HEARTBEAT_INTERVAL) {
-            let first = last_beat.is_none();
-            last_beat = Some(Instant::now());
-            let c = c.clone();
-            let e = st.fatal.clone();
-            std::thread::spawn(move || heartbeat(&c, &e, first));
-        }
+        beat_if_due(c, st, &mut last_beat);
 
         st.clean_up();
 
@@ -348,7 +370,7 @@ pub(super) fn run_session(c: &Connection, st: &mut Control, pause: &mut u64) -> 
         match conn.naechster() {
             Ok(Some(frame))
                 if frame.ereignis == "geraet.eingabe"
-                    && frame.kanal.as_deref() == Some(channel.input_channel.as_str()) =>
+                    && frame.kanal.as_deref() == Some(input_channel) =>
             {
                 for data in order.arrive(frame.daten, Instant::now()) {
                     st.process(&data);
@@ -365,6 +387,17 @@ pub(super) fn run_session(c: &Connection, st: &mut Control, pause: &mut u64) -> 
             Ok(None) => {}
             Err(reason) => return Err(Abort::Retry(reason)),
         }
+    }
+}
+
+/// Sends a heartbeat in the background once the interval has passed.
+fn beat_if_due(c: &Connection, st: &Control, last_beat: &mut Option<Instant>) {
+    if last_beat.is_none_or(|t| t.elapsed() >= HEARTBEAT_INTERVAL) {
+        let first = last_beat.is_none();
+        *last_beat = Some(Instant::now());
+        let c = c.clone();
+        let e = st.fatal.clone();
+        std::thread::spawn(move || heartbeat(&c, &e, first));
     }
 }
 

@@ -207,57 +207,7 @@ pub fn filter_sessions(raw: &str) -> Result<String, String> {
 
     let list = value.as_array().ok_or("imkr ls --json returned no list.")?;
 
-    let mut sessions = Vec::new();
-
-    for session in list {
-        let name = session
-            .get("name")
-            .and_then(|n| n.as_str())
-            .unwrap_or_default()
-            .to_string();
-
-        let mut m = serde_json::Map::new();
-        m.insert("name".into(), name.clone().into());
-        m.insert(
-            "fenster".into(),
-            session
-                .get("windows")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0)
-                .into(),
-        );
-        m.insert(
-            "panes".into(),
-            session
-                .get("panes")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0)
-                .into(),
-        );
-
-        // State count per session, as `imkr ls` shows it.
-        if let Some(agents) = session.get("agents").filter(|a| a.is_object()) {
-            m.insert("agenten".into(), agents.clone());
-        }
-
-        // A dormant session has no panes to read; that needs saying, otherwise
-        // an agent looks for addresses that do not exist.
-        if let Some(dormant) = session.get("dormant").and_then(|d| d.as_str()) {
-            m.insert("ruht".into(), dormant.into());
-        }
-
-        let panes: Vec<serde_json::Value> = session
-            .get("all_panes")
-            .and_then(|p| p.as_array())
-            .map_or_default(|p| p.iter().map(|e| filtered_pane(&name, e)).collect());
-
-        // `pane_liste` and not `fenster_panes`: next to it `panes` is a NUMBER,
-        // and "fenster_panes" reads like "panes per window", a grouping that
-        // does not exist here. The list is flat, each entry names its window.
-        m.insert("pane_liste".into(), panes.into());
-
-        sessions.push(serde_json::Value::Object(m));
-    }
+    let sessions: Vec<serde_json::Value> = list.iter().map(filtered_session).collect();
 
     // Drop pane lists from the back until it fits. From the back and not by a
     // ranking: any other choice would mean deciding here which session matters
@@ -274,6 +224,57 @@ pub fn filter_sessions(raw: &str) -> Result<String, String> {
     // Not more than a statement about the number of sessions is left, but it
     // is true, and invalid JSON would not be.
     Ok(sessions_document(&sessions, sessions.len()))
+}
+
+/// One session of `imkr ls --json`, reduced to the allowlisted fields.
+fn filtered_session(session: &serde_json::Value) -> serde_json::Value {
+    let name = session
+        .get("name")
+        .and_then(|n| n.as_str())
+        .unwrap_or_default()
+        .to_string();
+
+    let mut m = serde_json::Map::new();
+    m.insert("name".into(), name.clone().into());
+    m.insert(
+        "fenster".into(),
+        session
+            .get("windows")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            .into(),
+    );
+    m.insert(
+        "panes".into(),
+        session
+            .get("panes")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            .into(),
+    );
+
+    // State count per session, as `imkr ls` shows it.
+    if let Some(agents) = session.get("agents").filter(|a| a.is_object()) {
+        m.insert("agenten".into(), agents.clone());
+    }
+
+    // A dormant session has no panes to read; that needs saying, otherwise
+    // an agent looks for addresses that do not exist.
+    if let Some(dormant) = session.get("dormant").and_then(|d| d.as_str()) {
+        m.insert("ruht".into(), dormant.into());
+    }
+
+    let panes: Vec<serde_json::Value> = session
+        .get("all_panes")
+        .and_then(|p| p.as_array())
+        .map_or_default(|p| p.iter().map(|e| filtered_pane(&name, e)).collect());
+
+    // `pane_liste` and not `fenster_panes`: next to it `panes` is a NUMBER,
+    // and "fenster_panes" reads like "panes per window", a grouping that
+    // does not exist here. The list is flat, each entry names its window.
+    m.insert("pane_liste".into(), panes.into());
+
+    serde_json::Value::Object(m)
 }
 
 /// Lists the sessions and reports the list the same way as a command result.

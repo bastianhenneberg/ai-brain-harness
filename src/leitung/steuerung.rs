@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use super::befehl::{report_read, report_refusal, report_sessions, run_and_report_command};
-use super::buendler::{parse_tap_line, Bundler, TapLine};
+use super::buendler::{parse_tap_line, Block, Bundler, TapLine};
 use super::eingabe::{parse_input, refused_job, send_job, Input};
 use super::http::{request, HttpError};
 use super::prozess::terminate;
@@ -38,33 +38,14 @@ impl Control {
         let input = match parse_input(data) {
             Ok(e) => e,
             Err(reason) => {
-                log(&reason);
-                // An unreadable `senden` with a job still gets an answer;
-                // otherwise the browser waits in vain.
-                if let Some(job) = send_job(data) {
-                    let c = self.c.clone();
-                    std::thread::spawn(move || report_send_result(&c, Some(&job), &Err(reason)));
-                } else if let Some(job) = refused_job(data) {
-                    // The same for `befehl` and `lesen`: the agent should read
-                    // the reason instead of seeing "no answer" until the timeout.
-                    let c = self.c.clone();
-                    std::thread::spawn(move || report_refusal(&c, &job, &reason));
-                }
+                self.answer_unreadable(data, reason);
                 return;
             }
         };
 
         match input {
             Input::Resize => {}
-            Input::Viewer => match &self.viewer {
-                Some(z) if z.alive() => z.beat(),
-                _ => {
-                    if let Some(old) = self.viewer.take() {
-                        old.stop();
-                    }
-                    self.viewer = Some(Viewer::start(&self.c, self.fatal.clone()));
-                }
-            },
+            Input::Viewer => self.keep_viewer(),
             Input::Page => {
                 log("Page requested.");
                 let c = self.c.clone();
@@ -115,6 +96,35 @@ impl Control {
                 ));
                 let c = self.c.clone();
                 std::thread::spawn(move || report_sessions(&c, &sessions));
+            }
+        }
+    }
+
+    /// Logs an unreadable input and still answers it when it names a job.
+    fn answer_unreadable(&self, data: &str, reason: String) {
+        log(&reason);
+        // An unreadable `senden` with a job still gets an answer;
+        // otherwise the browser waits in vain.
+        if let Some(job) = send_job(data) {
+            let c = self.c.clone();
+            std::thread::spawn(move || report_send_result(&c, Some(&job), &Err(reason)));
+        } else if let Some(job) = refused_job(data) {
+            // The same for `befehl` and `lesen`: the agent should read
+            // the reason instead of seeing "no answer" until the timeout.
+            let c = self.c.clone();
+            std::thread::spawn(move || report_refusal(&c, &job, &reason));
+        }
+    }
+
+    /// A viewer heartbeat: keeps the running viewer, or starts a fresh one.
+    fn keep_viewer(&mut self) {
+        match &self.viewer {
+            Some(z) if z.alive() => z.beat(),
+            _ => {
+                if let Some(old) = self.viewer.take() {
+                    old.stop();
+                }
+                self.viewer = Some(Viewer::start(&self.c, self.fatal.clone()));
             }
         }
     }
@@ -279,90 +289,122 @@ pub(super) fn post_blocks(
 ) {
     let mut b = Bundler::new(pane);
 
-    let request_full_screen = || {
-        if let Ok(mut e) = input.lock() {
-            if let Some(stdin) = e.as_mut() {
-                let _ = writeln!(stdin, "{}", serde_json::json!({ "screen": true }));
-                let _ = stdin.flush();
+    while !b.finished {
+        for block in b.take_lines(next_lines(&rx)) {
+            match post_block(c, pane, &mut b, &block, fatal) {
+                BlockOutcome::Delivered => {}
+                BlockOutcome::StartOver => {
+                    request_full_screen(input);
+                    break;
+                }
+                BlockOutcome::HangUp => return,
             }
         }
-    };
+    }
+}
 
-    while !b.finished {
-        let lines: Vec<TapLine> = match rx.recv() {
-            Ok(first) => std::iter::once(first)
-                .chain(rx.try_iter().take(255))
-                .collect(),
-            Err(_) => {
-                // imkr is gone without saying `exit` (SIGTERM). The browser
-                // should still know that this is the end.
-                vec![TapLine::Exit]
-            }
-        };
+/// The next batch from the tap: one line waited for, then whatever else is
+/// already there, at most 256 in all.
+fn next_lines(rx: &mpsc::Receiver<TapLine>) -> Vec<TapLine> {
+    match rx.recv() {
+        Ok(first) => std::iter::once(first)
+            .chain(rx.try_iter().take(255))
+            .collect(),
+        Err(_) => {
+            // imkr is gone without saying `exit` (SIGTERM). The browser
+            // should still know that this is the end.
+            vec![TapLine::Exit]
+        }
+    }
+}
 
-        for block in b.take_lines(lines) {
-            // The bolt before the network: Brain would say 422, Reverb nothing
-            // at all. It also shrinks: otherwise the same full screen would come
-            // again just as heavy, and the relay would go in circles.
-            if block.json.len() > b.limit {
-                log(&format!(
-                    "ERROR: block of {} bytes not sent, bundling smaller.",
-                    block.json.len()
+/// Asks the tap for a full screen, so the browser can start over.
+fn request_full_screen(input: &Arc<Mutex<Option<ChildStdin>>>) {
+    if let Ok(mut e) = input.lock() {
+        if let Some(stdin) = e.as_mut() {
+            let _ = writeln!(stdin, "{}", serde_json::json!({ "screen": true }));
+            let _ = stdin.flush();
+        }
+    }
+}
+
+/// What one block left behind.
+enum BlockOutcome {
+    /// Brain has it; on with the next.
+    Delivered,
+    /// Lost or refused: drop the rest of the batch and ask for a full screen.
+    StartOver,
+    /// Brain refuses for good; the main loop hangs up.
+    HangUp,
+}
+
+/// Sends one block and books the answer in the bundler.
+fn post_block(
+    c: &Connection,
+    pane: &str,
+    b: &mut Bundler,
+    block: &Block,
+    fatal: &Arc<Mutex<Option<String>>>,
+) -> BlockOutcome {
+    // The bolt before the network: Brain would say 422, Reverb nothing
+    // at all. It also shrinks: otherwise the same full screen would come
+    // again just as heavy, and the relay would go in circles.
+    if block.json.len() > b.limit {
+        log(&format!(
+            "ERROR: block of {} bytes not sent, bundling smaller.",
+            block.json.len()
+        ));
+        b.shrink(b.limit as u64, block.json.len() as u64);
+        b.not_accepted(block);
+        b.lost(block.json.len() as u64);
+        return BlockOutcome::StartOver;
+    }
+
+    match request(c, "POST", "geraete/ausgabe", Some(&block.json)) {
+        Ok(_) => {
+            b.delivered(block);
+            BlockOutcome::Delivered
+        }
+        Err(HttpError::Gone) => {
+            log(&format!(
+                "{pane}: Brain ended the tap (409), starting over with a full frame."
+            ));
+            b.restart();
+            BlockOutcome::StartOver
+        }
+        Err(HttpError::Forbidden(reason)) => {
+            if let Ok(mut g) = fatal.lock() {
+                *g = Some(format!(
+                    "AI Brain refuses the output: {reason} — hanging up, no retry."
                 ));
-                b.shrink(b.limit as u64, block.json.len() as u64);
-                b.not_accepted(&block);
-                b.lost(block.json.len() as u64);
-                request_full_screen();
-                break;
+            }
+            BlockOutcome::HangUp
+        }
+        Err(HttpError::TooLarge {
+            reason,
+            limit,
+            weight,
+        }) => {
+            // With correct chunking this must not happen, so it is a
+            // protocol error. It is handled anyway: drop the block,
+            // bundle smaller, new full screen.
+            log(&format!("ERROR: block refused — {reason}"));
+
+            if let (Some(limit), Some(weight)) = (limit, weight) {
+                b.shrink(limit, weight);
             }
 
-            match request(c, "POST", "geraete/ausgabe", Some(&block.json)) {
-                Ok(_) => b.delivered(&block),
-                Err(HttpError::Gone) => {
-                    log(&format!(
-                        "{pane}: Brain ended the tap (409), starting over with a full frame."
-                    ));
-                    b.restart();
-                    request_full_screen();
-                    break;
-                }
-                Err(HttpError::Forbidden(reason)) => {
-                    if let Ok(mut g) = fatal.lock() {
-                        *g = Some(format!(
-                            "AI Brain refuses the output: {reason} — hanging up, no retry."
-                        ));
-                    }
-                    return;
-                }
-                Err(HttpError::TooLarge {
-                    reason,
-                    limit,
-                    weight,
-                }) => {
-                    // With correct chunking this must not happen, so it is a
-                    // protocol error. It is handled anyway: drop the block,
-                    // bundle smaller, new full screen.
-                    log(&format!("ERROR: block refused — {reason}"));
-
-                    if let (Some(limit), Some(weight)) = (limit, weight) {
-                        b.shrink(limit, weight);
-                    }
-
-                    b.not_accepted(&block);
-                    b.lost(block.json.len() as u64);
-                    request_full_screen();
-                    break;
-                }
-                Err(HttpError::Other(reason) | HttpError::NotFound(reason)) => {
-                    // Whether Brain still got the block is unknown. So not the
-                    // same seq again but a fresh start: whatever comes before
-                    // the next full screen is outdated anyway.
-                    log(&format!("{pane}: output not delivered — {reason}"));
-                    b.lost(block.json.len() as u64);
-                    request_full_screen();
-                    break;
-                }
-            }
+            b.not_accepted(block);
+            b.lost(block.json.len() as u64);
+            BlockOutcome::StartOver
+        }
+        Err(HttpError::Other(reason) | HttpError::NotFound(reason)) => {
+            // Whether Brain still got the block is unknown. So not the
+            // same seq again but a fresh start: whatever comes before
+            // the next full screen is outdated anyway.
+            log(&format!("{pane}: output not delivered — {reason}"));
+            b.lost(block.json.len() as u64);
+            BlockOutcome::StartOver
         }
     }
 }

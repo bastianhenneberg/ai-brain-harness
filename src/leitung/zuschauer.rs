@@ -315,66 +315,7 @@ impl Viewer {
         let stop_flag = halt.clone();
 
         let handle = std::thread::spawn(move || {
-            // imkr can update itself under a running relay; whoever watches
-            // now should get the page of the version that answers.
-            send_page_if_new(&c, &fatal);
-
-            let mut last_sent: Option<(Instant, String)> = None;
-            // Brain restarts now and then; then the first error and the
-            // recovery count, not every second in between.
-            let mut failing = false;
-
-            loop {
-                let silent = h.lock().map_or(VIEWER_SILENCE, |z| z.elapsed());
-
-                if stop_flag.load(std::sync::atomic::Ordering::Relaxed)
-                    || silent >= VIEWER_SILENCE
-                    || !switch_is_on()
-                {
-                    break;
-                }
-
-                match imkr_web("state", None).and_then(|raw| filter_state(&raw)) {
-                    Ok((_, state)) => {
-                        let due = last_sent.as_ref().is_none_or(|(when, old)| {
-                            *old != state || when.elapsed() >= STATE_INTERVAL
-                        });
-
-                        if due {
-                            let body = serde_json::json!({ "zustand": serde_json::from_str::<serde_json::Value>(&state).unwrap_or_default() }).to_string();
-
-                            match request(&c, "POST", STATE_PATH, Some(&body)) {
-                                Ok(_) => {
-                                    if failing {
-                                        log("State accepted again.");
-                                        failing = false;
-                                    }
-                                    if last_sent.is_none() {
-                                        log(&format!("State accepted ({} bytes).", body.len()));
-                                    }
-                                    last_sent = Some((Instant::now(), state));
-                                }
-                                Err(HttpError::Forbidden(reason)) => {
-                                    forbid(&fatal, &reason);
-                                    break;
-                                }
-                                Err(e) => {
-                                    if !failing {
-                                        log(&format!(
-                                            "State not sent: {e:?} — will report only the recovery."
-                                        ));
-                                    }
-                                    failing = true;
-                                }
-                            }
-                        }
-                    }
-                    Err(reason) => log(&reason),
-                }
-
-                std::thread::sleep(STATE_CHECK);
-            }
-
+            push_states(&c, &fatal, &h, &stop_flag);
             log("Viewer gone — no longer pushing the state.");
         });
 
@@ -401,6 +342,88 @@ impl Viewer {
         self.halt.store(true, std::sync::atomic::Ordering::Relaxed);
         let _ = self.handle.join();
     }
+}
+
+/// The viewer thread: pushes the state while someone watches, until the
+/// heartbeat falls silent, the viewer is stopped or the switch drops.
+fn push_states(
+    c: &Connection,
+    fatal: &Arc<Mutex<Option<String>>>,
+    heartbeat: &Mutex<Instant>,
+    halt: &std::sync::atomic::AtomicBool,
+) {
+    // imkr can update itself under a running relay; whoever watches
+    // now should get the page of the version that answers.
+    send_page_if_new(c, fatal);
+
+    let mut last_sent: Option<(Instant, String)> = None;
+    // Brain restarts now and then; then the first error and the
+    // recovery count, not every second in between.
+    let mut failing = false;
+
+    loop {
+        let silent = heartbeat.lock().map_or(VIEWER_SILENCE, |z| z.elapsed());
+
+        if halt.load(std::sync::atomic::Ordering::Relaxed)
+            || silent >= VIEWER_SILENCE
+            || !switch_is_on()
+        {
+            break;
+        }
+
+        match imkr_web("state", None).and_then(|raw| filter_state(&raw)) {
+            Ok((_, state)) => {
+                let due = last_sent
+                    .as_ref()
+                    .is_none_or(|(when, old)| *old != state || when.elapsed() >= STATE_INTERVAL);
+
+                if due && !send_state(c, fatal, state, &mut last_sent, &mut failing) {
+                    break;
+                }
+            }
+            Err(reason) => log(&reason),
+        }
+
+        std::thread::sleep(STATE_CHECK);
+    }
+}
+
+/// Posts one state. `false` means Brain refused for good: stop pushing.
+fn send_state(
+    c: &Connection,
+    fatal: &Arc<Mutex<Option<String>>>,
+    state: String,
+    last_sent: &mut Option<(Instant, String)>,
+    failing: &mut bool,
+) -> bool {
+    let body = serde_json::json!({ "zustand": serde_json::from_str::<serde_json::Value>(&state).unwrap_or_default() }).to_string();
+
+    match request(c, "POST", STATE_PATH, Some(&body)) {
+        Ok(_) => {
+            if *failing {
+                log("State accepted again.");
+                *failing = false;
+            }
+            if last_sent.is_none() {
+                log(&format!("State accepted ({} bytes).", body.len()));
+            }
+            *last_sent = Some((Instant::now(), state));
+        }
+        Err(HttpError::Forbidden(reason)) => {
+            forbid(fatal, &reason);
+            return false;
+        }
+        Err(e) => {
+            if !*failing {
+                log(&format!(
+                    "State not sent: {e:?} — will report only the recovery."
+                ));
+            }
+            *failing = true;
+        }
+    }
+
+    true
 }
 
 /// Types via `imkr web send` and reports the result to Brain.

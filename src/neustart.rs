@@ -1,130 +1,117 @@
-//! Nach einem Update das Laufende auffrischen — oder ehrlich sagen, dass es
-//! alt läuft.
+//! After an update, refresh what is running, or say honestly that it runs
+//! the old version.
 //!
-//! ## Der Befund, der dieses Modul nötig macht
+//! ## The finding that makes this module necessary
 //!
-//! Einmal meldete `ai-brain-harness einrichten --ja` auf zwei Rechnern
-//! „Tray: eingerichtet". Der laufende Tray-Prozess war aber der vom
-//! Vortag — die neue Datei lag da, die alte Fassung lief weiter. Gemessen
-//! über D-Bus: `ItemIsMenu` zeigte vor dem Neustart den alten Wert, danach
-//! den neuen.
+//! Once `ai-brain-harness einrichten --ja` reported "Tray: set up" on two
+//! machines. The running tray process was still the one from the day before:
+//! the new file was there, the old version kept running. Measured over D-Bus,
+//! `ItemIsMenu` showed the old value before the restart and the new one after.
 //!
-//! Das ist nicht nur unschön. Wer danach den Fix prüft, prüft die alte
-//! Fassung und hält ihn für kaputt — und genau das stand einmal
-//! kurz bevor.
+//! That is more than ugly. Whoever then checks the fix checks the old version
+//! and takes the fix for broken.
 //!
-//! ## Die Regel: nachlesen, dann handeln, dann berichten
+//! ## The rule: look, then act, then report
 //!
-//! Dieselbe wie in `einrichten`: Keine Zeile der Zusammenfassung
-//! behauptet etwas, das nicht nachgesehen wurde. Hier heisst das drei
-//! Schritte:
+//! The same as in `einrichten`: no line of the summary claims anything that
+//! was not looked at. Here that means three steps:
 //!
-//! 1. **Läuft überhaupt einer?** Über den Prozessnamen, nicht über eine
-//!    Merkdatei — der Tray, den wir ablösen wollen, ist ja gerade die alte
-//!    Fassung und schreibt vielleicht noch keine.
-//! 2. **Ist er älter als die Datei?** Startzeit des Prozesses gegen
-//!    Änderungszeit des Programms. Beide sind da, beide sind billig.
-//! 3. **Ablösen — oder sagen, dass es nicht ging.** Ein Neustart, der
-//!    scheitert, muss in der Zusammenfassung stehen, nicht im Nichts.
+//! 1. **Is one running at all?** By process name, not by a marker file: the
+//!    tray we want to replace is the old version and may not write one yet.
+//! 2. **Is it older than the file?** Process start time against the program's
+//!    modification time. Both are there, both are cheap.
+//! 3. **Replace it, or say that it did not work.** A restart that fails must
+//!    show up in the summary, not vanish.
 //!
-//! ## Der Nachtrag vom 28.10.2026: ein Neustart erbt die falsche Umgebung
+//! ## A restart inherits the wrong environment
 //!
-//! Die erste Fassung (v0.5.4) löste den Tray korrekt ab — und startete ihn
-//! mit **der Umgebung des Einrichtungslaufs**. Wer `einrichten` über **ssh**
-//! ausführt, hat dort kein `WAYLAND_DISPLAY` und keine
-//! `HYPRLAND_INSTANCE_SIGNATURE`. Der neue Tray fand also keine
-//! Wayland-Verbindung, fiel auf das Menü der Leiste zurück
-//! (`ItemIsMenu = true`) — und das eigene Menü war weg.
+//! The first version replaced the tray correctly, and started it with **the
+//! environment of the setup run**. Running `einrichten` over **ssh** gives no
+//! `WAYLAND_DISPLAY` and no `HYPRLAND_INSTANCE_SIGNATURE`. So the new tray
+//! found no Wayland connection, fell back to the bar's menu
+//! (`ItemIsMenu = true`), and its own menu was gone.
 //!
-//! Gemessen auf einem Desktop-Rechner: über ssh `b true`, von Hand mit
-//! `WAYLAND_DISPLAY=wayland-1` und der Hyprland-Signatur gestartet `b false`.
-//! Lokal ausgeführt war es von Anfang an richtig; **genau deshalb ist es hier
-//! nicht aufgefallen.**
+//! Measured on a desktop machine: over ssh `b true`, started by hand with
+//! `WAYLAND_DISPLAY=wayland-1` and the Hyprland signature `b false`. Run
+//! locally it was right from the start; **that is exactly why nobody noticed.**
 //!
-//! > **Nachtrag 29.10.2026 (v0.6.1):** Die Messung oben steht
-//! > unverändert, ihr Symptom gibt es aber nicht mehr. Seit v0.6.1 schaltet
-//! > der Linksklick die Leitung und das Menü kommt von der Leiste; dafür
-//! > braucht es kein layer-shell, also wird beim Start auch nicht mehr danach
-//! > gesehen. `ItemIsMenu` hängt damit nicht länger an der Wayland-Umgebung.
-//! > Die **Regel** darunter gilt weiter, und zwar unabhängig vom Tray: Wer
-//! > einen Prozess ersetzt, stellt ihn so wieder hin, wie er stand.
+//! > Since then the left click toggles the relay and the menu comes from the
+//! > bar; that needs no layer-shell, so the tray no longer looks for it at
+//! > start, and `ItemIsMenu` no longer depends on the Wayland environment. The
+//! > **rule** below still holds, independent of the tray.
 //!
-//! > **Ein Prozess zu ersetzen heisst nicht, ihn neu zu starten — es heisst,
-//! > ihn so wieder hinzustellen, wie er stand.** Dazu gehört seine Umgebung.
+//! > **Replacing a process does not mean starting it again; it means putting
+//! > it back the way it stood.** Its environment is part of that.
 //!
-//! Deshalb kommt die Sitzungsbindung jetzt aus `/proc/<pid>/environ` des
-//! **alten** Prozesses. Sie ist per Definition die richtige: Der Tray hing ja
-//! sichtbar in der Leiste.
+//! So the session binding now comes from `/proc/<pid>/environ` of the **old**
+//! process. It is right by definition: the tray was visibly in the bar.
 //!
-//! Zwei Alternativen wurden erwogen und nicht genommen:
+//! Two alternatives were considered and not taken:
 //!
-//! | Weg | Warum nicht |
+//! | Way | Why not |
 //! |---|---|
-//! | `hyprctl dispatch exec` | Nur Hyprland. Der Tray läuft auch unter sway, waybar, KDE und GNOME |
-//! | `systemd-run --user` | Setzt voraus, dass die Sitzung ihre Umgebung in den Benutzer-Manager importiert hat (`systemctl --user import-environment`). uwsm tut das, nicht jede Einrichtung |
+//! | `hyprctl dispatch exec` | Hyprland only. The tray also runs under sway, waybar, KDE and GNOME |
+//! | `systemd-run --user` | Assumes the session imported its environment into the user manager (`systemctl --user import-environment`). uwsm does, not every setup |
 //!
-//! ## Was dieses Modul NICHT tut
+//! ## What this module does NOT do
 //!
-//! Es startet nichts, das vorher nicht lief. Wer seinen Tray beendet hat,
-//! hat ihn beendet; ein Einrichtungslauf ist kein Anlass, ihn
-//! zurückzubringen. Den Autostart richtet `einrichten` getrennt ein, und das
-//! ist die Zusage für das nächste Anmelden.
+//! It starts nothing that was not running. Whoever quit their tray quit it; a
+//! setup run is no reason to bring it back. `einrichten` sets up autostart
+//! separately, and that is the promise for the next login.
 
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
-/// Was mit einem laufenden Programm geschehen ist.
+/// What happened to a running program.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Lage {
-    /// Es lief keiner — dann gibt es nichts aufzufrischen.
-    LaeuftNicht,
-    /// Der laufende Prozess ist jünger als die Datei, also schon der neue.
-    Aktuell,
-    /// Abgelöst: alter Prozess beendet, neuer gestartet — mit seiner
-    /// Sitzungsbindung.
-    Aufgefrischt { alt: u32, neu: u32 },
-    /// Abgelöst, aber **ohne** Sitzungsbindung: Der alte Prozess hatte selbst
-    /// keine, oder sie war nicht zu lesen. Der neue sieht dann keinen
-    /// Bildschirm — unter Linux heisst das: kein eigenes Menü.
-    AufgefrischtBlind { alt: u32, neu: u32 },
-    /// Er läuft noch alt, und wir konnten es nicht ändern.
-    LaeuftAlt { pid: u32, grund: String },
-    /// Auf dieser Plattform wird nicht nachgesehen.
-    NichtGeprueft(&'static str),
+    /// None was running, so there is nothing to refresh.
+    NotRunning,
+    /// The running process is younger than the file, so already the new one.
+    Current,
+    /// Replaced: old process ended, new one started with its session binding.
+    Restarted { old: u32, new: u32 },
+    /// Replaced, but **without** a session binding: the old process had none
+    /// itself, or it could not be read. The new one then sees no screen; on
+    /// Linux that means no menu of its own.
+    RestartedBlind { old: u32, new: u32 },
+    /// It still runs the old version and we could not change that.
+    RunsOld { pid: u32, reason: String },
+    /// Not checked on this platform.
+    NotChecked(&'static str),
 }
 
 impl Lage {
-    /// Die eine Zeile für die Zusammenfassung von `einrichten`.
+    /// The one line for the `einrichten` summary.
     pub fn wort(&self) -> String {
         match self {
-            Lage::LaeuftNicht => "was not running".into(),
-            Lage::Aktuell => "already runs this version".into(),
-            Lage::Aufgefrischt { alt, neu } => {
-                format!("restarted ({alt} → {neu})")
+            Lage::NotRunning => "was not running".into(),
+            Lage::Current => "already runs this version".into(),
+            Lage::Restarted { old, new } => {
+                format!("restarted ({old} → {new})")
             }
-            Lage::AufgefrischtBlind { alt, neu } => {
-                format!("restarted ({alt} → {neu}) — WITHOUT the session environment")
+            Lage::RestartedBlind { old, new } => {
+                format!("restarted ({old} → {new}) — WITHOUT the session environment")
             }
-            Lage::LaeuftAlt { pid, grund } => {
-                format!("still runs the OLD version (process {pid}): {grund}")
+            Lage::RunsOld { pid, reason } => {
+                format!("still runs the OLD version (process {pid}): {reason}")
             }
-            Lage::NichtGeprueft(grund) => format!("not checked ({grund})"),
+            Lage::NotChecked(reason) => format!("not checked ({reason})"),
         }
     }
 
-    /// Was der Mensch dann tun soll — oder `None`, wenn nichts offen ist.
+    /// What the human should do then, or `None` if nothing is open.
     ///
-    /// Hier stand daneben ein `braucht_hand()`, das dasselbe sagte. Zwei
-    /// Wahrheiten über dieselbe Sache laufen auseinander, sobald eine Lage
-    /// dazukommt: `braucht_hand` vergisst man eher als den Satz, den der
-    /// Mensch liest.
+    /// There is deliberately no separate `needs_hand()` saying the same: two
+    /// truths about one thing drift apart as soon as a state is added, and a
+    /// flag is forgotten sooner than the sentence a human reads.
     pub fn rat(&self) -> Option<&'static str> {
         match self {
-            Lage::LaeuftAlt { .. } => {
+            Lage::RunsOld { .. } => {
                 Some("End the process and start it again, or log out and back in.")
             }
-            Lage::AufgefrischtBlind { .. } => Some(
+            Lage::RestartedBlind { .. } => Some(
                 "This happens when `setup` runs over ssh: the new process then finds \
                  no display session. Start it again from a terminal ON the \
                  machine — or log out and back in.",
@@ -134,106 +121,98 @@ impl Lage {
     }
 }
 
-/// Einen laufenden Tray auf die Fassung bringen, die jetzt auf der Platte
-/// liegt.
-pub fn tray_auffrischen(programm: &Path) -> Lage {
-    auffrischen(programm, "ai-brain-tray", &[])
+/// Brings a running tray to the version now on disk.
+pub fn tray_auffrischen(program: &Path) -> Lage {
+    refresh(program, "ai-brain-tray", &[])
 }
 
-/// Dasselbe für den Leitungsdienst.
+/// The same for the relay service.
 ///
-/// Er läuft als `ai-brain-harness leitung dienst` — derselbe Programmname wie
-/// der Einrichtungsassistent selbst, der gerade läuft. Deshalb wird hier auf
-/// die **Argumente** gefiltert; sonst würde sich der Assistent im Zweifel
-/// selbst abschiessen.
-pub fn dienst_auffrischen(programm: &Path) -> Lage {
-    auffrischen(programm, "ai-brain-harness", &["leitung", "dienst"])
+/// It runs as `ai-brain-harness leitung dienst`, the same program name as the
+/// setup assistant that is running right now. So we filter on the
+/// **arguments**; otherwise the assistant might kill itself.
+pub fn dienst_auffrischen(program: &Path) -> Lage {
+    refresh(program, "ai-brain-harness", &["leitung", "dienst"])
 }
 
-fn auffrischen(programm: &Path, name: &str, args: &[&str]) -> Lage {
+fn refresh(program: &Path, name: &str, args: &[&str]) -> Lage {
     if cfg!(windows) {
-        return Lage::NichtGeprueft("Windows: at the next login");
+        return Lage::NotChecked("Windows: at the next login");
     }
 
-    let Ok(geaendert) = programm.metadata().and_then(|m| m.modified()) else {
-        return Lage::NichtGeprueft("cannot read the program's modification time");
+    let Ok(modified) = program.metadata().and_then(|m| m.modified()) else {
+        return Lage::NotChecked("cannot read the program's modification time");
     };
 
-    let Some(nutzer) = nutzer() else {
-        return Lage::NichtGeprueft("cannot determine the own user");
+    let Some(user) = user() else {
+        return Lage::NotChecked("cannot determine the own user");
     };
 
-    let eigen = std::process::id();
-    let Some(pid) = suchen(name, args, &nutzer)
-        .into_iter()
-        .find(|p| *p != eigen)
-    else {
-        return Lage::LaeuftNicht;
+    let own = std::process::id();
+    let Some(pid) = find(name, args, &user).into_iter().find(|p| *p != own) else {
+        return Lage::NotRunning;
     };
 
-    let Some(lief_seit) = gestartet(pid) else {
-        return Lage::LaeuftAlt {
+    let Some(running_since) = started(pid) else {
+        return Lage::RunsOld {
             pid,
-            grund: "cannot determine the start time".into(),
+            reason: "cannot determine the start time".into(),
         };
     };
 
-    if !ist_veraltet(lief_seit, geaendert) {
-        return Lage::Aktuell;
+    if !is_outdated(running_since, modified) {
+        return Lage::Current;
     }
 
-    // **Vor** dem Beenden lesen: `/proc/<pid>/environ` verschwindet mit dem
-    // Prozess. Das ist die ganze Lehre aus dem Nachtrag oben — wer erst
-    // beendet und dann die Umgebung sucht, findet nichts mehr.
-    let umgebung = sitzungsumgebung(pid);
-    let hat_sitzung = umgebung.iter().any(|(k, _)| ist_bildschirm(k));
+    // Read **before** ending it: `/proc/<pid>/environ` vanishes with the
+    // process. Whoever ends first and looks for the environment afterwards
+    // finds nothing.
+    let env = session_env(pid);
+    let has_session = env.iter().any(|(k, _)| is_display(k));
 
-    beenden(pid);
+    terminate(pid);
 
-    // Kurz warten, bis er das Symbol abgemeldet hat: Zwei Symbole gleichen
-    // Namens in der Leiste sind für einen Moment zu sehen, und der zweite
-    // bleibt manchmal als Leiche stehen.
+    // Wait briefly until it has unregistered its icon: two icons of the same
+    // name show up in the bar for a moment, and the second one sometimes
+    // stays behind as a corpse.
     for _ in 0..40 {
-        if !lebt(pid) {
+        if !alive(pid) {
             break;
         }
 
         std::thread::sleep(Duration::from_millis(50));
     }
 
-    match starten(programm, args, &umgebung) {
-        Ok(neu) if hat_sitzung => Lage::Aufgefrischt { alt: pid, neu },
-        // Kein `WAYLAND_DISPLAY`, kein `DISPLAY`: Der neue Prozess sieht
-        // keinen Bildschirm. Gestartet wird er trotzdem — die alte Fassung
-        // hatte die Bindung ja auch nicht, es wird also nichts schlechter —
-        // aber die Zusammenfassung sagt es.
-        Ok(neu) => Lage::AufgefrischtBlind { alt: pid, neu },
-        Err(grund) => Lage::LaeuftAlt { pid, grund },
+    match spawn(program, args, &env) {
+        Ok(new) if has_session => Lage::Restarted { old: pid, new },
+        // No `WAYLAND_DISPLAY`, no `DISPLAY`: the new process sees no screen.
+        // It is started anyway (the old version had no binding either, so
+        // nothing gets worse), but the summary says so.
+        Ok(new) => Lage::RestartedBlind { old: pid, new },
+        Err(reason) => Lage::RunsOld { pid, reason },
     }
 }
 
-/// Die Sitzungsbindung eines laufenden Prozesses, aus `/proc/<pid>/environ`.
+/// The session binding of a running process, from `/proc/<pid>/environ`.
 ///
-/// ## Warum eine Auswahl und nicht die ganze Umgebung
+/// ## Why a selection and not the whole environment
 ///
-/// Die ganze zu übernehmen wäre verlockend — „stell ihn hin, wie er stand" —
-/// und falsch: Darin steckt auch ein `PATH` und ein `LANG` von damals, und
-/// ein Programm, das nach einem Update mit der Umgebung von vor zwei Wochen
-/// startet, ist schwerer zu erklären als eins, das sie frisch hat. Gebraucht
-/// wird genau das, was **an die Sitzung bindet** — und das ist eine kurze,
-/// benennbare Liste.
+/// Taking all of it is tempting ("put it back the way it stood") and wrong:
+/// it also holds an old `PATH` and `LANG`, and a program that starts after an
+/// update with the environment of two weeks ago is harder to explain than one
+/// with a fresh one. What is needed is exactly what **binds to the session**,
+/// and that is a short list with names.
 ///
-/// `WAYLAND_SOCKET` steht bewusst **nicht** darin: Das ist eine
-/// Dateizeigernummer, die nur im alten Prozess etwas bedeutet. Sie
-/// mitzugeben hiesse, dem neuen einen Zeiger auf nichts zu geben.
-fn sitzungsumgebung(pid: u32) -> Vec<(String, String)> {
-    /// Was an die Bildschirmsitzung bindet.
+/// `WAYLAND_SOCKET` is deliberately **not** in it: it is a file descriptor
+/// number that only means something in the old process. Passing it on would
+/// hand the new one a pointer to nothing.
+fn session_env(pid: u32) -> Vec<(String, String)> {
+    /// What binds to the display session.
     ///
-    /// `DISPLAY` und `XAUTHORITY` für X11, `WAYLAND_DISPLAY` für Wayland,
-    /// die Compositor-Sockel für Hyprland, sway und niri, dazu der
-    /// Sitzungsbus — ohne ihn findet der Tray keinen
-    /// `StatusNotifierWatcher`.
-    const NAMEN: [&str; 7] = [
+    /// `DISPLAY` and `XAUTHORITY` for X11, `WAYLAND_DISPLAY` for Wayland, the
+    /// compositor sockets for Hyprland, sway and niri, plus the session bus;
+    /// without it the tray finds no `StatusNotifierWatcher`.
+    const NAMES: [&str; 7] = [
         "WAYLAND_DISPLAY",
         "DISPLAY",
         "XAUTHORITY",
@@ -243,111 +222,108 @@ fn sitzungsumgebung(pid: u32) -> Vec<(String, String)> {
         "DBUS_SESSION_BUS_ADDRESS",
     ];
 
-    /// `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP` und
-    /// Geschwister. Als Vorsilbe statt als Liste, weil hier regelmässig
-    /// etwas dazukommt und eine Liste dann still unvollständig wird.
-    const VORSILBE: &str = "XDG_";
+    /// `XDG_RUNTIME_DIR`, `XDG_SESSION_TYPE`, `XDG_CURRENT_DESKTOP` and
+    /// siblings. A prefix rather than a list, because new ones keep appearing
+    /// and a list would silently go incomplete.
+    const PREFIX: &str = "XDG_";
 
-    let Ok(roh) = std::fs::read(format!("/proc/{pid}/environ")) else {
-        // Kein `/proc` (macOS) oder keine Leseerlaubnis. Dann bleibt die
-        // Umgebung dieses Laufs — unter macOS ist das richtig, solange
-        // `einrichten` in der Fenster-Sitzung läuft, und über ssh ist dort
-        // ohnehin keine Leiste zu erreichen.
+    let Ok(raw) = std::fs::read(format!("/proc/{pid}/environ")) else {
+        // No `/proc` (macOS) or no permission. Then this run's environment
+        // stays; on macOS that is right as long as `einrichten` runs in the
+        // window session, and over ssh no bar can be reached there anyway.
         return Vec::new();
     };
 
-    roh.split(|b| *b == 0)
-        .filter(|teil| !teil.is_empty())
-        .filter_map(|teil| {
-            let text = String::from_utf8_lossy(teil);
-            let (name, wert) = text.split_once('=')?;
+    raw.split(|b| *b == 0)
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| {
+            let text = String::from_utf8_lossy(part);
+            let (name, value) = text.split_once('=')?;
 
-            (NAMEN.contains(&name) || name.starts_with(VORSILBE))
-                .then(|| (name.to_string(), wert.to_string()))
+            (NAMES.contains(&name) || name.starts_with(PREFIX))
+                .then(|| (name.to_string(), value.to_string()))
         })
         .collect()
 }
 
-/// Bindet dieser Name an einen Bildschirm?
+/// Does this name bind to a screen?
 ///
-/// Nur diese zwei: Ein `XDG_RUNTIME_DIR` hat auch eine ssh-Sitzung, ein
-/// `DBUS_SESSION_BUS_ADDRESS` oft ebenfalls. Woran es wirklich hängt, ob ein
-/// Tray etwas sieht, sind `WAYLAND_DISPLAY` und `DISPLAY`.
-fn ist_bildschirm(name: &str) -> bool {
+/// Only these two: an ssh session has an `XDG_RUNTIME_DIR` too, and often a
+/// `DBUS_SESSION_BUS_ADDRESS` as well. Whether a tray sees anything really
+/// depends on `WAYLAND_DISPLAY` and `DISPLAY`.
+fn is_display(name: &str) -> bool {
     name == "WAYLAND_DISPLAY" || name == "DISPLAY"
 }
 
-/// Lief der Prozess schon, bevor das Programm geschrieben wurde?
+/// Was the process running before the program was written?
 ///
-/// Eine Sekunde Zugabe: Datei- und Prozesszeiten kommen aus verschiedenen
-/// Quellen, und `ps` gibt die vergangene Zeit nur sekundengenau. Ohne die
-/// Zugabe würde ein Tray, der eine halbe Sekunde NACH dem Entpacken
-/// gestartet ist, als veraltet gelten und grundlos neu starten.
-fn ist_veraltet(lief_seit: SystemTime, programm_geaendert: SystemTime) -> bool {
-    match programm_geaendert.duration_since(lief_seit) {
-        Ok(abstand) => abstand > Duration::from_secs(1),
-        // Die Datei ist älter als der Prozess: alles in Ordnung.
+/// One second of slack: file and process times come from different sources,
+/// and `ps` gives elapsed time only to the second. Without the slack a tray
+/// started half a second AFTER unpacking would count as outdated and restart
+/// for no reason.
+fn is_outdated(running_since: SystemTime, program_modified: SystemTime) -> bool {
+    match program_modified.duration_since(running_since) {
+        Ok(gap) => gap > Duration::from_secs(1),
+        // The file is older than the process: all fine.
         Err(_) => false,
     }
 }
 
-/// Die Prozesse mit diesem Namen, die diesem Benutzer gehören.
+/// The processes with this name that belong to this user.
 ///
-/// Über `pgrep`, weil es das unter Linux und macOS gibt und weil `/proc`
-/// unter macOS fehlt. `-x` vergleicht den ganzen Namen, nicht ein Stück
-/// davon: Ohne das träfe „ai-brain-harness" auch „ai-brain-harness-alt".
-fn suchen(name: &str, args: &[&str], nutzer: &str) -> Vec<u32> {
-    let mut befehl = Command::new("pgrep");
-    befehl.arg("-x").arg(name).arg("-u").arg(nutzer);
+/// Through `pgrep`, because it exists on Linux and macOS and `/proc` is
+/// missing on macOS. `-x` compares the whole name, not a piece of it: without
+/// it "ai-brain-harness" would also hit "ai-brain-harness-old".
+fn find(name: &str, args: &[&str], user: &str) -> Vec<u32> {
+    let mut command = Command::new("pgrep");
+    command.arg("-x").arg(name).arg("-u").arg(user);
 
-    // Mit Argumenten muss die ganze Befehlszeile verglichen werden, und
-    // `-x` gilt dann für sie. Deshalb `-f` und ein Muster, das vorn
-    // verankert ist.
+    // With arguments the whole command line has to be compared, and `-x` then
+    // applies to it. Hence `-f` and a pattern anchored at the front.
     if !args.is_empty() {
-        befehl = Command::new("pgrep");
-        befehl
+        command = Command::new("pgrep");
+        command
             .arg("-f")
             .arg(format!("{name} {}", args.join(" ")))
             .arg("-u")
-            .arg(nutzer);
+            .arg(user);
     }
 
-    let Ok(ausgabe) = befehl.stderr(Stdio::null()).output() else {
+    let Ok(output) = command.stderr(Stdio::null()).output() else {
         return Vec::new();
     };
 
-    String::from_utf8_lossy(&ausgabe.stdout)
+    String::from_utf8_lossy(&output.stdout)
         .lines()
-        .filter_map(|z| z.trim().parse().ok())
+        .filter_map(|l| l.trim().parse().ok())
         .collect()
 }
 
-/// Wer sind wir — als Zahl, nicht als Name aus der Umgebung.
+/// Who we are, as a number, not as a name from the environment.
 ///
-/// ## Warum nicht `$USER`
+/// ## Why not `$USER`
 ///
-/// Hier stand `std::env::var("USER")` mit `"0"` als Rückfall, und das ist
-/// genau die Art Fehler, die dieses Modul eigentlich fangen soll: Startet
-/// `einrichten` aus einer **leeren Umgebung** (`env -i`, ein systemd-Dienst,
-/// ein Wrapper), ist `USER` nicht gesetzt — dann suchte `pgrep -u 0` die
-/// Prozesse von **root**, fand nichts, und die Zusammenfassung meldete
-/// seelenruhig „lief nicht".
+/// A fallback of `std::env::var("USER")` with `"0"` is exactly the kind of
+/// mistake this module is meant to catch: when `einrichten` starts from an
+/// **empty environment** (`env -i`, a systemd service, a wrapper), `USER` is
+/// not set; then `pgrep -u 0` searched **root**'s processes, found nothing,
+/// and the summary calmly reported "was not running".
 ///
-/// Gemessen am 28.10.2026: Über ssh ging es (dort setzt pam `USER`), mit
-/// `env -i` nicht. **Ein Rückfall, der eine falsche Antwort gibt, ist
-/// schlimmer als keiner** — er sieht aus wie ein Befund.
+/// Measured: over ssh it worked (pam sets `USER` there), with `env -i` it did
+/// not. **A fallback that gives a wrong answer is worse than none**: it looks
+/// like a finding.
 ///
-/// `id -u` fragt den Kern statt die Umgebung. Antwortet auch das nicht, wird
-/// **nicht geraten**: Dann sagt die Zusammenfassung, dass nicht nachgesehen
-/// wurde.
-fn nutzer() -> Option<String> {
-    let ausgabe = Command::new("id")
+/// `id -u` asks the kernel instead of the environment. If that does not
+/// answer either, we **do not guess**: the summary then says nothing was
+/// checked.
+fn user() -> Option<String> {
+    let output = Command::new("id")
         .arg("-u")
         .stderr(Stdio::null())
         .output()
         .ok()?;
 
-    let uid = String::from_utf8_lossy(&ausgabe.stdout).trim().to_string();
+    let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
     if uid.chars().all(|c| c.is_ascii_digit()) && !uid.is_empty() {
         return Some(uid);
@@ -359,41 +335,40 @@ fn nutzer() -> Option<String> {
         .filter(|n| !n.trim().is_empty())
 }
 
-/// Wann ist dieser Prozess gestartet?
+/// When did this process start?
 ///
-/// Über `ps -o etime=` (vergangene Zeit) statt `lstart`: Die Startzeit
-/// schreibt `ps` in der Sprache und Zeitzone des Systems („Mon Sep 28
-/// 10:43:40 2026"), die vergangene Zeit dagegen immer als `[[tt-]hh:]mm:ss`.
-/// Eine Zahl, die man rechnen kann, ist einer zu parsenden Datumszeile
-/// vorzuziehen.
-fn gestartet(pid: u32) -> Option<SystemTime> {
-    let ausgabe = Command::new("ps")
+/// Through `ps -o etime=` (elapsed time) instead of `lstart`: `ps` writes the
+/// start time in the system's language and time zone ("Mon Sep 28 10:43:40
+/// 2026"), but the elapsed time always as `[[dd-]hh:]mm:ss`. A number to
+/// compute with beats a date line to parse.
+fn started(pid: u32) -> Option<SystemTime> {
+    let output = Command::new("ps")
         .args(["-o", "etime=", "-p", &pid.to_string()])
         .stderr(Stdio::null())
         .output()
         .ok()?;
 
-    let gelaufen = etime_lesen(&String::from_utf8_lossy(&ausgabe.stdout))?;
+    let elapsed = parse_etime(&String::from_utf8_lossy(&output.stdout))?;
 
-    SystemTime::now().checked_sub(gelaufen)
+    SystemTime::now().checked_sub(elapsed)
 }
 
-/// `[[tt-]hh:]mm:ss` in eine Dauer.
-fn etime_lesen(text: &str) -> Option<Duration> {
+/// `[[dd-]hh:]mm:ss` into a duration.
+fn parse_etime(text: &str) -> Option<Duration> {
     let text = text.trim();
 
     if text.is_empty() {
         return None;
     }
 
-    let (tage, rest) = match text.split_once('-') {
-        Some((t, r)) => (t.trim().parse::<u64>().ok()?, r),
+    let (days, rest) = match text.split_once('-') {
+        Some((d, r)) => (d.trim().parse::<u64>().ok()?, r),
         None => (0, text),
     };
 
-    let teile: Vec<&str> = rest.split(':').collect();
+    let parts: Vec<&str> = rest.split(':').collect();
 
-    let (stunden, minuten, sekunden) = match teile.as_slice() {
+    let (hours, minutes, seconds) = match parts.as_slice() {
         [h, m, s] => (
             h.trim().parse::<u64>().ok()?,
             m.trim().parse::<u64>().ok()?,
@@ -408,11 +383,11 @@ fn etime_lesen(text: &str) -> Option<Duration> {
     };
 
     Some(Duration::from_secs(
-        tage * 86_400 + stunden * 3_600 + minuten * 60 + sekunden,
+        days * 86_400 + hours * 3_600 + minutes * 60 + seconds,
     ))
 }
 
-fn lebt(pid: u32) -> bool {
+fn alive(pid: u32) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])
         .stdout(Stdio::null())
@@ -421,13 +396,12 @@ fn lebt(pid: u32) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-/// SIGTERM, nicht SIGKILL.
+/// SIGTERM, not SIGKILL.
 ///
-/// Dieselbe Begründung wie beim Leitungsdienst: Ein Programm, das abgewürgt
-/// wird, räumt nicht auf. Der Tray meldet beim Beenden sein Symbol ab, und
-/// die Leiste sieht dann einen beantworteten Abschied statt eines
-/// Verbindungsabbruchs.
-fn beenden(pid: u32) {
+/// Same reason as for the relay service: a program that is strangled does not
+/// clean up. The tray unregisters its icon on exit, and the bar then sees an
+/// answered goodbye instead of a dropped connection.
+fn terminate(pid: u32) {
     let _ = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
         .stdout(Stdio::null())
@@ -435,39 +409,40 @@ fn beenden(pid: u32) {
         .status();
 }
 
-/// Das Programm neu starten — losgelöst von diesem Terminal.
+/// Starts the program again, detached from this terminal.
 ///
-/// `setsid`, wo es das gibt: Sonst hängt der neue Tray an der Sitzung des
-/// Terminals, in dem `einrichten` lief, und bekommt beim Schliessen ein
-/// SIGHUP. Das wäre der unangenehmste Ausgang — der Tray erscheint, und beim
-/// nächsten Fensterschliessen ist er weg, ohne dass jemand den Zusammenhang
-/// sieht.
-fn starten(programm: &Path, args: &[&str], umgebung: &[(String, String)]) -> Result<u32, String> {
-    let mit_setsid = Path::new("/usr/bin/setsid").is_file() || Path::new("/bin/setsid").is_file();
+/// `setsid` where it exists: otherwise the new tray hangs on the session of
+/// the terminal `einrichten` ran in and gets a SIGHUP when it closes. That
+/// would be the nastiest outcome: the tray appears, and at the next window
+/// close it is gone without anyone seeing the connection.
+fn spawn(program: &Path, args: &[&str], env: &[(String, String)]) -> Result<u32, String> {
+    let with_setsid = Path::new("/usr/bin/setsid").is_file() || Path::new("/bin/setsid").is_file();
 
-    let mut befehl = if mit_setsid {
+    let mut command = if with_setsid {
         let mut c = Command::new("setsid");
-        c.arg(programm);
+        c.arg(program);
         c
     } else {
-        Command::new(programm)
+        Command::new(program)
     };
 
-    befehl
+    command
         .args(args)
-        .envs(umgebung.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    let kind = befehl.spawn().map_err(|e| format!("Restart failed: {e}"))?;
+    let child = command
+        .spawn()
+        .map_err(|e| format!("Restart failed: {e}"))?;
 
-    let pid = kind.id();
+    let pid = child.id();
 
-    // Nicht auf das Kind warten: Es soll ja laufen bleiben. Mit `setsid`
-    // ist die hier gemeldete Nummer die des `setsid`-Aufrufs, der sich
-    // sofort beendet — gut genug für die Meldung, dass etwas gestartet
-    // wurde, und wir behaupten nichts Genaueres.
+    // Do not wait for the child: it is meant to keep running. With `setsid`
+    // the number reported here is that of the `setsid` call, which exits at
+    // once; good enough to report that something started, and we claim
+    // nothing more precise.
     Ok(pid)
 }
 
@@ -476,171 +451,169 @@ mod tests {
     use super::*;
 
     #[test]
-    fn etime_in_allen_formen() {
-        assert_eq!(etime_lesen("      05:12"), Some(Duration::from_secs(312)));
-        assert_eq!(etime_lesen("01:05:12"), Some(Duration::from_secs(3912)));
+    fn etime_in_all_forms() {
+        assert_eq!(parse_etime("      05:12"), Some(Duration::from_secs(312)));
+        assert_eq!(parse_etime("01:05:12"), Some(Duration::from_secs(3912)));
         assert_eq!(
-            etime_lesen("2-01:05:12"),
+            parse_etime("2-01:05:12"),
             Some(Duration::from_secs(2 * 86_400 + 3912))
         );
-        assert_eq!(etime_lesen("00:00"), Some(Duration::ZERO));
-        // So gibt `ps` es wirklich aus: führende Leerzeichen, Zeilenende.
+        assert_eq!(parse_etime("00:00"), Some(Duration::ZERO));
+        // This is how `ps` really prints it: leading spaces, line end.
         assert_eq!(
-            etime_lesen("   30-02:16:19\n"),
+            parse_etime("   30-02:16:19\n"),
             Some(Duration::from_secs(30 * 86_400 + 2 * 3600 + 16 * 60 + 19))
         );
 
-        assert_eq!(etime_lesen(""), None);
-        assert_eq!(etime_lesen("  \n"), None);
-        assert_eq!(etime_lesen("gestern"), None);
-        assert_eq!(etime_lesen("1:2:3:4"), None);
+        assert_eq!(parse_etime(""), None);
+        assert_eq!(parse_etime("  \n"), None);
+        assert_eq!(parse_etime("yesterday"), None);
+        assert_eq!(parse_etime("1:2:3:4"), None);
     }
 
-    /// Der Kern des Bugs in einer Zeile: Lief er vor der Datei, ist er alt.
+    /// The core of the bug in one line: if it ran before the file, it is old.
     #[test]
-    fn alt_ist_wer_vor_der_datei_gestartet_ist() {
-        let jetzt = SystemTime::now();
-        let vorher = jetzt - Duration::from_secs(3600);
+    fn old_is_what_started_before_the_file() {
+        let now = SystemTime::now();
+        let before = now - Duration::from_secs(3600);
 
-        // Prozess um eine Stunde älter als die Datei → veraltet.
-        assert!(ist_veraltet(vorher, jetzt));
+        // Process an hour older than the file: outdated.
+        assert!(is_outdated(before, now));
 
-        // Datei älter als der Prozess → in Ordnung.
-        assert!(!ist_veraltet(jetzt, vorher));
+        // File older than the process: fine.
+        assert!(!is_outdated(now, before));
 
-        // Gleichzeitig → in Ordnung.
-        assert!(!ist_veraltet(jetzt, jetzt));
+        // At the same time: fine.
+        assert!(!is_outdated(now, now));
     }
 
-    /// Eine Sekunde Zugabe, und zwar aus einem Grund.
+    /// One second of slack, for a reason.
     ///
-    /// `ps` gibt die vergangene Zeit sekundengenau, die Datei hat
-    /// Nanosekunden. Ohne Zugabe gälte ein Tray, der unmittelbar nach dem
-    /// Entpacken gestartet wurde, als veraltet — und `einrichten` würde ihn
-    /// bei JEDEM Lauf neu starten, für nichts.
+    /// `ps` gives elapsed time to the second, the file has nanoseconds.
+    /// Without slack a tray started right after unpacking would count as
+    /// outdated, and `einrichten` would restart it on EVERY run, for nothing.
     #[test]
-    fn eine_knappe_sekunde_zaehlt_nicht_als_alt() {
-        let jetzt = SystemTime::now();
+    fn a_bare_second_does_not_count_as_old() {
+        let now = SystemTime::now();
 
-        assert!(!ist_veraltet(jetzt - Duration::from_millis(900), jetzt));
-        assert!(!ist_veraltet(jetzt, jetzt + Duration::from_millis(999)));
-        assert!(ist_veraltet(jetzt, jetzt + Duration::from_secs(2)));
+        assert!(!is_outdated(now - Duration::from_millis(900), now));
+        assert!(!is_outdated(now, now + Duration::from_millis(999)));
+        assert!(is_outdated(now, now + Duration::from_secs(2)));
     }
 
-    /// Die Zusammenfassung muss jeden Ausgang in Worte fassen — und nur die
-    /// beiden Ausgänge, bei denen etwas offen bleibt, dürfen nach Handarbeit
-    /// rufen.
+    /// The summary must put every outcome into words, and only the two
+    /// outcomes that leave something open may call for manual work.
     #[test]
-    fn jede_lage_hat_ihr_wort() {
-        let faelle = [
-            Lage::LaeuftNicht,
-            Lage::Aktuell,
-            Lage::Aufgefrischt { alt: 11, neu: 22 },
-            Lage::AufgefrischtBlind { alt: 11, neu: 22 },
-            Lage::LaeuftAlt {
+    fn every_state_has_its_word() {
+        let cases = [
+            Lage::NotRunning,
+            Lage::Current,
+            Lage::Restarted { old: 11, new: 22 },
+            Lage::RestartedBlind { old: 11, new: 22 },
+            Lage::RunsOld {
                 pid: 33,
-                grund: "Neustart gescheitert".into(),
+                reason: "restart failed".into(),
             },
-            Lage::NichtGeprueft("Windows: at the next login"),
+            Lage::NotChecked("Windows: at the next login"),
         ];
 
-        for lage in &faelle {
-            let w = lage.wort();
-            assert!(!w.is_empty(), "{lage:?}");
-            assert!(w.len() < 110, "zu lang für die Übersicht: {w}");
+        for state in &cases {
+            let w = state.wort();
+            assert!(!w.is_empty(), "{state:?}");
+            assert!(w.len() < 110, "too long for the overview: {w}");
         }
 
-        // Genau die zwei Ausgänge, bei denen etwas offen bleibt, geben einen
-        // Rat — und die anderen vier keinen.
-        assert!(Lage::AufgefrischtBlind { alt: 1, neu: 2 }.rat().is_some());
-        assert!(Lage::LaeuftAlt {
+        // Exactly the two outcomes that leave something open give advice,
+        // the other four none.
+        assert!(Lage::RestartedBlind { old: 1, new: 2 }.rat().is_some());
+        assert!(Lage::RunsOld {
             pid: 3,
-            grund: "x".into()
+            reason: "x".into()
         }
         .rat()
         .is_some());
 
-        assert!(Lage::LaeuftNicht.rat().is_none());
-        assert!(Lage::Aktuell.rat().is_none());
-        assert!(Lage::Aufgefrischt { alt: 1, neu: 2 }.rat().is_none());
-        assert!(Lage::NichtGeprueft("x").rat().is_none());
+        assert!(Lage::NotRunning.rat().is_none());
+        assert!(Lage::Current.rat().is_none());
+        assert!(Lage::Restarted { old: 1, new: 2 }.rat().is_none());
+        assert!(Lage::NotChecked("x").rat().is_none());
 
-        // Der ssh-Fall muss als solcher benannt sein — sonst sucht jemand
-        // den Fehler im Tray statt in seinem Zugang.
-        assert!(Lage::AufgefrischtBlind { alt: 1, neu: 2 }
+        // The ssh case must be named as such; otherwise someone looks for the
+        // fault in the tray instead of in their access.
+        assert!(Lage::RestartedBlind { old: 1, new: 2 }
             .rat()
-            .expect("Rat")
+            .expect("advice")
             .contains("ssh"));
 
-        // Die ALTE Fassung muss in der Zeile stehen — das ist der Satz, den
-        // jemand lesen soll, bevor er den Fix für kaputt hält.
-        assert!(Lage::LaeuftAlt {
+        // The OLD version must be in the line: that is the sentence someone
+        // should read before taking the fix for broken.
+        assert!(Lage::RunsOld {
             pid: 42,
-            grund: "Startzeit nicht zu ermitteln".into()
+            reason: "cannot determine the start time".into()
         }
         .wort()
         .contains("OLD"));
     }
 
-    /// Ein Programm, das es nicht gibt, lässt sich nicht datieren — und dann
-    /// wird nichts behauptet.
+    /// A program that does not exist cannot be dated, and then nothing is
+    /// claimed.
     #[test]
-    fn ohne_programm_wird_nichts_behauptet() {
-        let lage = tray_auffrischen(Path::new("/gibt/es/nicht/ai-brain-tray"));
+    fn without_program_nothing_is_claimed() {
+        let state = tray_auffrischen(Path::new("/does/not/exist/ai-brain-tray"));
 
         assert!(
-            matches!(lage, Lage::NichtGeprueft(_)),
-            "{lage:?} — erwartet wurde NichtGeprueft"
+            matches!(state, Lage::NotChecked(_)),
+            "{state:?}: expected NotChecked"
         );
-        assert!(lage.rat().is_none());
+        assert!(state.rat().is_none());
     }
 
-    /// `gestartet` liefert für den eigenen Prozess eine Zeit, die in der
-    /// Vergangenheit liegt — und zwar in der nahen.
+    /// `started` returns a time in the past for the own process, the near
+    /// past.
     ///
-    /// Die Probe prüft das Zusammenspiel mit `ps`, nicht nur das Parsen:
-    /// Welche Spalten `ps` kennt, ist zwischen Linux und macOS verschieden,
-    /// und `etime` ist die, die es auf beiden gibt.
+    /// The probe checks the interplay with `ps`, not just the parsing: which
+    /// columns `ps` knows differs between Linux and macOS, and `etime` is the
+    /// one both have.
     #[test]
-    fn die_eigene_startzeit_ist_zu_finden() {
+    fn own_start_time_is_found() {
         if cfg!(windows) {
             return;
         }
 
-        let Some(start) = gestartet(std::process::id()) else {
-            // Kein `ps` — dann sagt diese Probe nichts.
+        let Some(start) = started(std::process::id()) else {
+            // No `ps`: then this probe says nothing.
             return;
         };
 
-        let alter = SystemTime::now()
+        let age = SystemTime::now()
             .duration_since(start)
-            .expect("Start liegt in der Vergangenheit");
+            .expect("start lies in the past");
 
         assert!(
-            alter < Duration::from_secs(3600),
-            "der Testlauf läuft angeblich seit {alter:?}"
+            age < Duration::from_secs(3600),
+            "the test run supposedly runs since {age:?}"
         );
     }
 
-    /// Die Sitzungsbindung des eigenen Prozesses ist zu finden — und es
-    /// kommt nur heraus, was wirklich bindet.
+    /// The session binding of the own process is found, and only what really
+    /// binds comes out.
     ///
-    /// Geprüft gegen den Testlauf selbst: Was `/proc/self/environ` enthält,
-    /// weiss auch `std::env`. Die Probe ist damit unabhängig davon, ob hier
-    /// gerade eine Bildschirmsitzung läuft.
+    /// Checked against the test run itself: what `/proc/self/environ` holds,
+    /// `std::env` knows too. So the probe does not depend on a display session
+    /// running here.
     #[test]
-    fn die_sitzungsbindung_kommt_aus_proc() {
+    fn session_binding_comes_from_proc() {
         if !Path::new("/proc/self/environ").exists() {
             return;
         }
 
-        let gelesen = sitzungsumgebung(std::process::id());
+        let read = session_env(std::process::id());
 
-        for (name, wert) in &gelesen {
+        for (name, value) in &read {
             assert_eq!(
                 std::env::var(name).ok().as_deref(),
-                Some(wert.as_str()),
-                "{name} stimmt nicht mit der eigenen Umgebung überein"
+                Some(value.as_str()),
+                "{name} does not match the own environment"
             );
 
             assert!(
@@ -655,65 +628,64 @@ mod tests {
                         "DBUS_SESSION_BUS_ADDRESS",
                     ]
                     .contains(&name.as_str()),
-                "{name} gehört nicht zur Sitzungsbindung"
+                "{name} is not part of the session binding"
             );
         }
 
-        // Was es in der eigenen Umgebung gibt, muss auch ankommen — sonst
-        // hätte der Leser eine Lücke, die niemand sieht.
+        // What is in the own environment must arrive too; otherwise the
+        // reader would have a gap nobody sees.
         for name in ["XDG_RUNTIME_DIR", "WAYLAND_DISPLAY", "DISPLAY"] {
             if std::env::var(name).is_ok() {
                 assert!(
-                    gelesen.iter().any(|(k, _)| k == name),
-                    "{name} steht in der Umgebung, kommt aber nicht mit"
+                    read.iter().any(|(k, _)| k == name),
+                    "{name} is in the environment but does not come along"
                 );
             }
         }
 
-        // `WAYLAND_SOCKET` ist eine Dateizeigernummer und darf NIE mit.
-        assert!(!gelesen.iter().any(|(k, _)| k == "WAYLAND_SOCKET"));
+        // `WAYLAND_SOCKET` is a file descriptor number and must NEVER come along.
+        assert!(!read.iter().any(|(k, _)| k == "WAYLAND_SOCKET"));
     }
 
-    /// Der eigene Benutzer wird ermittelt, nicht geraten — auch ohne `$USER`.
+    /// The own user is determined, not guessed, even without `$USER`.
     ///
-    /// Die Probe ruft `nutzer()` ohne jede Annahme über die Umgebung dieses
-    /// Testlaufs und prüft gegen `id -u`. Das ist die Stelle, an der die
-    /// erste Fassung mit `env -i` still ins Leere lief: `$USER` fehlte, der
-    /// Rückfall `"0"` suchte bei root, und „lief nicht" war die Antwort.
+    /// The probe calls `user()` with no assumption about this test run's
+    /// environment and checks against `id -u`. This is where the first version
+    /// silently ran into nothing with `env -i`: `$USER` was missing, the
+    /// fallback `"0"` searched root, and "was not running" was the answer.
     #[test]
-    fn der_eigene_benutzer_kommt_vom_kern() {
-        let Ok(ausgabe) = Command::new("id").arg("-u").output() else {
+    fn own_user_comes_from_the_kernel() {
+        let Ok(output) = Command::new("id").arg("-u").output() else {
             return;
         };
 
-        let uid = String::from_utf8_lossy(&ausgabe.stdout).trim().to_string();
+        let uid = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
-        assert_eq!(nutzer().as_deref(), Some(uid.as_str()));
+        assert_eq!(user().as_deref(), Some(uid.as_str()));
         assert!(uid.chars().all(|c| c.is_ascii_digit()), "{uid}");
 
-        // Und niemals die 0, wenn wir nicht root sind.
+        // And never 0 unless we are root.
         if uid != "0" {
-            assert_ne!(nutzer().as_deref(), Some("0"));
+            assert_ne!(user().as_deref(), Some("0"));
         }
     }
 
-    /// Ein Prozess, den es nicht gibt, liefert nichts statt irgendetwas.
+    /// A process that does not exist yields nothing rather than anything.
     #[test]
-    fn ohne_prozess_keine_umgebung() {
-        // Prozessnummern über 4 Millionen gibt es auf einem gewöhnlichen
-        // Linux nicht (`pid_max` liegt bei 4194304).
-        assert!(sitzungsumgebung(4_194_303).is_empty());
+    fn no_process_no_environment() {
+        // Process numbers above 4 million do not exist on an ordinary Linux
+        // (`pid_max` is 4194304).
+        assert_eq!(session_env(4_194_303), Vec::new());
     }
 
-    /// An einem Bildschirm hängt es nur über diese zwei.
+    /// Only these two bind to a screen.
     ///
-    /// Ein `XDG_RUNTIME_DIR` hat auch eine ssh-Sitzung — genau daran ist die
-    /// erste Fassung gescheitert: Sie war vorhanden, und der Tray startete
-    /// trotzdem blind.
+    /// An ssh session has an `XDG_RUNTIME_DIR` too; that is exactly where the
+    /// first version failed: it was present, and the tray still started blind.
     #[test]
-    fn nur_zwei_namen_binden_an_einen_bildschirm() {
-        assert!(ist_bildschirm("WAYLAND_DISPLAY"));
-        assert!(ist_bildschirm("DISPLAY"));
+    fn only_two_names_bind_to_a_screen() {
+        assert!(is_display("WAYLAND_DISPLAY"));
+        assert!(is_display("DISPLAY"));
 
         for name in [
             "XDG_RUNTIME_DIR",
@@ -723,7 +695,7 @@ mod tests {
             "HOME",
             "",
         ] {
-            assert!(!ist_bildschirm(name), "{name}");
+            assert!(!is_display(name), "{name}");
         }
     }
 }

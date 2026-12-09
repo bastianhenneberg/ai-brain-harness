@@ -33,7 +33,10 @@ pub struct OAuth {
     /// response brings its own, more specific verification URL. The field
     /// stays so that a missing or renamed key fails on parsing instead of
     /// vanishing silently.
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "never read: a required key, so a missing or renamed one fails parsing"
+    )]
     pub verification_uri: String,
     /// Missing until `php artisan mcp:companion-client` has run on the
     /// instance. The instance reports that as `null` instead of inventing an

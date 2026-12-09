@@ -410,7 +410,10 @@ pub(super) struct ChannelInfo {
     scheme: String,
     #[serde(rename = "kanal_eingabe")]
     input_channel: String,
-    #[allow(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "never read: a required key, so a reply without it is refused as before"
+    )]
     #[serde(rename = "kanal_ausgabe")]
     output_channel: String,
 }

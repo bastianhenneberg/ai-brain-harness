@@ -287,7 +287,13 @@ impl AutostartEntry<'_> {
     /// Unlike [`AutostartEntry::command_line`], because Windows reads differently
     /// here: an unquoted path with spaces is started at login only up to the
     /// first space, even without any argument.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        all(not(windows), not(test)),
+        expect(
+            dead_code,
+            reason = "only the Windows Run key uses it; the tests run everywhere"
+        )
+    )]
     fn command_line_windows(&self, program: &str) -> String {
         if self.args.is_empty() {
             return format!("\"{program}\"");

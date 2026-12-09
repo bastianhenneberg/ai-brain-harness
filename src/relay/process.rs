@@ -115,7 +115,13 @@ pub(super) fn is_harness_name(name: &str) -> bool {
 /// A line of `tasklist /FO CSV /NH`: `"ai-brain-harness.exe","1234",…`.
 /// The PID is compared as a whole field; as a substring PID 12 would match
 /// 123.
-#[cfg_attr(unix, allow(dead_code))]
+#[cfg_attr(
+    all(unix, not(test)),
+    expect(
+        dead_code,
+        reason = "only Windows asks tasklist; the tests run everywhere"
+    )
+)]
 pub(super) fn tasklist_matches(output: &str, pid: u32) -> bool {
     output.lines().any(|line| {
         let mut fields = line.split(',').map(|f| f.trim().trim_matches('"'));

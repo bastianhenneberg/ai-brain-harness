@@ -155,7 +155,10 @@ impl View {
     ///
     /// On Linux the bar has a multi-line tooltip, on macOS and Windows only
     /// one line — that is where this is needed.
-    #[allow(dead_code)]
+    #[cfg_attr(
+        not(any(target_os = "macos", windows)),
+        expect(dead_code, reason = "only the macOS and Windows bars use it")
+    )]
     pub fn short(&self) -> String {
         match &self.situation {
             Some(l) => format!("{} · {} · {}", self.connection, self.relay, l),

@@ -201,7 +201,6 @@ fn run_file(id: &str) -> Result<PathBuf, String> {
     Ok(run_dir(id)?.join("lauf.json"))
 }
 
-#[allow(dead_code)] // caller: `agent`
 pub fn create(new: NewRun) -> Result<Run, String> {
     let now = now().unsigned_abs();
     let (id, _dir) = claim_id(now)?;
@@ -651,6 +650,33 @@ mod tests {
         // An empty register is not an error.
         assert!(list().unwrap().is_empty());
 
+        a_state_survives_and_a_silent_run_fails();
+        let (second, third) = finishing_decides_done_or_failed();
+        old_finished_runs_vanish_running_ones_never(&second, &third);
+        two_runs_in_one_second_get_two_ids();
+        an_idle_pane_is_done_only_after_work();
+
+        // Path injection through the id must fail, not read.
+        assert!(read("../../etc/passwd").is_err());
+        assert!(read("").is_err());
+
+        let _ = fs::remove_dir_all(&sandbox);
+        match backup {
+            Some(v) => std::env::set_var("XDG_STATE_HOME", v),
+            None => std::env::remove_var("XDG_STATE_HOME"),
+        }
+    }
+
+    fn new_run(model: &str) -> Run {
+        create(NewRun {
+            model: model.to_string(),
+            directory: "/tmp".to_string(),
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    fn a_state_survives_and_a_silent_run_fails() {
         let run = create(NewRun {
             model: "claude".to_string(),
             directory: "/tmp".to_string(),
@@ -691,27 +717,23 @@ mod tests {
         // otherwise a zombie would show up as "laeuft" again.
         heartbeat(&run.id).unwrap();
         assert_eq!(read(&run.id).unwrap().state, RunState::Failed);
+    }
 
-        // Finishing with exit code 0 means done, anything else failed.
-        let second = create(NewRun {
-            model: "codex".to_string(),
-            directory: "/tmp".to_string(),
-            ..Default::default()
-        })
-        .unwrap();
+    /// Finishing with exit code 0 means done, anything else failed.
+    fn finishing_decides_done_or_failed() -> (Run, Run) {
+        let second = new_run("codex");
         finish(&second.id, Some(0), None).unwrap();
         assert_eq!(read(&second.id).unwrap().state, RunState::Done);
 
-        let third = create(NewRun {
-            model: "codex".to_string(),
-            directory: "/tmp".to_string(),
-            ..Default::default()
-        })
-        .unwrap();
+        let third = new_run("codex");
         finish(&third.id, Some(2), Some("Zeitgrenze".to_string())).unwrap();
         assert_eq!(read(&third.id).unwrap().state, RunState::Failed);
 
-        // Finished runs that are too old disappear, running ones NEVER.
+        (second, third)
+    }
+
+    /// Finished runs that are too old disappear, running ones NEVER.
+    fn old_finished_runs_vanish_running_ones_never(second: &Run, third: &Run) {
         let mut ancient = read(&second.id).unwrap();
         ancient.ended = Some(now().unsigned_abs() - (RETENTION_DAYS * 86_400 + 60));
         write(&ancient).unwrap();
@@ -732,31 +754,25 @@ mod tests {
             ids.contains(&third.id),
             "a running run must never vanish because of its age"
         );
+    }
 
-        // Two runs in the SAME second from the SAME process need different
-        // ids. Otherwise the second overwrites the first — which showed up
-        // because the test above creates three runs in a row and the oldest
-        // did not disappear.
-        let a = create(NewRun {
-            model: "claude".to_string(),
-            directory: "/tmp".to_string(),
-            ..Default::default()
-        })
-        .unwrap();
-        let b = create(NewRun {
-            model: "claude".to_string(),
-            directory: "/tmp".to_string(),
-            ..Default::default()
-        })
-        .unwrap();
+    /// Two runs in the SAME second from the SAME process need different
+    /// ids. Otherwise the second overwrites the first — which showed up
+    /// because the steps above create three runs in a row and the oldest
+    /// did not disappear.
+    fn two_runs_in_one_second_get_two_ids() {
+        let a = new_run("claude");
+        let b = new_run("claude");
 
         assert_ne!(a.id, b.id, "two runs in one second need two ids");
         assert!(read(&a.id).is_ok(), "the first run must not be overwritten");
         assert!(read(&b.id).is_ok());
+    }
 
-        // The rule for pane runs: `ruht` only means done if there was work
-        // before. Otherwise the pane hung on a dialog and the register
-        // reported a success that never happened.
+    /// The rule for pane runs: `ruht` only means done if there was work
+    /// before. Otherwise the pane hung on a dialog and the register
+    /// reported a success that never happened.
+    fn an_idle_pane_is_done_only_after_work() {
         use crate::imkr::PaneState;
 
         assert_eq!(
@@ -784,15 +800,5 @@ mod tests {
         let (state, reason) = from_pane_state(PaneState::Gone, true, "s/1");
         assert_eq!(state, RunState::Failed);
         assert!(reason.unwrap().contains("no longer exists"));
-
-        // Path injection through the id must fail, not read.
-        assert!(read("../../etc/passwd").is_err());
-        assert!(read("").is_err());
-
-        let _ = fs::remove_dir_all(&sandbox);
-        match backup {
-            Some(v) => std::env::set_var("XDG_STATE_HOME", v),
-            None => std::env::remove_var("XDG_STATE_HOME"),
-        }
     }
 }

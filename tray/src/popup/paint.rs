@@ -602,12 +602,14 @@ impl Layout {
                         blend(buffer, width, height, px, py, colour, f32::from(d) / 255.0);
                     });
                 } else {
-                    draw_check(
+                    let mut canvas = Canvas {
                         buffer,
                         width,
                         height,
-                        centre_x,
-                        centre_y,
+                    };
+                    draw_check(
+                        &mut canvas,
+                        (centre_x, centre_y),
                         self.font_size * 0.62,
                         (self.font_size / 7.0).max(1.4),
                         colour,
@@ -703,13 +705,9 @@ fn rounded_coverage(x: i32, y: i32, width: i32, height: i32, radius: f32) -> f32
 /// guaranteed — a monospace font without symbol coverage gives an empty box,
 /// and an empty box next to "Live relay" reads like an **unset** check mark.
 /// Exactly wrong.
-#[allow(clippy::too_many_arguments)]
 fn draw_check(
-    buffer: &mut [u32],
-    width: i32,
-    height: i32,
-    centre_x: f32,
-    centre_y: f32,
+    canvas: &mut Canvas<'_>,
+    (centre_x, centre_y): (f32, f32),
     size: f32,
     thickness: f32,
     colour: Color,
@@ -733,28 +731,52 @@ fn draw_check(
     ];
 
     for (x0, y0, x1, y1) in strokes {
-        draw_line(buffer, width, height, x0, y0, x1, y1, thickness, colour);
+        draw_line(
+            canvas,
+            Stroke {
+                from: (x0, y0),
+                to: (x1, y1),
+                thickness,
+                colour,
+            },
+        );
     }
 }
 
+/// The pixel buffer a stroke is drawn into, with its size.
+struct Canvas<'a> {
+    buffer: &'a mut [u32],
+    width: i32,
+    height: i32,
+}
+
+/// One straight stroke of the pen.
+struct Stroke {
+    from: (f32, f32),
+    to: (f32, f32),
+    thickness: f32,
+    colour: Color,
+}
+
 /// An anti-aliased line — distance from point to segment, per pixel.
-#[allow(clippy::too_many_arguments)]
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_precision_loss,
     reason = "pixel coordinates within one output, far below 2^23"
 )]
-fn draw_line(
-    buffer: &mut [u32],
-    width: i32,
-    height: i32,
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-    thickness: f32,
-    colour: Color,
-) {
+fn draw_line(canvas: &mut Canvas<'_>, stroke: Stroke) {
+    let Canvas {
+        buffer,
+        width,
+        height,
+    } = canvas;
+    let (width, height) = (*width, *height);
+    let Stroke {
+        from: (x0, y0),
+        to: (x1, y1),
+        thickness,
+        colour,
+    } = stroke;
     let half = thickness / 2.0;
     let from_x = (x0.min(x1) - half - 1.0).floor().max(0.0) as i32;
     let to_x = (x0.max(x1) + half + 1.0).ceil().min(width as f32) as i32;

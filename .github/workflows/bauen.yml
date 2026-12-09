@@ -42,9 +42,11 @@ jobs:
           # is pinned; release.yml gives the reason (glibc floor).
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-          - os: macos-latest
+          # Intel macOS runners: GitHub's Apple Silicon pool is often out of
+          # capacity, and the SDK builds both architectures from either.
+          - os: macos-15-intel
             target: aarch64-apple-darwin
-          - os: macos-latest
+          - os: macos-15-intel
             target: x86_64-apple-darwin
           - os: windows-latest
             target: x86_64-pc-windows-msvc

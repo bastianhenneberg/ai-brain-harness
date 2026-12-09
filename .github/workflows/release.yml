@@ -60,11 +60,11 @@ jobs:
           - os: ubuntu-24.04-arm
             name: aarch64-unknown-linux-gnu
             targets: aarch64-unknown-linux-gnu
-          # Both macOS targets in ONE job: the SDK carries both architectures
-          # and Rust builds Intel from Apple Silicon. Two parallel macOS jobs
-          # repeatedly left one without a runner until it was cancelled, and
-          # the release then lacked that platform.
-          - os: macos-latest
+          # Both macOS targets in ONE job on an Intel runner: the SDK carries
+          # both architectures. GitHub's Apple Silicon pool repeatedly had no
+          # runner ("capacity constraints") until the job was cancelled, and
+          # the release then lacked macOS.
+          - os: macos-15-intel
             name: apple-darwin
             targets: aarch64-apple-darwin x86_64-apple-darwin
           - os: windows-latest

@@ -68,10 +68,10 @@ jobs:
       # no bar, but `--help` gets by without one and catches missing
       # libraries that only show up when loading.
       #
-      # Only for the native target: an Intel program does not start on its
-      # own on an Apple Silicon runner.
+      # Only for the native target: the macOS runners are Intel, and an
+      # Apple Silicon program does not start there.
       - name: Does it run?
-        if: matrix.target != 'x86_64-apple-darwin'
+        if: matrix.target != 'aarch64-apple-darwin'
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then

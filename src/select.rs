@@ -185,7 +185,7 @@ fn aufloesen(name: &str, katalog: &[Eintrag]) -> Result<String, String> {
         return if katalog.iter().any(|e| e.schluessel() == name) {
             Ok(name.to_string())
         } else {
-            Err(format!("{name}: kein solcher Eintrag im Repository"))
+            Err(format!("{name}: no such entry in the repository"))
         };
     }
 
@@ -196,10 +196,10 @@ fn aufloesen(name: &str, katalog: &[Eintrag]) -> Result<String, String> {
         .collect();
 
     match treffer.len() {
-        0 => Err(format!("{name}: kein solcher Eintrag im Repository")),
+        0 => Err(format!("{name}: no such entry in the repository")),
         1 => Ok(treffer[0].clone()),
         _ => Err(format!(
-            "{name}: mehrdeutig, bitte mit Typ angeben: {}",
+            "{name}: ambiguous, please give the type: {}",
             treffer.join(", ")
         )),
     }
@@ -219,25 +219,25 @@ fn aendern(
 
     for s in dazu {
         if modus == MODUS_ALLES && !ist_mcp_schluessel(s) {
-            meldungen.push(format!("  {s}: ist im Modus „alles“ ohnehin dabei"));
+            meldungen.push(format!("  {s}: in mode \"all\" it is included anyway"));
         } else if gewaehlt.insert(s.clone()) {
             geaendert = true;
             meldungen.push(format!("+ {s}"));
         } else {
-            meldungen.push(format!("  {s}: war schon gewählt"));
+            meldungen.push(format!("  {s}: was chosen already"));
         }
     }
 
     for s in weg {
         if modus == MODUS_ALLES && !ist_mcp_schluessel(s) {
             meldungen.push(format!(
-                "  {s}: im Modus „alles“ nicht einzeln abwählbar (dafür select am Terminal)"
+                "  {s}: cannot be removed one by one in mode \"all\" (use select at a terminal)"
             ));
         } else if gewaehlt.remove(s) {
             geaendert = true;
             meldungen.push(format!("- {s}"));
         } else {
-            meldungen.push(format!("  {s}: war nicht gewählt"));
+            meldungen.push(format!("  {s}: was not chosen"));
         }
     }
 
@@ -245,9 +245,9 @@ fn aendern(
 }
 
 fn liste_lesen(args: &[String], i: usize, option: &str) -> Result<Vec<String>, String> {
-    let liste = args.get(i).ok_or_else(|| {
-        format!("{option} braucht eine Liste, z.B. {option} brain,mcp/playwright")
-    })?;
+    let liste = args
+        .get(i)
+        .ok_or_else(|| format!("{option} needs a list, e.g. {option} brain,mcp/playwright"))?;
 
     Ok(liste
         .split(',')
@@ -273,19 +273,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--setzen" => {
                 i += 1;
-                setzen = Some(liste_lesen(args, i, "--setzen")?);
+                setzen = Some(liste_lesen(args, i, "--set")?);
             }
             "--dazu" => {
                 i += 1;
-                dazu.extend(liste_lesen(args, i, "--dazu")?);
+                dazu.extend(liste_lesen(args, i, "--add")?);
             }
             "--weg" => {
                 i += 1;
-                weg.extend(liste_lesen(args, i, "--weg")?);
+                weg.extend(liste_lesen(args, i, "--remove")?);
             }
             "--alles" => alles = true,
             "--zeigen" => nur_zeigen = true,
-            other => return Err(format!("Unbekannte Option für select: {other}")),
+            other => return Err(format!("Unknown option for select: {other}")),
         }
         i += 1;
     }
@@ -293,7 +293,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let aendert_einzeln = !dazu.is_empty() || !weg.is_empty();
     if aendert_einzeln && (alles || setzen.is_some()) {
         return Err(
-            "--dazu/--weg ändern die bestehende Auswahl; nicht zusammen mit --setzen oder --alles."
+            "--add/--remove change the existing choice; not together with --set or --all."
                 .to_string(),
         );
     }
@@ -325,7 +325,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let geraetename = stand
         .get("device")
         .and_then(|d| d.as_str())
-        .unwrap_or("dieser Rechner")
+        .unwrap_or("this machine")
         .to_string();
 
     // Nicht-interaktive Wege zuerst: Sie gelten auch ohne Terminal und sind
@@ -362,7 +362,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             for f in &fehler {
                 eprintln!("{f}");
             }
-            return Err("Nichts gespeichert.".to_string());
+            return Err("Nothing saved.".to_string());
         }
 
         let (geaendert, meldungen) = aendern(&modus, &mut gewaehlt, &dazu, &weg);
@@ -371,7 +371,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
 
         if !geaendert {
-            println!("Nichts geändert.");
+            println!("Nothing changed.");
             return Ok(());
         }
 
@@ -398,8 +398,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
         if !nur_zeigen {
             println!();
-            println!("Kein Terminal — nichts geändert.");
-            println!("Ergänzen:    select --dazu mcp/playwright   ·   Entfernen: select --weg mcp/playwright");
+            println!("No terminal — nothing changed.");
+            println!(
+                "Add:    select --add mcp/playwright   ·   Remove: select --remove mcp/playwright"
+            );
         }
 
         return Ok(());
@@ -408,22 +410,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
     loop {
         zeigen(&geraetename, &modus, &gewaehlt, &katalog);
         println!();
-        println!("Nummern schalten um · „alles“ · „keine“ · „/suchwort“ · Enter speichert · „q“ bricht ab");
+        println!("Numbers toggle · \"all\" · \"none\" · \"/word\" searches · Enter saves · \"q\" cancels");
         print!("> ");
         std::io::stdout()
             .flush()
-            .map_err(|e| format!("Ausgabe nicht schreibbar: {e}"))?;
+            .map_err(|e| format!("cannot write the output: {e}"))?;
 
         let mut zeile = String::new();
         if std::io::stdin()
             .read_line(&mut zeile)
-            .map_err(|e| format!("Eingabe nicht lesbar: {e}"))?
+            .map_err(|e| format!("cannot read the input: {e}"))?
             == 0
         {
             // Eingabe zu Ende (Strg-D) — wie Abbruch behandeln, nicht wie
             // Bestätigung. Was gespeichert wird, sagt jemand ausdrücklich.
             println!();
-            println!("Abgebrochen, nichts geändert.");
+            println!("Cancelled, nothing changed.");
 
             return Ok(());
         }
@@ -436,15 +438,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
                 return speichern(&connection, &token, &geraet, &modus, &liste, &geraetename);
             }
-            "q" | "Q" | "abbruch" => {
-                println!("Abgebrochen, nichts geändert.");
+            "q" | "Q" | "quit" | "abbruch" => {
+                println!("Cancelled, nothing changed.");
 
                 return Ok(());
             }
-            "alles" | "alle" => {
+            "all" | "alles" | "alle" => {
                 modus = MODUS_ALLES.to_string();
             }
-            "keine" => {
+            "none" | "keine" => {
                 modus = MODUS_AUSWAHL.to_string();
                 gewaehlt.clear();
             }
@@ -460,7 +462,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
                 println!();
                 if treffer.is_empty() {
-                    println!("Nichts gefunden für „{wort}“.");
+                    println!("Nothing found for \"{wort}\".");
                 } else {
                     for e in treffer {
                         let nummer = katalog
@@ -509,7 +511,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
                 if !unbekannt.is_empty() {
                     println!();
-                    println!("Keine gültige Nummer: {}", unbekannt.join(", "));
+                    println!("Not a valid number: {}", unbekannt.join(", "));
                 }
             }
         }
@@ -547,13 +549,13 @@ fn katalog_lesen(stand: &serde_json::Value) -> Vec<Eintrag> {
 
 fn zeigen(geraet: &str, modus: &str, gewaehlt: &BTreeSet<String>, katalog: &[Eintrag]) {
     println!();
-    println!("Rechner: {geraet}");
+    println!("Machine: {geraet}");
 
     if modus == MODUS_ALLES {
-        println!("Modus  : alles — dieser Rechner bekommt jeden Eintrag, auch künftige");
+        println!("Mode   : all — this machine gets every entry, future ones too");
     } else {
         println!(
-            "Modus  : auswahl — genau die angehakten ({})",
+            "Mode   : choice — exactly the ticked ones ({})",
             gewaehlt.len()
         );
     }
@@ -564,7 +566,7 @@ fn zeigen(geraet: &str, modus: &str, gewaehlt: &BTreeSet<String>, katalog: &[Ein
         if e.typ != letzter_typ {
             println!();
             if e.ist_mcp() {
-                println!("MCP-SERVER — nur einzeln, „alles“ nimmt sie nie mit");
+                println!("MCP SERVERS — one by one only, \"all\" never includes them");
             } else {
                 println!("{}", e.typ.to_uppercase());
             }
@@ -607,21 +609,21 @@ fn speichern(
 
     println!();
     if modus == MODUS_ALLES {
-        println!("Gespeichert: {geraetename} bekommt alles.");
+        println!("Saved: {geraetename} gets everything.");
     } else {
-        println!("Gespeichert: {geraetename} bekommt {anzahl} Einträge.");
+        println!("Saved: {geraetename} gets {anzahl} entries.");
     }
 
     // Ein Tippfehler soll nicht als „abgewählt“ durchgehen.
     if let Some(unbekannt) = ergebnis.get("unbekannt").and_then(|u| u.as_array()) {
         if !unbekannt.is_empty() {
             let namen: Vec<&str> = unbekannt.iter().filter_map(|v| v.as_str()).collect();
-            println!("Unbekannt und deshalb NICHT gesetzt: {}", namen.join(", "));
+            println!("Unknown and therefore NOT set: {}", namen.join(", "));
         }
     }
 
     println!();
-    println!("Wirksam wird das beim naechsten Abgleich:  ai-brain-harness sync --apply");
+    println!("It takes effect with the next sync:  ai-brain-harness sync --apply");
 
     Ok(())
 }
@@ -697,7 +699,7 @@ mod tests {
         assert_eq!(aufloesen("mcp/playwright", &k).unwrap(), "mcp/playwright");
 
         let mehrdeutig = aufloesen("playwright", &k).unwrap_err();
-        assert!(mehrdeutig.contains("mehrdeutig"));
+        assert!(mehrdeutig.contains("ambiguous"));
         assert!(mehrdeutig.contains("mcp/playwright") && mehrdeutig.contains("skill/playwright"));
 
         assert!(aufloesen("gibtsnicht", &k).is_err());
@@ -720,7 +722,7 @@ mod tests {
         // Ein Skill wird im Modus „alles" nicht einzeln geführt — Hinweis, kein Eintrag.
         assert!(meldungen
             .iter()
-            .any(|m| m.contains("skill/brain") && m.contains("ohnehin dabei")));
+            .any(|m| m.contains("skill/brain") && m.contains("included anyway")));
         // Gespeichert wird weiter im Modus „alles", nur mit den Servern.
         assert_eq!(
             zu_speichern(MODUS_ALLES, &gewaehlt, true),

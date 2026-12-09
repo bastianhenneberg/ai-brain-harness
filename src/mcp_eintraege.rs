@@ -117,20 +117,20 @@ impl Definition {
 /// Datei `mcp.json` aus `files` gelesen. Fehlt `command`, ist das kein Server,
 /// und es wird nichts eingetragen.
 pub fn definition_lesen(bundle: &serde_json::Value) -> Result<Definition, String> {
-    let roh = inhalt_finden(bundle)
-        .ok_or_else(|| "der Eintrag enthält keine Server-Definition".to_string())?;
+    let roh =
+        inhalt_finden(bundle).ok_or_else(|| "the entry holds no server definition".to_string())?;
 
     let wert: serde_json::Value = match roh {
         serde_json::Value::String(text) => serde_json::from_str(text.trim())
-            .map_err(|e| format!("die Server-Definition ist kein gültiges JSON: {e}"))?,
+            .map_err(|e| format!("the server definition is not valid JSON: {e}"))?,
         anderes => anderes.clone(),
     };
 
     let definition: Definition = serde_json::from_value(wert)
-        .map_err(|e| format!("die Server-Definition ist unvollständig: {e}"))?;
+        .map_err(|e| format!("the server definition is incomplete: {e}"))?;
 
     if definition.command.trim().is_empty() {
-        return Err("die Server-Definition nennt keinen Befehl".to_string());
+        return Err("the server definition names no command".to_string());
     }
 
     Ok(definition)
@@ -303,7 +303,7 @@ pub fn claude_schreiben(
         if gesichert.insert(pfad.to_path_buf()) {
             let sicherung = sicherungspfad(pfad);
             fs::copy(pfad, &sicherung)
-                .map_err(|e| format!("Sicherung {} schlug fehl: {e}", sicherung.display()))?;
+                .map_err(|e| format!("backup {} failed: {e}", sicherung.display()))?;
         }
 
         json_lesen(pfad)?
@@ -317,7 +317,7 @@ pub fn claude_schreiben(
 
     let objekt = wurzel
         .as_object_mut()
-        .ok_or_else(|| format!("{} ist kein JSON-Objekt.", pfad.display()))?;
+        .ok_or_else(|| format!("{} is not a JSON object.", pfad.display()))?;
 
     match eintrag {
         Some(wert) => {
@@ -325,7 +325,7 @@ pub fn claude_schreiben(
                 .entry("mcpServers")
                 .or_insert_with(|| serde_json::json!({}))
                 .as_object_mut()
-                .ok_or_else(|| format!("mcpServers in {} ist kein JSON-Objekt.", pfad.display()))?
+                .ok_or_else(|| format!("mcpServers in {} is not a JSON object.", pfad.display()))?
                 .insert(name.to_string(), wert.clone());
         }
         None => {
@@ -336,7 +336,7 @@ pub fn claude_schreiben(
     }
 
     let json = serde_json::to_string_pretty(&wurzel)
-        .map_err(|e| format!("Konfiguration lässt sich nicht schreiben: {e}"))?;
+        .map_err(|e| format!("cannot write the configuration: {e}"))?;
 
     atomar_schreiben(pfad, json.as_bytes())
 }
@@ -352,11 +352,10 @@ pub fn sicherungspfad(pfad: &Path) -> PathBuf {
 }
 
 fn json_lesen(pfad: &Path) -> Result<serde_json::Value, String> {
-    let roh = fs::read_to_string(pfad)
-        .map_err(|e| format!("{} lässt sich nicht lesen: {e}", pfad.display()))?;
+    let roh =
+        fs::read_to_string(pfad).map_err(|e| format!("cannot read {}: {e}", pfad.display()))?;
 
-    serde_json::from_str(&roh)
-        .map_err(|e| format!("{} enthält kein gültiges JSON: {e}", pfad.display()))
+    serde_json::from_str(&roh).map_err(|e| format!("{} holds no valid JSON: {e}", pfad.display()))
 }
 
 fn atomar_schreiben(pfad: &Path, inhalt: &[u8]) -> Result<(), String> {
@@ -369,11 +368,11 @@ fn atomar_schreiben(pfad: &Path, inhalt: &[u8]) -> Result<(), String> {
 
     if let Some(eltern) = pfad.parent() {
         fs::create_dir_all(eltern)
-            .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", eltern.display()))?;
+            .map_err(|e| format!("cannot create {}: {e}", eltern.display()))?;
     }
 
     fs::write(&zwischen, inhalt)
-        .map_err(|e| format!("{} lässt sich nicht schreiben: {e}", zwischen.display()))?;
+        .map_err(|e| format!("cannot write {}: {e}", zwischen.display()))?;
 
     // Rechte der alten Datei übernehmen — `.claude.json` kann Zugangsdaten
     // enthalten und ist oft nur für den Besitzer lesbar.
@@ -383,7 +382,7 @@ fn atomar_schreiben(pfad: &Path, inhalt: &[u8]) -> Result<(), String> {
 
     fs::rename(&zwischen, pfad).map_err(|e| {
         let _ = fs::remove_file(&zwischen);
-        format!("{} lässt sich nicht ersetzen: {e}", pfad.display())
+        format!("cannot replace {}: {e}", pfad.display())
     })
 }
 
@@ -405,14 +404,14 @@ pub fn codex_lesen(name: &str) -> Result<Option<serde_json::Value>, String> {
     let ausgabe = std::process::Command::new("codex")
         .args(["mcp", "get", name, "--json"])
         .output()
-        .map_err(|e| format!("codex liess sich nicht aufrufen: {e}"))?;
+        .map_err(|e| format!("could not call codex: {e}"))?;
 
     if !ausgabe.status.success() {
         return Ok(None);
     }
 
     let wert = json_ab_erster_klammer(&ausgabe.stdout)
-        .map_err(|e| format!("codex mcp get {name} lieferte kein JSON: {e}"))?;
+        .map_err(|e| format!("codex mcp get {name} returned no JSON: {e}"))?;
 
     Ok(Some(codex_normalisieren(&wert)))
 }
@@ -490,11 +489,11 @@ pub fn codex_schreiben(
 
     let ergebnis = befehl
         .output()
-        .map_err(|e| format!("codex liess sich nicht aufrufen: {e}"))?;
+        .map_err(|e| format!("could not call codex: {e}"))?;
 
     if !ergebnis.status.success() {
         return Err(format!(
-            "codex mcp add {name} schlug fehl: {}",
+            "codex mcp add {name} failed: {}",
             String::from_utf8_lossy(&ergebnis.stderr).trim()
         ));
     }
@@ -506,11 +505,11 @@ pub fn codex_entfernen(name: &str) -> Result<(), String> {
     let ergebnis = std::process::Command::new("codex")
         .args(["mcp", "remove", name])
         .output()
-        .map_err(|e| format!("codex liess sich nicht aufrufen: {e}"))?;
+        .map_err(|e| format!("could not call codex: {e}"))?;
 
     if !ergebnis.status.success() {
         return Err(format!(
-            "codex mcp remove {name} schlug fehl: {}",
+            "codex mcp remove {name} failed: {}",
             String::from_utf8_lossy(&ergebnis.stderr).trim()
         ));
     }
@@ -734,10 +733,7 @@ mod tests {
             },
         });
         let d = definition_lesen(&bundle).unwrap();
-        assert_eq!(
-            d.command, "npx",
-            "der Schlüssel `mcp` hat Vorrang vor der Datei"
-        );
+        assert_eq!(d.command, "npx", "the key `mcp` wins over the file");
         assert_eq!(d.browser_flag.as_deref(), Some("--executablePath"));
 
         // browser_flag: null von der Instanz heisst: kein Browser.
@@ -749,7 +745,7 @@ mod tests {
             "files": [{ "path": "mcp.json", "content": "{\"command\":\"npx\"}" }],
         });
         let d = definition_lesen(&nur_datei).unwrap();
-        assert_eq!(d.targets, alle_ziele(), "ohne Angabe gilt beides");
+        assert_eq!(d.targets, alle_ziele(), "without a value both apply");
 
         let als_datei = serde_json::json!({
             "checksum": "x",
@@ -762,7 +758,7 @@ mod tests {
         // Ohne Befehl kein Server.
         assert!(definition_lesen(&serde_json::json!({ "mcp": { "args": [] } })).is_err());
         assert!(definition_lesen(
-            &serde_json::json!({ "files": [{ "path": "mcp.json", "content": "kein json" }] })
+            &serde_json::json!({ "files": [{ "path": "mcp.json", "content": "not json" }] })
         )
         .is_err());
         assert!(definition_lesen(&serde_json::json!({ "files": [] })).is_err());
@@ -906,9 +902,9 @@ mod tests {
             serde_json::json!({ "type": "stdio", "command": "npx", "args": ["--headless"] });
         assert!(
             !entfernbar(Some(&veraendert), &hash),
-            "hier geändert — bleibt"
+            "changed here — stays"
         );
-        assert!(!entfernbar(None, &hash), "schon weg — nichts zu tun");
+        assert!(!entfernbar(None, &hash), "gone already — nothing to do");
     }
 
     #[test]

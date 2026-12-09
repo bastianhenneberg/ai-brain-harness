@@ -28,7 +28,7 @@ impl Form {
             "openai" => Ok(Form::OpenAi),
             "anthropic" => Ok(Form::Anthropic),
             anders => Err(format!(
-                "Form '{anders}' kenne ich nicht. Es gibt 'openai' und 'anthropic'."
+                "I do not know the form '{anders}'. There are 'openai' and 'anthropic'."
             )),
         }
     }
@@ -75,9 +75,9 @@ impl Werkzeugfaehig {
 
     pub fn zeichen(&self) -> &'static str {
         match self {
-            Werkzeugfaehig::Ja => "Werkzeuge: ja",
-            Werkzeugfaehig::Nein => "Werkzeuge: NEIN",
-            Werkzeugfaehig::Ungemessen => "Werkzeuge: ungemessen",
+            Werkzeugfaehig::Ja => "Tools: yes",
+            Werkzeugfaehig::Nein => "Tools: NO",
+            Werkzeugfaehig::Ungemessen => "Tools: not measured",
         }
     }
 }
@@ -119,7 +119,7 @@ impl Anbieter {
             Some(variable) => match std::env::var(variable) {
                 Ok(wert) if !wert.trim().is_empty() => Ok(Some(wert)),
                 _ => Err(format!(
-                    "Anbieter '{}' braucht einen Schluessel aus ${variable} — die Variable ist leer oder fehlt.",
+                    "Provider '{}' needs a key from ${variable} — the variable is empty or missing.",
                     self.name
                 )),
             },
@@ -132,7 +132,7 @@ impl Anbieter {
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("Anbieter '{name}': Feld '{schluessel}' fehlt."))
+                .ok_or_else(|| format!("Provider '{name}': field '{schluessel}' is missing."))
         };
 
         Ok(Anbieter {
@@ -331,7 +331,7 @@ pub fn werkzeuge_fuer(form: Form, werkzeuge: &[serde_json::Value]) -> Vec<serde_
             let beschreibung = w
                 .get("description")
                 .and_then(|d| d.as_str())
-                .unwrap_or("Keine Beschreibung.");
+                .unwrap_or("No description.");
             let schema = w
                 .get("inputSchema")
                 .cloned()
@@ -477,9 +477,9 @@ pub fn antwort_lesen(form: Form, roh: &serde_json::Value) -> Result<Antwort, Str
         let grund = fehler
             .get("message")
             .and_then(|m| m.as_str())
-            .unwrap_or("kein Grund genannt");
+            .unwrap_or("no reason given");
 
-        return Err(format!("Der Anbieter lehnt ab: {grund}"));
+        return Err(format!("The provider refuses: {grund}"));
     }
 
     match form {
@@ -491,7 +491,7 @@ pub fn antwort_lesen(form: Form, roh: &serde_json::Value) -> Result<Antwort, Str
 fn antwort_openai(roh: &serde_json::Value) -> Result<Antwort, String> {
     let nachricht = roh
         .pointer("/choices/0/message")
-        .ok_or_else(|| "Antwort hat keine Nachricht (/choices/0/message fehlt).".to_string())?;
+        .ok_or_else(|| "The answer has no message (/choices/0/message is missing).".to_string())?;
 
     let text = nachricht
         .get("content")
@@ -534,7 +534,7 @@ fn antwort_anthropic(roh: &serde_json::Value) -> Result<Antwort, String> {
     let inhalt = roh
         .get("content")
         .and_then(|c| c.as_array())
-        .ok_or_else(|| "Antwort hat keinen Inhalt (content fehlt).".to_string())?;
+        .ok_or_else(|| "The answer has no content (content is missing).".to_string())?;
 
     let mut texte: Vec<String> = Vec::new();
     let mut griffe: Vec<Griff> = Vec::new();
@@ -678,19 +678,19 @@ impl Ablage {
         match wunsch {
             Some(name) => self.finden(name).ok_or_else(|| {
                 format!(
-                    "Anbieter '{name}' ist nicht eingetragen. Eingetragen: {}",
+                    "Provider '{name}' is not registered. Registered: {}",
                     self.namen()
                 )
             }),
             None => {
                 let standard = self.standard.as_deref().ok_or_else(|| {
-                    "Kein Standardanbieter gesetzt. Mit 'schleife --standard <name>' setzen."
+                    "No default provider set. Set one with 'ai-brain-harness loop --default <name>'."
                         .to_string()
                 })?;
 
                 self.finden(standard).ok_or_else(|| {
                     format!(
-                        "Der Standardanbieter '{standard}' ist nicht eingetragen. Eingetragen: {}",
+                        "The default provider '{standard}' is not registered. Registered: {}",
                         self.namen()
                     )
                 })
@@ -700,7 +700,7 @@ impl Ablage {
 
     fn namen(&self) -> String {
         if self.anbieter.is_empty() {
-            return "keiner".to_string();
+            return "none".to_string();
         }
 
         self.anbieter
@@ -719,10 +719,10 @@ pub fn laden() -> Result<Ablage, String> {
     }
 
     let text = std::fs::read_to_string(&pfad)
-        .map_err(|e| format!("{} ist nicht lesbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("cannot read {}: {e}", pfad.display()))?;
 
-    let roh: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} ist kein JSON: {e}", pfad.display()))?;
+    let roh: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", pfad.display()))?;
 
     let mut anbieter = Vec::new();
 
@@ -746,7 +746,7 @@ pub fn sichern(ablage: &Ablage) -> Result<std::path::PathBuf, String> {
 
     if let Some(ordner) = pfad.parent() {
         std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} ist nicht anlegbar: {e}", ordner.display()))?;
+            .map_err(|e| format!("cannot create {}: {e}", ordner.display()))?;
     }
 
     let mut eintraege = serde_json::Map::new();
@@ -762,10 +762,10 @@ pub fn sichern(ablage: &Ablage) -> Result<std::path::PathBuf, String> {
     }
 
     let text = serde_json::to_string_pretty(&roh)
-        .map_err(|e| format!("Anbieter sind nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("cannot serialize the providers: {e}"))?;
 
     std::fs::write(&pfad, format!("{text}\n"))
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("cannot write {}: {e}", pfad.display()))?;
 
     Ok(pfad)
 }
@@ -777,7 +777,7 @@ pub fn befund_merken(name: &str, faehig: bool, kontext: Option<u64>) -> Result<(
         .anbieter
         .iter_mut()
         .find(|a| a.name == name)
-        .ok_or_else(|| format!("Anbieter '{name}' ist nicht eingetragen."))?;
+        .ok_or_else(|| format!("Provider '{name}' is not registered."))?;
 
     eintrag.werkzeuge = if faehig {
         Werkzeugfaehig::Ja

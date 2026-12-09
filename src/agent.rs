@@ -106,13 +106,11 @@ impl Modell {
             "claude" => Ok(Modell::Claude),
             "codex" => Ok(Modell::Codex),
             "ollama" | "openrouter" => Err(format!(
-                "`{wort}` ist noch nicht verdrahtet. Es läuft über die codex-CLI \
-                 mit eigener Basis-Adresse — bis das hier eingebaut ist, nimm \
-                 `--modell codex` mit entsprechend eingerichtetem Konto."
+                "`{wort}` is not wired up yet. It runs through the codex CLI \
+                 with its own base address — until that is built in here, use \
+                 `--model codex` with an account set up for it."
             )),
-            sonst => Err(format!(
-                "Unbekanntes Modell `{sonst}`. Möglich: claude, codex."
-            )),
+            sonst => Err(format!("Unknown model `{sonst}`. Possible: claude, codex.")),
         }
     }
 
@@ -173,13 +171,11 @@ impl Modell {
             // wäre das Schlimmste: Der Lauf liefe dann mit anderen Rechten als
             // verlangt, und niemand sähe es.
             (Modell::Codex, Rechte::Schreibend) if in_resume => {
-                return Err(
-                    "`codex exec resume` kennt kein `-s/--sandbox` — `--schreibend` \
-                            ist beim Fortsetzen mit codex nicht ausdrückbar. Entweder \
-                            `--vollzugriff`, oder die Rechte-Stufe weglassen, oder \
-                            `--modell claude`."
-                        .to_string(),
-                );
+                return Err("`codex exec resume` has no `-s/--sandbox` — `--write` \
+                            cannot be expressed when continuing with codex. Either \
+                            `--full-access`, or leave out the rights level, or \
+                            `--model claude`."
+                    .to_string());
             }
             (Modell::Codex, Rechte::Schreibend) => vec!["-s".into(), "workspace-write".into()],
             (Modell::Codex, Rechte::Vollzugriff) => {
@@ -217,9 +213,9 @@ impl Modell {
             // Schalter zu erfinden.
             (Modell::Codex, Sitzungswahl::Letzte) | (Modell::Codex, Sitzungswahl::Bestimmte(_)) => {
                 return Err(
-                    "Fortsetzen im Pane geht nur mit `--modell claude`; für codex \
-                            heisst der interaktive Weg `codex resume` und ist hier nicht \
-                            verdrahtet."
+                    "Continuing in a pane works only with `--model claude`; for codex \
+                            the interactive way is `codex resume`, and it is not \
+                            wired up here."
                         .to_string(),
                 );
             }
@@ -341,7 +337,7 @@ pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auf
         let wert = |i: usize, was: &str| -> Result<String, String> {
             args.get(i + 1)
                 .cloned()
-                .ok_or_else(|| format!("`{was}` braucht eine Angabe."))
+                .ok_or_else(|| format!("`{was}` needs a value."))
         };
 
         match args[i].as_str() {
@@ -366,7 +362,7 @@ pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auf
                 let zahl = roh.trim_start_matches('#');
                 task = Some(
                     zahl.parse::<u64>()
-                        .map_err(|_| format!("`{roh}` ist keine Aufgaben-Nummer."))?,
+                        .map_err(|_| format!("`{roh}` is not a task number."))?,
                 );
                 i += 2;
             }
@@ -398,7 +394,7 @@ pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auf
                 let roh = wert(i, "--zeitgrenze")?;
                 let sekunden: u64 = roh
                     .parse()
-                    .map_err(|_| format!("`{roh}` ist keine Zahl in Sekunden."))?;
+                    .map_err(|_| format!("`{roh}` is not a number of seconds."))?;
                 zeitgrenze = if sekunden == 0 {
                     None
                 } else {
@@ -407,7 +403,7 @@ pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auf
                 i += 2;
             }
             sonst if sonst.starts_with("--") => {
-                return Err(format!("Unbekannte Option `{sonst}`."));
+                return Err(format!("Unknown option `{sonst}`."));
             }
             sonst => {
                 freie.push(sonst.to_string());
@@ -418,10 +414,10 @@ pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auf
 
     if projekt.is_none() && task.is_none() && freie.is_empty() {
         return Err(
-            "Ohne Auftrag, Projekt oder Aufgabe gibt es nichts zu tun.\n\
-                    Beispiele:\n  \
+            "Without an instruction, a project or a task there is nothing to do.\n\
+                    Examples:\n  \
                     ai-brain-harness agent --task 7666\n  \
-                    ai-brain-harness agent --projekt ai-brain \"Changelog schreiben\""
+                    ai-brain-harness agent --project ai-brain \"write the changelog\""
                 .to_string(),
         );
     }
@@ -456,31 +452,33 @@ pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auf
 pub fn vorlauf(auftrag: &Auftrag, aufgabe: Option<&str>) -> String {
     let mut text = String::new();
 
-    text.push_str("Du läufst als AI-Brain-Agent auf diesem Rechner, gestartet über `ai-brain-harness agent`.\n\n");
+    text.push_str(
+        "You run as an AI Brain agent on this machine, started by `ai-brain-harness agent`.\n\n",
+    );
 
     if let Some(projekt) = &auftrag.projekt {
-        text.push_str(&format!("Projekt: {projekt}\n"));
+        text.push_str(&format!("Project: {projekt}\n"));
     }
 
     text.push_str(&format!(
-        "Arbeitsverzeichnis: {}\n\n",
+        "Working directory: {}\n\n",
         auftrag.verzeichnis.display()
     ));
 
     text.push_str(
-        "Beginne mit dem `/brain`-Workflow (Kontext laden, Timer, Dokumentation). \
-         Die AI-Brain-Werkzeuge stehen dir über MCP zur Verfügung — hol dir \
-         Projektkontext, Memories und Aufgaben selbst, statt zu raten.\n\n",
+        "Start with the `/brain` workflow (load context, timer, documentation). \
+         The AI Brain tools are available to you over MCP — fetch the \
+         project context, memories and tasks yourself instead of guessing.\n\n",
     );
 
     if let Some(aufgabe) = aufgabe {
-        text.push_str("Die Aufgabe, an der du arbeitest:\n\n");
+        text.push_str("The task you are working on:\n\n");
         text.push_str(aufgabe);
         text.push_str("\n\n");
     }
 
     if let Some(eigener) = &auftrag.text {
-        text.push_str("Auftrag:\n\n");
+        text.push_str("Instruction:\n\n");
         text.push_str(eigener);
         text.push('\n');
     }
@@ -494,7 +492,7 @@ fn umgebung_pruefen(auftrag: &Auftrag) -> Result<Vec<String>, String> {
 
     if !auftrag.verzeichnis.is_dir() {
         return Err(format!(
-            "{} ist kein Verzeichnis.",
+            "{} is not a directory.",
             auftrag.verzeichnis.display()
         ));
     }
@@ -511,8 +509,8 @@ fn umgebung_pruefen(auftrag: &Auftrag) -> Result<Vec<String>, String> {
 
     if !vorhanden {
         return Err(format!(
-            "`{}` ist auf diesem Rechner nicht aufrufbar. Ein Lauf braucht das \
-             Werkzeug selbst — die CLI mietet seine Schleife, sie ersetzt sie nicht.",
+            "`{}` cannot be run on this machine. A run needs the \
+             tool itself — the CLI rents its loop, it does not replace it.",
             auftrag.modell.programm()
         ));
     }
@@ -527,26 +525,26 @@ fn umgebung_pruefen(auftrag: &Auftrag) -> Result<Vec<String>, String> {
     // Vertrauensabfrage von Claude Code, und sie gehört ihm.
     if auftrag.modell == Modell::Codex && !ist_git_verzeichnis(&auftrag.verzeichnis) {
         hinweise.push(format!(
-            "{} ist kein Git-Verzeichnis — `codex exec` bricht dort mit „Not inside a \
-             trusted directory\" ab, ohne etwas zu tun. Nimm ein Repository, oder \
-             `--modell claude`.",
+            "{} is not a Git directory — `codex exec` stops there with \"Not inside a \
+             trusted directory\" without doing anything. Use a repository, or \
+             `--model claude`.",
             auftrag.verzeichnis.display()
         ));
     }
 
     if auftrag.in_imkr && verzeichnis_vertraut(&auftrag.verzeichnis) != Some(true) {
         hinweise.push(format!(
-            "{} ist in Claude Code noch nicht als vertrauenswürdig vermerkt — das Pane \
-             wird zuerst danach fragen und bis dahin nichts tun. Einmal dort bestätigen, \
-             dann läuft es.",
+            "{} is not marked as trusted in Claude Code yet — the pane \
+             will ask for that first and do nothing until then. Confirm it there once, \
+             then it runs.",
             auftrag.verzeichnis.display()
         ));
     }
 
     if auftrag.in_imkr && !crate::imkr::verfuegbar() {
         return Err(
-            "`--imkr` verlangt imkr, das hier nicht aufrufbar ist. Ohne den Schalter \
-             läuft derselbe Auftrag als beaufsichtigter Lauf mit Protokoll."
+            "`--imkr` needs imkr, which cannot be run here. Without the flag \
+             the same instruction runs as a supervised run with a log."
                 .to_string(),
         );
     }
@@ -556,8 +554,8 @@ fn umgebung_pruefen(auftrag: &Auftrag) -> Result<Vec<String>, String> {
     // Agenten, der seinen Kontext nicht findet.
     if !mcp_eingetragen() {
         hinweise.push(
-            "Kein MCP-Eintrag für AI Brain gefunden — der Agent läuft dann ohne \
-             die AI-Brain-Werkzeuge. `ai-brain-harness configure` trägt ihn ein."
+            "No MCP entry for AI Brain found — the agent then runs without \
+             the AI Brain tools. `ai-brain-harness configure` adds it."
                 .to_string(),
         );
     }
@@ -678,7 +676,7 @@ fn melden(
     let token = match mcp::access_token(connection) {
         Ok(t) => t,
         Err(e) => {
-            eprintln!("Hinweis: Lauf nicht an AI Brain gemeldet ({e}).");
+            eprintln!("Note: run not reported to AI Brain ({e}).");
 
             return;
         }
@@ -701,7 +699,7 @@ fn melden(
     }
 
     if let Err(e) = mcp::call_tool_text(connection, &token, "log-agent-action-tool", argumente) {
-        eprintln!("Hinweis: Lauf nicht an AI Brain gemeldet ({e}).");
+        eprintln!("Note: run not reported to AI Brain ({e}).");
     }
 }
 
@@ -718,13 +716,13 @@ fn aufgabe_holen(connection: &Connection, task: u64) -> Result<String, String> {
 }
 
 pub fn starten(args: &[String]) -> Result<(), String> {
-    let hier = std::env::current_dir().map_err(|e| format!("Kein Arbeitsverzeichnis: {e}"))?;
+    let hier = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
     let auftrag = auftrag_lesen(args, hier)?;
 
     let hinweise = umgebung_pruefen(&auftrag)?;
 
     for hinweis in &hinweise {
-        eprintln!("Hinweis: {hinweis}");
+        eprintln!("Note: {hinweis}");
     }
 
     rechte_pruefen(&auftrag)?;
@@ -741,9 +739,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         (Ok(c), _) => Some(c),
         (Err(e), Some(_)) => return Err(e),
         (Err(e), None) => {
-            eprintln!(
-                "Hinweis: nicht mit AI Brain verbunden ({e}) — der Lauf wird nicht gemeldet."
-            );
+            eprintln!("Note: not connected to AI Brain ({e}) — the run is not reported.");
 
             None
         }
@@ -758,31 +754,31 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     if auftrag.trocken {
         println!(
-            "Würde starten: {} {:?}",
+            "Would start: {} {:?}",
             auftrag.modell.programm(),
             auftrag
                 .modell
-                .befehl("<vorlauf>", auftrag.rechte, &auftrag.sitzung)?
+                .befehl("<preamble>", auftrag.rechte, &auftrag.sitzung)?
         );
-        println!("Verzeichnis  : {}", auftrag.verzeichnis.display());
-        println!("Rechte       : {}", rechte_wort(auftrag.rechte));
+        println!("Directory    : {}", auftrag.verzeichnis.display());
+        println!("Rights       : {}", rechte_wort(auftrag.rechte));
         println!(
-            "Weg          : {}",
+            "Way          : {}",
             if auftrag.in_imkr {
-                "imkr-Pane (interaktiv, Zustand von imkr)"
+                "imkr pane (interactive, state from imkr)"
             } else {
-                "beaufsichtigt (Kindprozess, Protokoll, Herzschlag)"
+                "supervised (child process, log, heartbeat)"
             }
         );
         println!(
-            "Zeitgrenze   : {}",
+            "Timeout      : {}",
             auftrag
                 .zeitgrenze
                 .map(|g| format!("{} s", g.as_secs()))
-                .unwrap_or_else(|| "keine".to_string())
+                .unwrap_or_else(|| "none".to_string())
         );
         println!();
-        println!("--- Vorlauf ---");
+        println!("--- Preamble ---");
         print!("{text}");
 
         return Ok(());
@@ -800,7 +796,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             // Ein Auftrag aus AI Brain hat keinen freien Text — die Anweisung
             // steht in der Aufgabe. Ohne deren Nummer sagt der Eintrag nur
             // „[Taktgeber]" und niemand weiss hinterher, worum es ging.
-            (Some(m), None, Some(nr)) => Some(format!("{m} Aufgabe #{nr}")),
+            (Some(m), None, Some(nr)) => Some(format!("{m} task #{nr}")),
             (Some(m), None, None) => Some(m.clone()),
             (None, t, _) => t.clone(),
         },
@@ -813,7 +809,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         "agent_run_started",
         auftrag.projekt.as_deref(),
         "success",
-        &format!("Lauf {} ({})", lauf.id, auftrag.modell.wort()),
+        &format!("Run {} ({})", lauf.id, auftrag.modell.wort()),
         serde_json::json!({
             "lauf": lauf.id,
             "modell": auftrag.modell.wort(),
@@ -841,8 +837,8 @@ pub fn starten(args: &[String]) -> Result<(), String> {
                 mit_pane.pane = Some(adresse.clone());
                 register::schreiben(&mit_pane)?;
 
-                println!("Lauf {} läuft in Pane {adresse}.", lauf.id);
-                println!("  Verzeichnis : {}", auftrag.verzeichnis.display());
+                println!("Run {} is running in pane {adresse}.", lauf.id);
+                println!("  Directory : {}", auftrag.verzeichnis.display());
                 println!();
                 println!("  imkr read {adresse}");
                 println!("  imkr msg {adresse} \"...\"");
@@ -882,10 +878,10 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     let protokoll = register::protokoll_pfad(&lauf.id)?;
     let datei = std::fs::File::create(&protokoll)
-        .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", protokoll.display()))?;
+        .map_err(|e| format!("cannot create {}: {e}", protokoll.display()))?;
     let fehler_datei = datei
         .try_clone()
-        .map_err(|e| format!("Protokoll lässt sich nicht teilen: {e}"))?;
+        .map_err(|e| format!("cannot share the log file: {e}"))?;
 
     let mut befehl = Command::new(auftrag.modell.programm());
     befehl
@@ -899,21 +895,18 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         befehl.env_remove(name);
     }
 
-    let mut kind = befehl.spawn().map_err(|e| {
-        format!(
-            "{} liess sich nicht starten: {e}",
-            auftrag.modell.programm()
-        )
-    })?;
+    let mut kind = befehl
+        .spawn()
+        .map_err(|e| format!("could not start {}: {e}", auftrag.modell.programm()))?;
 
     // Prozessnummer nachtragen, damit `stop` ihn erreicht.
     let mut mit_pid = register::lesen(&lauf.id)?;
     mit_pid.pid = Some(kind.id());
     register::schreiben(&mit_pid)?;
 
-    println!("Lauf {} gestartet ({}).", lauf.id, auftrag.modell.wort());
-    println!("  Verzeichnis : {}", auftrag.verzeichnis.display());
-    println!("  Protokoll   : {}", protokoll.display());
+    println!("Run {} started ({}).", lauf.id, auftrag.modell.wort());
+    println!("  Directory : {}", auftrag.verzeichnis.display());
+    println!("  Log       : {}", protokoll.display());
     println!();
     println!("  ai-brain-harness agents");
     println!("  ai-brain-harness logs {}", lauf.id);
@@ -944,13 +937,13 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             }
             Tat::Abbrechen => {
                 let grenze = auftrag.zeitgrenze.map(|g| g.as_secs()).unwrap_or(0);
-                eprintln!("\nZeitgrenze von {grenze} s erreicht — der Lauf wird beendet.");
+                eprintln!("\nTimeout of {grenze} s reached — the run is stopped.");
 
                 // Erst freundlich, dann hart: Ein Agent soll seine Sitzung noch
                 // schliessen können. Wartet man danach nicht, bleibt ein
                 // Zombie, und `agents` zeigte einen Lauf, den es nicht gibt.
                 let _ = kind.kill();
-                abgebrochen = Some(format!("Zeitgrenze von {grenze} s erreicht"));
+                abgebrochen = Some(format!("Timeout of {grenze} s reached"));
 
                 break kind.wait();
             }
@@ -971,7 +964,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
                 } else {
                     "error"
                 },
-                &format!("Lauf {} beendet", lauf.id),
+                &format!("Run {} finished", lauf.id),
                 serde_json::json!({
                     "lauf": lauf.id,
                     "exit_code": code,
@@ -984,23 +977,20 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             let mut raus = std::io::stdout();
             let _ = writeln!(
                 raus,
-                "\nLauf {} beendet{}.",
+                "\nRun {} finished{}.",
                 lauf.id,
-                code.map(|c| format!(" (Code {c})")).unwrap_or_default()
+                code.map(|c| format!(" (code {c})")).unwrap_or_default()
             );
 
             if let Some(grund) = abgebrochen {
-                return Err(format!(
-                    "{grund}. Protokoll: ai-brain-harness logs {}",
-                    lauf.id
-                ));
+                return Err(format!("{grund}. Log: ai-brain-harness logs {}", lauf.id));
             }
 
             if code == Some(0) {
                 Ok(())
             } else {
                 Err(format!(
-                    "Der Lauf endete mit Code {}. Protokoll: ai-brain-harness logs {}",
+                    "The run ended with code {}. Log: ai-brain-harness logs {}",
                     code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
                     lauf.id
                 ))
@@ -1009,16 +999,16 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         Err(e) => {
             register::abschliessen(&lauf.id, None, Some(format!("{e}")))?;
 
-            Err(format!("Der Lauf liess sich nicht abwarten: {e}"))
+            Err(format!("could not wait for the run: {e}"))
         }
     }
 }
 
 fn rechte_wort(rechte: Rechte) -> &'static str {
     match rechte {
-        Rechte::Fragend => "fragend (Vorgaben des Werkzeugs)",
-        Rechte::Schreibend => "schreibend",
-        Rechte::Vollzugriff => "VOLLZUGRIFF — fragt nichts mehr",
+        Rechte::Fragend => "asking (the tool's defaults)",
+        Rechte::Schreibend => "write",
+        Rechte::Vollzugriff => "FULL ACCESS — asks nothing any more",
     }
 }
 
@@ -1034,28 +1024,24 @@ fn rechte_pruefen(auftrag: &Auftrag) -> Result<(), String> {
 
     // Aufgelöst vergleichen, nicht als Zeichenkette: `--dir ~/frei/../geheim`
     // sieht sonst aus wie ein freigegebener Pfad.
-    let verzeichnis = std::fs::canonicalize(&auftrag.verzeichnis).map_err(|e| {
-        format!(
-            "{} lässt sich nicht auflösen: {e}",
-            auftrag.verzeichnis.display()
-        )
-    })?;
+    let verzeichnis = std::fs::canonicalize(&auftrag.verzeichnis)
+        .map_err(|e| format!("cannot resolve {}: {e}", auftrag.verzeichnis.display()))?;
 
     if freigabe::ist_frei(&verzeichnis) {
         return Ok(());
     }
 
     Err(format!(
-        "{} ist nicht freigegeben — `{}` gibt es dort nicht.\n\n\
-         Ein Lauf ohne diese Schalter fragt, bevor er etwas tut, und braucht \
-         keine Freigabe. Erst wenn er nicht mehr fragt, zählt das Verzeichnis:\n\n  \
-         ai-brain-harness freigabe add {}\n\n\
-         Was freigegeben ist:  ai-brain-harness freigabe",
+        "{} is not granted — `{}` is not available there.\n\n\
+         A run without these flags asks before it does anything and needs \
+         no grant. Only when it stops asking does the directory count:\n\n  \
+         ai-brain-harness grant add {}\n\n\
+         What is granted:  ai-brain-harness grant",
         verzeichnis.display(),
         if auftrag.rechte == Rechte::Vollzugriff {
-            "--vollzugriff"
+            "--full-access"
         } else {
-            "--schreibend"
+            "--write"
         },
         verzeichnis.display()
     ))
@@ -1409,10 +1395,7 @@ mod tests {
             .befehl("w", Rechte::Schreibend, &letzte)
             .unwrap_err();
         assert!(fehler.contains("resume"), "{fehler}");
-        assert!(
-            fehler.contains("vollzugriff") || fehler.contains("Vollzugriff"),
-            "{fehler}"
-        );
+        assert!(fehler.contains("full-access"), "{fehler}");
 
         // Ohne Fortsetzung geht `--schreibend` bei codex sehr wohl.
         assert!(Modell::Codex

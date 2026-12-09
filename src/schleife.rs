@@ -161,7 +161,7 @@ fn greifen(katalog: &Katalog, griff: &Griff) -> (String, bool) {
     let Some(quelle) = katalog.quelle(&griff.name) else {
         return (
             format!(
-                "Es gibt kein Werkzeug namens '{}'. Angeboten sind: {}",
+                "There is no tool named '{}'. Offered are: {}",
                 griff.name,
                 katalog
                     .herkunft
@@ -179,7 +179,7 @@ fn greifen(katalog: &Katalog, griff: &Griff) -> (String, bool) {
 
     if !verworfen.is_empty() {
         eprintln!(
-            "   ⚠ '{}' bekam erfundene Argumente, verworfen: {}",
+            "   ⚠ '{}' got made-up arguments, dropped: {}",
             griff.name,
             verworfen.join(", ")
         );
@@ -222,17 +222,17 @@ fn zug(
         .map_err(|e| match e {
             ureq::Error::Status(code, resp) => {
                 let koerper = resp.into_string().unwrap_or_default();
-                format!("{} antwortet mit HTTP {code}: {}", wer.name, koerper.trim())
+                format!("{} answers with HTTP {code}: {}", wer.name, koerper.trim())
             }
-            anders => format!("{} ist nicht erreichbar: {anders}", wer.name),
+            anders => format!("{} cannot be reached: {anders}", wer.name),
         })?;
 
     let text = antwort
         .into_string()
-        .map_err(|e| format!("Antwort von {} ist unlesbar: {e}", wer.name))?;
+        .map_err(|e| format!("cannot read the answer from {}: {e}", wer.name))?;
 
     let roh: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("Antwort von {} ist kein JSON: {e} — {text}", wer.name))?;
+        .map_err(|e| format!("the answer from {} is not JSON: {e} — {text}", wer.name))?;
 
     anbieter::antwort_lesen(wer.form, &roh)
 }
@@ -261,8 +261,8 @@ pub fn fahren(
 ) -> Result<Ergebnis, String> {
     if wer.werkzeuge == Werkzeugfaehig::Nein && !katalog.werkzeuge.is_empty() {
         return Err(format!(
-            "Anbieter '{}' ist als werkzeugunfaehig gemessen ({}). Ein Lauf mit Werkzeugen \
-             laeuft dort ins Leere. Entweder ein anderes Modell, oder '--ohne-werkzeuge'.",
+            "Provider '{}' was measured as unable to use tools ({}). A run with tools \
+             goes nowhere there. Either another model, or '--no-tools'.",
             wer.name, wer.modell
         ));
     }
@@ -285,14 +285,14 @@ pub fn fahren(
             let (brain, rechner) = katalog.anzahl();
 
             return Err(format!(
-                "Der Werkzeugkatalog passt nicht in das gemessene Kontextfenster von '{}': \
-                 rund {geschaetzt} Marken bei {fenster} Platz ({brain} Werkzeuge aus AI Brain, \
-                 {rechner} von diesem Rechner).\n\n\
-                 Der Server wuerde den Rest **stillschweigend abschneiden** — das Modell saehe \
-                 einen halben Katalog und griffe ins Leere.\n\n\
-                 Wege: '--ohne-ai-brain' (nur Rechnerwerkzeuge), ein Anbieter mit groesserem \
-                 Fenster, oder bei Ollama serverseitig OLLAMA_CONTEXT_LENGTH heraufsetzen \
-                 (kostet VRAM) und danach neu messen.",
+                "The tool catalogue does not fit into the measured context window of '{}': \
+                 about {geschaetzt} tokens for {fenster} of room ({brain} tools from AI Brain, \
+                 {rechner} from this machine).\n\n\
+                 The server would **silently cut off** the rest — the model would see \
+                 half a catalogue and reach for nothing.\n\n\
+                 Ways out: '--no-ai-brain' (machine tools only), a provider with a larger \
+                 window, or with Ollama raise OLLAMA_CONTEXT_LENGTH on the server \
+                 (costs VRAM) and measure again.",
                 wer.name
             ));
         }
@@ -321,7 +321,7 @@ pub fn fahren(
                 if let Some(gerettet) = anbieter::griff_aus_text(text, &bekannte) {
                     if laut {
                         eprintln!(
-                            "   ⚠ Griff kam als Text statt in der Werkzeugform — eingesammelt."
+                            "   ⚠ Tool call came as text instead of in tool form — picked up."
                         );
                     }
 
@@ -333,7 +333,7 @@ pub fn fahren(
 
         if antwort.griffe.is_empty() {
             let text = antwort.text.unwrap_or_else(|| {
-                "Der Anbieter hat weder Text noch einen Werkzeuggriff geliefert.".to_string()
+                "The provider returned neither text nor a tool call.".to_string()
             });
 
             // Die Schlussantwort gehoert in den Verlauf — sonst fehlt sie beim
@@ -380,8 +380,8 @@ pub fn fahren(
     }
 
     Err(format!(
-        "Nach {ZUEGE_GRENZE} Zuegen und {griffe_gesamt} Griffen war das Modell nicht fertig. \
-         Abgebrochen, damit ein im Kreis laufender Lauf kein Geld verbrennt."
+        "After {ZUEGE_GRENZE} turns and {griffe_gesamt} tool calls the model was not done. \
+         Stopped, so that a run going in circles does not burn money."
     ))
 }
 
@@ -444,16 +444,16 @@ impl Messung {
 
     pub fn satz(&self) -> String {
         if !self.faehig() {
-            return format!("greift NICHT ({}/{} Proben)", 0, self.proben);
+            return format!("does NOT call tools ({}/{} probes)", 0, self.proben);
         }
 
         let mut teile = vec![format!(
-            "{}/{} in der Werkzeugform",
+            "{}/{} in tool form",
             self.strukturiert, self.proben
         )];
 
         if self.aus_text > 0 {
-            teile.push(format!("{} aus dem Text gerettet", self.aus_text));
+            teile.push(format!("{} rescued from the text", self.aus_text));
         }
 
         teile.join(", ")
@@ -519,7 +519,7 @@ pub fn messen(wer: &Anbieter) -> Result<Messung, String> {
             Some(_) => messung.aus_text += 1,
             None => {
                 if let Some(text) = antwort.text.as_deref() {
-                    eprintln!("      ohne Griff, Text: {}", schneiden(text, 120));
+                    eprintln!("      no tool call, text: {}", schneiden(text, 120));
                 }
             }
         }
@@ -571,24 +571,24 @@ fn kontext_messen(wer: &Anbieter) -> Option<u64> {
 // ---------------------------------------------------------------------------
 
 const HILFE: &str = "\
-ai-brain-harness schleife — der eigene Agentenloop
+ai-brain-harness loop — the harness' own agent loop
 
-  schleife <frage>                 Einen Lauf mit dem Standardanbieter
-  schleife --liste                 Eingetragene Anbieter zeigen
-  schleife --messen [<name>]       Werkzeugfaehigkeit messen (echter Aufruf)
-  schleife --standard <name>       Standardanbieter setzen
-  schleife --eintragen <name> --form <openai|anthropic> --basis <url> --modell <m>
-                                   [--schluessel-variable <VAR>]
+  loop <question>                  One run with the default provider
+  loop --list                      Show the registered providers
+  loop --measure [<name>]          Measure tool use (a real call)
+  loop --default <name>            Set the default provider
+  loop --register <name> --form <openai|anthropic> --base <url> --model <m>
+                                   [--key-variable <VAR>]
 
-Zusaetze:
-  --anbieter <name>                Diesen Anbieter statt des Standards
-  --rechte steuernd|lesend         Rechte am Rechner (Standard: lesend)
-  --ohne-werkzeuge                 Reines Gespraech, nichts angeboten
-  --ohne-ai-brain                  Nur Rechnerwerkzeuge anbieten
-  --still                          Keine Zwischenmeldungen
-  --fortsetzen <kennung>           Eine gespeicherte Sitzung weiterfuehren
+Options:
+  --provider <name>                This provider instead of the default
+  --rights control|read            Rights on this machine (default: read)
+  --no-tools                       Plain conversation, nothing offered
+  --no-ai-brain                    Offer only this machine's tools
+  --quiet                          No progress messages
+  --continue <id>                  Continue a saved session
 
-  schleife --sitzungen             Gespeicherte Sitzungen zeigen
+  loop --sessions                  Show the saved sessions
 ";
 
 fn wert<'a>(args: &'a [String], flagge: &str) -> Option<&'a str> {
@@ -631,22 +631,22 @@ fn liste_zeigen() -> Result<(), String> {
     let ablage = anbieter::laden()?;
 
     if ablage.anbieter.is_empty() {
-        println!("Kein Anbieter eingetragen.");
+        println!("No provider registered.");
         println!();
-        println!("Beispiele:");
+        println!("Examples:");
         println!(
-            "  schleife --eintragen ollama --form openai \\\n    \
-             --basis http://127.0.0.1:11434/v1 --modell llama3.1:8b"
+            "  ai-brain-harness loop --register ollama --form openai \\\n    \
+             --base http://127.0.0.1:11434/v1 --model llama3.1:8b"
         );
         println!(
-            "  schleife --eintragen openrouter --form openai \\\n    \
-             --basis https://openrouter.ai/api/v1 --modell qwen/qwen3-235b-a22b \\\n    \
-             --schluessel-variable OPENROUTER_API_KEY"
+            "  ai-brain-harness loop --register openrouter --form openai \\\n    \
+             --base https://openrouter.ai/api/v1 --model qwen/qwen3-235b-a22b \\\n    \
+             --key-variable OPENROUTER_API_KEY"
         );
         return Ok(());
     }
 
-    println!("Anbieter:");
+    println!("Providers:");
     println!();
 
     for a in &ablage.anbieter {
@@ -658,45 +658,47 @@ fn liste_zeigen() -> Result<(), String> {
 
         println!("{stern} {}", a.name);
         println!("    Form   : {}", a.form.name());
-        println!("    Basis  : {}", a.basis);
-        println!("    Modell : {}", a.modell);
+        println!("    Base   : {}", a.basis);
+        println!("    Model  : {}", a.modell);
         println!(
-            "    Rechte : {}",
+            "    Key    : {}",
             a.schluessel_variable
                 .as_deref()
                 .map(|v| format!("${v}"))
-                .unwrap_or_else(|| "kein Schluessel noetig".to_string())
+                .unwrap_or_else(|| "no key needed".to_string())
         );
         println!("    {}", a.werkzeuge.zeichen());
 
         if a.werkzeuge == Werkzeugfaehig::Ungemessen {
-            println!("             → mit 'schleife --messen {}' pruefen", a.name);
+            println!(
+                "             → check with 'ai-brain-harness loop --measure {}'",
+                a.name
+            );
         }
 
         println!();
     }
 
     if ablage.standard.is_none() {
-        println!("Kein Standard gesetzt — mit '--standard <name>'.");
+        println!("No default set — use '--default <name>'.");
     }
 
     Ok(())
 }
 
 fn eintragen(args: &[String]) -> Result<(), String> {
-    let name = wert(args, "--eintragen")
-        .ok_or_else(|| "'--eintragen' braucht einen Namen.".to_string())?;
+    let name = wert(args, "--eintragen").ok_or_else(|| "'--register' needs a name.".to_string())?;
 
     let form = anbieter::Form::lesen(
         wert(args, "--form")
-            .ok_or_else(|| "'--form' fehlt (openai oder anthropic).".to_string())?,
+            .ok_or_else(|| "'--form' is missing (openai or anthropic).".to_string())?,
     )?;
 
     let basis = wert(args, "--basis")
-        .ok_or_else(|| "'--basis' fehlt (die Adresse des Anbieters).".to_string())?;
+        .ok_or_else(|| "'--base' is missing (the provider's address).".to_string())?;
 
-    let modell =
-        wert(args, "--modell").ok_or_else(|| "'--modell' fehlt (der Modellname).".to_string())?;
+    let modell = wert(args, "--modell")
+        .ok_or_else(|| "'--model' is missing (the model name).".to_string())?;
 
     let mut ablage = anbieter::laden()?;
 
@@ -714,25 +716,25 @@ fn eintragen(args: &[String]) -> Result<(), String> {
 
     match ablage.anbieter.iter_mut().find(|a| a.name == name) {
         Some(alt) => {
-            println!("Anbieter '{name}' ueberschrieben.");
+            println!("Provider '{name}' overwritten.");
             *alt = neu;
         }
         None => {
-            println!("Anbieter '{name}' eingetragen.");
+            println!("Provider '{name}' registered.");
             ablage.anbieter.push(neu);
         }
     }
 
     if ablage.standard.is_none() {
         ablage.standard = Some(name.to_string());
-        println!("Als Standard gesetzt (es gab noch keinen).");
+        println!("Set as the default (there was none yet).");
     }
 
     let pfad = anbieter::sichern(&ablage)?;
-    println!("Ablage: {}", pfad.display());
+    println!("Stored in: {}", pfad.display());
     println!();
-    println!("Jetzt messen, ob das Modell Werkzeuge greifen kann:");
-    println!("  ai-brain-harness schleife --messen {name}");
+    println!("Now measure whether the model can use tools:");
+    println!("  ai-brain-harness loop --measure {name}");
 
     Ok(())
 }
@@ -741,13 +743,13 @@ fn standard_setzen(name: &str) -> Result<(), String> {
     let mut ablage = anbieter::laden()?;
 
     if ablage.finden(name).is_none() {
-        return Err(format!("Anbieter '{name}' ist nicht eingetragen."));
+        return Err(format!("Provider '{name}' is not registered."));
     }
 
     ablage.standard = Some(name.to_string());
     anbieter::sichern(&ablage)?;
 
-    println!("Standardanbieter: {name}");
+    println!("Default provider: {name}");
 
     Ok(())
 }
@@ -761,12 +763,12 @@ fn messung_fahren(args: &[String]) -> Result<(), String> {
     let zu_messen: Vec<&Anbieter> = match wunsch {
         Some(name) => vec![ablage.waehlen(Some(name))?],
         None if ablage.anbieter.is_empty() => {
-            return Err("Kein Anbieter eingetragen — nichts zu messen.".to_string());
+            return Err("No provider registered — nothing to measure.".to_string());
         }
         None => ablage.anbieter.iter().collect(),
     };
 
-    println!("Messe Werkzeugfaehigkeit mit einem echten Aufruf.");
+    println!("Measuring tool use with a real call.");
     println!();
 
     let mut fehlgeschlagen = Vec::new();
@@ -783,23 +785,23 @@ fn messung_fahren(args: &[String]) -> Result<(), String> {
 
                 match messung.kontext {
                     Some(fenster) => println!(
-                        "      Kontextfenster: {fenster} Marken — der Server deckelt dort, \
-                         ohne es zu melden."
+                        "      Context window: {fenster} tokens — the server caps there \
+                         without saying so."
                     ),
-                    None => println!(
-                        "      Kontextfenster: bei {KONTEXTPROBE} Marken kein Deckel gefunden."
-                    ),
+                    None => {
+                        println!("      Context window: no cap found at {KONTEXTPROBE} tokens.")
+                    }
                 }
 
                 if messung.aus_text > 0 {
                     println!(
-                        "      → Der Loop sammelt Text-Griffe ein; verlaesslich ist das Modell \
-                         damit trotzdem nicht."
+                        "      → The loop picks up tool calls written as text; that still does not \
+                         make the model reliable."
                     );
                 }
             }
             Err(grund) => {
-                println!("nicht messbar");
+                println!("cannot be measured");
                 println!("      {grund}");
                 // Nicht messbar ist **nicht** „kann nicht". Ein unerreichbarer
                 // Anbieter wuerde sonst dauerhaft als unfaehig vermerkt, und
@@ -812,7 +814,7 @@ fn messung_fahren(args: &[String]) -> Result<(), String> {
     if !fehlgeschlagen.is_empty() {
         println!();
         println!(
-            "Nicht gemessen (bleiben ungemessen): {}",
+            "Not measured (they stay unmeasured): {}",
             fehlgeschlagen.join(", ")
         );
     }
@@ -852,7 +854,7 @@ fn lauf(args: &[String]) -> Result<(), String> {
         Some("lesend") | None => Hoheit::Lesend,
         Some(anders) => {
             return Err(format!(
-                "Rechte '{anders}' kenne ich nicht — 'lesend' oder 'steuernd'."
+                "I do not know the rights '{anders}' — 'read' or 'control'."
             ));
         }
     };
@@ -877,7 +879,7 @@ fn lauf(args: &[String]) -> Result<(), String> {
     if laut {
         let (brain, rechner) = katalog.anzahl();
         eprintln!(
-            "⟡ {} · {} · {brain} Werkzeuge aus AI Brain, {rechner} von diesem Rechner",
+            "⟡ {} · {} · {brain} tools from AI Brain, {rechner} from this machine",
             gewaehlt.name, gewaehlt.modell
         );
     }
@@ -888,7 +890,7 @@ fn lauf(args: &[String]) -> Result<(), String> {
 
             if laut {
                 eprintln!(
-                    "⟡ Sitzung {} fortgesetzt — {} Fragen bisher",
+                    "⟡ Session {} continued — {} questions so far",
                     geladen.kennung,
                     geladen.zuege()
                 );
@@ -913,16 +915,16 @@ fn lauf(args: &[String]) -> Result<(), String> {
     if laut {
         eprintln!();
         eprintln!(
-            "⟡ {} Zuege, {} Griffe, {} ein / {} aus",
+            "⟡ {} turns, {} tool calls, {} in / {} out",
             ergebnis.zuege, ergebnis.griffe, ergebnis.marken.0, ergebnis.marken.1
         );
 
         match gesichert {
             Ok(_) => eprintln!(
-                "⟡ Fortsetzen mit: ai-brain-harness schleife --fortsetzen {} \"…\"",
+                "⟡ Continue with: ai-brain-harness loop --continue {} \"…\"",
                 sitzung.kennung
             ),
-            Err(grund) => eprintln!("⟡ Sitzung NICHT gesichert: {grund}"),
+            Err(grund) => eprintln!("⟡ Session NOT saved: {grund}"),
         }
     }
 
@@ -933,21 +935,21 @@ fn sitzungen_zeigen() -> Result<(), String> {
     let alle = crate::sitzung::alle()?;
 
     if alle.is_empty() {
-        println!("Keine Sitzungen.");
+        println!("No sessions.");
         return Ok(());
     }
 
-    println!("Sitzungen, die neueste zuerst:");
+    println!("Sessions, newest first:");
     println!();
 
     for s in alle.iter().take(20) {
-        println!("  {}  {} · {} Fragen", s.kennung, s.anbieter, s.zuege());
+        println!("  {}  {} · {} questions", s.kennung, s.anbieter, s.zuege());
         println!("      {}", s.titel());
     }
 
     if alle.len() > 20 {
         println!();
-        println!("… und {} weitere (nicht gezeigt).", alle.len() - 20);
+        println!("… and {} more (not shown).", alle.len() - 20);
     }
 
     Ok(())
@@ -1120,7 +1122,7 @@ mod tests {
         };
 
         assert!(!m.faehig());
-        assert!(m.satz().contains("NICHT"), "{}", m.satz());
+        assert!(m.satz().contains("NOT"), "{}", m.satz());
     }
 
     #[test]
@@ -1137,7 +1139,7 @@ mod tests {
         let satz = m.satz();
         assert!(satz.contains("2/3"), "{satz}");
         assert!(
-            satz.contains("gerettet"),
+            satz.contains("rescued"),
             "die Unzuverlaessigkeit muss sichtbar bleiben: {satz}"
         );
     }

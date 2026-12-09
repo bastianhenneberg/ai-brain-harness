@@ -70,10 +70,10 @@ impl Zustand {
 
     pub fn wort(self) -> &'static str {
         match self {
-            Zustand::Laeuft => "laeuft",
-            Zustand::Wartet => "wartet",
-            Zustand::Fertig => "fertig",
-            Zustand::Fehler => "fehler",
+            Zustand::Laeuft => "running",
+            Zustand::Wartet => "waiting",
+            Zustand::Fertig => "done",
+            Zustand::Fehler => "failed",
         }
     }
 
@@ -197,7 +197,7 @@ fn ordner(id: &str) -> Result<PathBuf, String> {
     // Weg, beliebige Dateien ausgeben zu lassen. Die Kennungen kommen aus
     // unserer eigenen Vergabe, aber sie kommen über die Kommandozeile zurück.
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(format!("„{id}“ ist keine gültige Lauf-Kennung."));
+        return Err(format!("\"{id}\" is not a valid run id."));
     }
 
     Ok(wurzel()?.join(id))
@@ -247,8 +247,7 @@ pub fn anlegen(neu: NeuerLauf) -> Result<Lauf, String> {
 /// zählt ein Zusatz hoch: `1760440000-12345`, dann `-2`, `-3`.
 fn kennung_beanspruchen(nun: u64) -> Result<(String, PathBuf), String> {
     let wurzel = wurzel()?;
-    fs::create_dir_all(&wurzel)
-        .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", wurzel.display()))?;
+    fs::create_dir_all(&wurzel).map_err(|e| format!("cannot create {}: {e}", wurzel.display()))?;
 
     let basis = format!("{nun}-{}", std::process::id());
 
@@ -264,26 +263,25 @@ fn kennung_beanspruchen(nun: u64) -> Result<(String, PathBuf), String> {
         match fs::create_dir(&dir) {
             Ok(()) => return Ok((id, dir)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("{} lässt sich nicht anlegen: {e}", dir.display())),
+            Err(e) => return Err(format!("cannot create {}: {e}", dir.display())),
         }
     }
 
-    Err("Keine freie Lauf-Kennung in dieser Sekunde gefunden.".to_string())
+    Err("No free run id found in this second.".to_string())
 }
 
 pub fn schreiben(lauf: &Lauf) -> Result<(), String> {
     let pfad = lauf_pfad(&lauf.id)?;
     let json = serde_json::to_string_pretty(lauf).map_err(|e| format!("{e}"))?;
 
-    fs::write(&pfad, json)
-        .map_err(|e| format!("{} lässt sich nicht schreiben: {e}", pfad.display()))
+    fs::write(&pfad, json).map_err(|e| format!("cannot write {}: {e}", pfad.display()))
 }
 
 pub fn lesen(id: &str) -> Result<Lauf, String> {
     let pfad = lauf_pfad(id)?;
-    let roh = fs::read_to_string(&pfad).map_err(|_| format!("Lauf „{id}“ gibt es hier nicht."))?;
+    let roh = fs::read_to_string(&pfad).map_err(|_| format!("There is no run \"{id}\" here."))?;
 
-    serde_json::from_str(&roh).map_err(|e| format!("{} ist beschädigt: {e}", pfad.display()))
+    serde_json::from_str(&roh).map_err(|e| format!("{} is damaged: {e}", pfad.display()))
 }
 
 /// Die Kennung des Kindprozesses nachtragen.
@@ -350,8 +348,8 @@ pub fn liste() -> Result<Vec<Lauf>, String> {
         return Ok(Vec::new());
     }
 
-    let eintraege = fs::read_dir(&wurzel)
-        .map_err(|e| format!("{} lässt sich nicht lesen: {e}", wurzel.display()))?;
+    let eintraege =
+        fs::read_dir(&wurzel).map_err(|e| format!("cannot read {}: {e}", wurzel.display()))?;
 
     let nun = jetzt();
     let mut laeufe = Vec::new();
@@ -400,7 +398,7 @@ pub fn liste() -> Result<Vec<Lauf>, String> {
                 lauf.zustand = Zustand::Fehler;
                 lauf.beendet = Some(lauf.zuletzt_gesehen);
                 lauf.grund = Some(format!(
-                    "Aufseher verschwunden — kein Lebenszeichen seit {} s",
+                    "Supervisor gone — no sign of life for {} s",
                     nun.saturating_sub(lauf.zuletzt_gesehen)
                 ));
                 let _ = schreiben(&lauf);
@@ -449,12 +447,12 @@ pub fn aus_pane_zustand(
         PaneZustand::Ruht => (
             Zustand::Wartet,
             Some(format!(
-                "Pane {adresse} hat nie gearbeitet — sieh nach, ob dort etwas fragt: imkr read {adresse}"
+                "Pane {adresse} never worked — check whether something is asking there: imkr read {adresse}"
             )),
         ),
         PaneZustand::Weg => (
             Zustand::Fehler,
-            Some(format!("Pane {adresse} gibt es nicht mehr")),
+            Some(format!("Pane {adresse} no longer exists")),
         ),
     }
 }
@@ -469,7 +467,7 @@ pub fn beenden(id: &str) -> Result<String, String> {
 
     if lauf.zustand.abgeschlossen() {
         return Ok(format!(
-            "Lauf {id} ist schon {} — nichts zu beenden.",
+            "Run {id} is already {} — nothing to stop.",
             lauf.zustand.wort()
         ));
     }
@@ -480,9 +478,9 @@ pub fn beenden(id: &str) -> Result<String, String> {
         zustand_setzen(id, Zustand::Fehler)?;
 
         return Ok(format!(
-            "Lauf {id} kennt keinen Prozess{} — als fehler vermerkt, beenden musst du ihn dort.",
+            "Run {id} has no known process{} — marked as failed, you have to stop it there.",
             lauf.pane
-                .map(|p| format!(" (liegt in Pane {p})"))
+                .map(|p| format!(" (it is in pane {p})"))
                 .unwrap_or_default()
         ));
     };
@@ -499,19 +497,19 @@ pub fn beenden(id: &str) -> Result<String, String> {
 
     match ausgang {
         Ok(a) if a.status.success() => {
-            abschliessen(id, None, Some("von Hand beendet".to_string()))?;
-            Ok(format!("Lauf {id} (Prozess {pid}) beendet."))
+            abschliessen(id, None, Some("stopped by hand".to_string()))?;
+            Ok(format!("Run {id} (process {pid}) stopped."))
         }
         Ok(a) => {
             // Der Prozess war schon weg. Kein Fehlschlag — das Ergebnis ist
             // genau das gewünschte, also auch so vermerken.
-            abschliessen(id, None, Some("Prozess war bereits beendet".to_string()))?;
+            abschliessen(id, None, Some("process had already ended".to_string()))?;
             Ok(format!(
-                "Prozess {pid} gab es nicht mehr ({}) — Lauf {id} als beendet vermerkt.",
+                "Process {pid} no longer existed ({}) — run {id} marked as ended.",
                 String::from_utf8_lossy(&a.stderr).trim()
             ))
         }
-        Err(e) => Err(format!("Prozess {pid} liess sich nicht beenden: {e}")),
+        Err(e) => Err(format!("could not stop process {pid}: {e}")),
     }
 }
 
@@ -527,9 +525,9 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
     }
 
     if laeufe.is_empty() {
-        println!("Keine Läufe auf diesem Rechner.");
+        println!("No runs on this machine.");
         println!();
-        println!("Einen starten:  ai-brain-harness agent --projekt <slug> \"<Auftrag>\"");
+        println!("Start one:  ai-brain-harness agent --project <slug> \"<instruction>\"");
 
         return Ok(());
     }
@@ -562,9 +560,7 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
 /// `logs <id>` — was ein Lauf geschrieben hat.
 pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
     let Some(id) = args.first() else {
-        return Err(
-            "Welcher Lauf? `ai-brain-harness logs <kennung>` (Liste: `agents`)".to_string(),
-        );
+        return Err("Which run? `ai-brain-harness logs <id>` (list: `agents`)".to_string());
     };
 
     let lauf = lesen(id)?;
@@ -586,12 +582,12 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
     );
 
     if let Some(auftrag) = &lauf.auftrag {
-        println!("Auftrag: {auftrag}");
+        println!("Instruction: {auftrag}");
     }
 
     if let Some(sitzung) = &lauf.sitzung {
         println!(
-            "Sitzung: {sitzung}   (weiter mit: ai-brain-harness agent --sitzung {sitzung} \"…\")"
+            "Session: {sitzung}   (continue with: ai-brain-harness agent --session {sitzung} \"…\")"
         );
     }
 
@@ -604,7 +600,7 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
 
         match crate::imkr::schirm(adresse, zeilen) {
             Ok(inhalt) => print!("{inhalt}"),
-            Err(e) => println!("(Schirm nicht lesbar: {e})"),
+            Err(e) => println!("(cannot read the screen: {e})"),
         }
 
         return Ok(());
@@ -616,9 +612,9 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
             let ab = alle.len().saturating_sub(zeilen);
 
             if ab > 0 {
-                let wort = if ab == 1 { "Zeile" } else { "Zeilen" };
+                let wort = if ab == 1 { "line" } else { "lines" };
                 println!(
-                    "… {ab} {wort} davor ausgelassen — alles mit `--zeilen {}`",
+                    "… {ab} earlier {wort} left out — all of it with `--lines {}`",
                     alle.len()
                 );
             }
@@ -627,7 +623,7 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
                 println!("{zeile}");
             }
         }
-        Err(_) => println!("(noch kein Protokoll)"),
+        Err(_) => println!("(no log yet)"),
     }
 
     Ok(())
@@ -636,9 +632,7 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
 /// `stop <id>`
 pub fn stoppen(args: &[String]) -> Result<(), String> {
     let Some(id) = args.first() else {
-        return Err(
-            "Welcher Lauf? `ai-brain-harness stop <kennung>` (Liste: `agents`)".to_string(),
-        );
+        return Err("Which run? `ai-brain-harness stop <id>` (list: `agents`)".to_string());
     };
 
     println!("{}", beenden(id)?);
@@ -701,7 +695,7 @@ mod tests {
             .grund
             .as_deref()
             .unwrap()
-            .contains("verschwunden"));
+            .contains("Supervisor gone"));
         assert_eq!(
             lesen(&lauf.id).unwrap().zustand,
             Zustand::Fehler,
@@ -797,7 +791,7 @@ mod tests {
             Zustand::Wartet,
             "ohne vorherige Arbeit darf `ruht` nicht als fertig gelten"
         );
-        assert!(grund.unwrap().contains("nie gearbeitet"));
+        assert!(grund.unwrap().contains("never worked"));
 
         assert_eq!(
             aus_pane_zustand(PaneZustand::Arbeitet, false, "s/1").0,
@@ -810,7 +804,7 @@ mod tests {
 
         let (zustand, grund) = aus_pane_zustand(PaneZustand::Weg, true, "s/1");
         assert_eq!(zustand, Zustand::Fehler);
-        assert!(grund.unwrap().contains("gibt es nicht mehr"));
+        assert!(grund.unwrap().contains("no longer exists"));
 
         // Pfad-Einschleusung über die Kennung muss scheitern, nicht lesen.
         assert!(lesen("../../etc/passwd").is_err());

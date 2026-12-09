@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 0.12.4 — 2026-12-09
+
+- The tray no longer starts processes on its 2-second tick (30 per minute before, 0 now): it reads
+  the relay's state file itself and checks the process without spawning (`/proc` on Linux,
+  `proc_pidpath` on macOS, `OpenProcess` on Windows instead of `tasklist`). The harness itself is
+  asked only at start, when the connection changes, and every 10 minutes.
+- `relay status` uses the same spawn-free check; its output is unchanged.
+
 ## 0.12.3 — 2026-12-09
 
 - Release: both macOS targets are built in one job. The 0.12.2 release lacks the Intel Mac

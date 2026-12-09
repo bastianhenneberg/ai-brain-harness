@@ -370,8 +370,10 @@ fn run<const BAR_MENU: bool>(click: Click) -> Result<(), String> {
         format!("No tray available ({e}). Is a bar with StatusNotifier running, e.g. waybar?")
     })?;
 
+    let mut reader = crate::harness::Reader::default();
+
     loop {
-        let knowledge = crate::harness::query();
+        let knowledge = reader.query();
         let error = crate::control::take_error();
 
         handle.update(|t: &mut Tray<BAR_MENU>| {

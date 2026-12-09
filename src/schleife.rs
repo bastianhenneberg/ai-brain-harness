@@ -1,170 +1,167 @@
-//! Der eigene Agentenloop.
+//! The harness' own agent loop.
 //!
-//! **Warum ueberhaupt.** Bis hierhin mietet der Harness fremde Loops: `claude`
-//! und `codex`. Das heisst, er kann nur, was die koennen, und wer ihn benutzen
-//! will, muss erst die Befehlszeile eines Wettbewerbers installieren. Fuer
-//! `OpenRouter`, Ollama und alles OpenAI-kompatible gibt es gar keinen Mietweg.
+//! **Why at all.** Until here the harness rents other loops: `claude` and
+//! `codex`. That means it can only do what they can, and whoever wants to use
+//! it first has to install a competitor's command line. For `OpenRouter`,
+//! Ollama and anything OpenAI-compatible there is no rented path at all.
 //!
-//! **Was er bewusst NICHT ist.** Kein Ersatz fuer `claude`. Kompaktierung,
-//! Unteragenten, Hooks und der Plan-Modus bleiben dort, und `--durchreichen`
-//! bleibt der Weg dahin. Dieser Loop ist der Weg zu allem anderen.
+//! **What it is NOT, on purpose.** No replacement for `claude`. Compaction,
+//! subagents, hooks and plan mode stay there, and `--durchreichen` stays the
+//! way to them. This loop is the way to everything else.
 //!
-//! ## Der Ablauf
+//! ## The flow
 //!
 //! ```text
-//! Frage + Werkzeugliste  ->  Anbieter
+//! question + tool list  ->  provider
 //!                              |
-//!              Text ohne Griff  |  Griffe
-//!                   (fertig) <--+--> ausfuehren, Ergebnis anhaengen, erneut
+//!          text without call   |  calls
+//!                   (done) <---+---> run them, append results, again
 //! ```
 //!
-//! ## Was dabei gemessen wurde (15.10.2026)
+//! ## What was measured
 //!
-//! | Befund | Folge im Code |
+//! | Finding | Consequence in the code |
 //! |---|---|
-//! | `llama3.1:8b` greift, `qwen2.5:14b` nicht — auf demselben Ollama | `Werkzeugfaehig` als Eigenschaft des **Anbietereintrags**, dreiwertig |
-//! | `llama3.1:8b` erfand `{"Laufzeit":"true"}` fuer ein Schema **ohne** Felder | [`argumente_filtern`] verwirft Unbekanntes, sichtbar |
-//! | OpenAI-Weg liefert Argumente als Zeichenkette, nativer Weg als Objekt | `anbieter::argumente_lesen` nimmt beide |
+//! | `llama3.1:8b` calls tools, `qwen2.5:14b` does not, on the same Ollama | `Werkzeugfaehig` is a property of the **provider entry**, with three values |
+//! | `llama3.1:8b` made up `{"Laufzeit":"true"}` for a schema **without** fields | [`filter_arguments`] drops unknown fields, visibly |
+//! | The OpenAI path sends arguments as a string, the native path as an object | `anbieter::read_arguments` accepts both |
 
 use crate::anbieter::{self, Anbieter, Griff, Nachricht, Werkzeugfaehig};
 use crate::rechner::{self, Hoheit};
 
-/// Hoechstzahl Modellzuege in einem Lauf.
+/// Most model turns in one run.
 ///
-/// Ein Loop ohne Grenze ist ein Loop, der im Fehlerfall Geld verbrennt: greift
-/// das Modell immer wieder dasselbe Werkzeug, laeuft er bis zum Abbruch durch
-/// den Menschen — und bei einem unbeaufsichtigten Lauf gibt es keinen.
-const ZUEGE_GRENZE: usize = 25;
-const _: () = assert!(ZUEGE_GRENZE > 1 && ZUEGE_GRENZE <= 100);
+/// A loop without a limit is a loop that burns money when it goes wrong: if
+/// the model calls the same tool again and again, it runs until a human stops
+/// it, and an unattended run has no human.
+const MAX_TURNS: usize = 25;
+const _: () = assert!(MAX_TURNS > 1 && MAX_TURNS <= 100);
 
-/// Woher ein Werkzeug kommt.
+/// Where a tool comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Quelle {
-    /// Aus AI Brain, ueber HTTP.
+pub enum Source {
+    /// From AI Brain, over HTTP.
     AiBrain,
-    /// Von diesem Rechner, im selben Prozess.
-    Rechner,
+    /// From this machine, in the same process.
+    Machine,
 }
 
-/// Was dem Modell angeboten wird, und wer es ausfuehrt.
-pub struct Katalog {
-    pub werkzeuge: Vec<serde_json::Value>,
-    herkunft: std::collections::BTreeMap<String, Quelle>,
+/// What is offered to the model, and who runs it.
+pub struct Catalog {
+    pub tools: Vec<serde_json::Value>,
+    origin: std::collections::BTreeMap<String, Source>,
 }
 
-impl Katalog {
-    pub fn quelle(&self, name: &str) -> Option<Quelle> {
-        self.herkunft.get(name).copied()
+impl Catalog {
+    pub fn source(&self, name: &str) -> Option<Source> {
+        self.origin.get(name).copied()
     }
 
-    pub fn anzahl(&self) -> (usize, usize) {
-        let rechner = self
-            .herkunft
+    /// (from AI Brain, from this machine)
+    pub fn counts(&self) -> (usize, usize) {
+        let machine = self
+            .origin
             .values()
-            .filter(|q| **q == Quelle::Rechner)
+            .filter(|q| **q == Source::Machine)
             .count();
 
-        (self.herkunft.len() - rechner, rechner)
+        (self.origin.len() - machine, machine)
     }
 }
 
-/// Baut den Katalog aus beiden Quellen.
+/// Builds the catalog from both sources.
 ///
-/// Die Reihenfolge ist Absicht: der Rechner **zuletzt**. Traegt AI Brain
-/// einmal ein Werkzeug mit demselben Namen, gewinnt das naehere — und ein
-/// `rechner-befehl`, der heimlich ueber HTTP geht, waere die unangenehmere
-/// Ueberraschung.
-pub fn katalog(hoheit: Hoheit, mit_ai_brain: bool) -> Result<Katalog, String> {
-    let mut werkzeuge: Vec<serde_json::Value> = Vec::new();
-    let mut herkunft = std::collections::BTreeMap::new();
+/// The order is deliberate: the machine **last**. Should AI Brain ever carry a
+/// tool with the same name, the nearer one wins, and a `rechner-befehl` that
+/// secretly goes over HTTP would be the nastier surprise.
+pub fn catalog(rights: Hoheit, with_ai_brain: bool) -> Result<Catalog, String> {
+    let mut tools: Vec<serde_json::Value> = Vec::new();
+    let mut origin = std::collections::BTreeMap::new();
 
-    if mit_ai_brain {
-        let verbindung = crate::config::load()?;
-        let token = crate::mcp::access_token(&verbindung)?;
+    if with_ai_brain {
+        let connection = crate::config::load()?;
+        let token = crate::mcp::access_token(&connection)?;
 
-        for w in crate::mcp::tools_list(&verbindung, &token)? {
+        for w in crate::mcp::tools_list(&connection, &token)? {
             if let Some(name) = w.get("name").and_then(|n| n.as_str()) {
-                herkunft.insert(name.to_string(), Quelle::AiBrain);
-                werkzeuge.push(w);
+                origin.insert(name.to_string(), Source::AiBrain);
+                tools.push(w);
             }
         }
     }
 
-    for w in rechner::liste(hoheit) {
+    for w in rechner::liste(rights) {
         if let Some(name) = w.get("name").and_then(|n| n.as_str()) {
             let name = name.to_string();
 
-            if herkunft.insert(name.clone(), Quelle::Rechner) == Some(Quelle::AiBrain) {
-                werkzeuge.retain(|v| v.get("name").and_then(|n| n.as_str()) != Some(&name));
+            if origin.insert(name.clone(), Source::Machine) == Some(Source::AiBrain) {
+                tools.retain(|v| v.get("name").and_then(|n| n.as_str()) != Some(&name));
             }
 
-            werkzeuge.push(w);
+            tools.push(w);
         }
     }
 
-    Ok(Katalog {
-        werkzeuge,
-        herkunft,
-    })
+    Ok(Catalog { tools, origin })
 }
 
-/// Wirft Argumente weg, die im Schema nicht vorkommen.
+/// Drops arguments that do not appear in the schema.
 ///
-/// **Warum das kein Schoenheitsfehler ist.** Gemessen am 15.10.2026 schickte
-/// `llama3.1:8b` fuer ein Werkzeug mit **leerem** Schema die Argumente
-/// `{"Laufzeit":"true"}` — frei erfunden. Durchgereicht trifft so etwas
-/// serverseitige Pruefungen, und die Meldung lautet dann „ungueltiges
-/// Argument", als haette der Harness etwas falsch gebaut.
+/// **Why this is not cosmetic.** Measured: for a tool with an **empty** schema,
+/// `llama3.1:8b` sent the arguments `{"Laufzeit":"true"}`, made up entirely.
+/// Passed through, something like that hits server-side validation, and the
+/// message then reads "invalid argument", as if the harness had built
+/// something wrong.
 ///
-/// Verworfenes wird **genannt**, nicht stillschweigend geschluckt: ein Modell,
-/// das regelmaessig Felder erfindet, ist ein Befund ueber das Modell.
-pub fn argumente_filtern(
+/// Dropped fields are **named**, not swallowed silently: a model that keeps
+/// making up fields is a finding about the model.
+pub fn filter_arguments(
     schema: &serde_json::Value,
-    argumente: &serde_json::Value,
+    arguments: &serde_json::Value,
 ) -> (serde_json::Value, Vec<String>) {
-    let Some(gegeben) = argumente.as_object() else {
+    let Some(given) = arguments.as_object() else {
         return (serde_json::json!({}), Vec::new());
     };
 
-    // Kein `properties` im Schema heisst nicht „keine Felder erlaubt", sondern
-    // „das Schema sagt nichts dazu". Dann wird nicht gefiltert — sonst wuerfe
-    // ein knapp beschriebenes Werkzeug jedes richtige Argument weg.
-    let Some(erlaubt) = schema.get("properties").and_then(|p| p.as_object()) else {
-        return (argumente.clone(), Vec::new());
+    // No `properties` in the schema does not mean "no fields allowed" but "the
+    // schema says nothing about it". Then nothing is filtered: otherwise a
+    // tersely described tool would drop every correct argument.
+    let Some(allowed) = schema.get("properties").and_then(|p| p.as_object()) else {
+        return (arguments.clone(), Vec::new());
     };
 
-    let mut behalten = serde_json::Map::new();
-    let mut verworfen = Vec::new();
+    let mut kept = serde_json::Map::new();
+    let mut dropped = Vec::new();
 
-    for (schluessel, wert) in gegeben {
-        if erlaubt.contains_key(schluessel) {
-            behalten.insert(schluessel.clone(), wert.clone());
+    for (key, value) in given {
+        if allowed.contains_key(key) {
+            kept.insert(key.clone(), value.clone());
         } else {
-            verworfen.push(schluessel.clone());
+            dropped.push(key.clone());
         }
     }
 
-    (serde_json::Value::Object(behalten), verworfen)
+    (serde_json::Value::Object(kept), dropped)
 }
 
-fn schema_von(katalog: &Katalog, name: &str) -> serde_json::Value {
-    katalog
-        .werkzeuge
+fn schema_of(catalog: &Catalog, name: &str) -> serde_json::Value {
+    catalog
+        .tools
         .iter()
         .find(|w| w.get("name").and_then(|n| n.as_str()) == Some(name))
         .and_then(|w| w.get("inputSchema").cloned())
         .unwrap_or_else(|| serde_json::json!({}))
 }
 
-/// Fuehrt einen Griff aus und liefert den Text fuer das Modell.
-fn greifen(katalog: &Katalog, griff: &Griff) -> (String, bool) {
-    let Some(quelle) = katalog.quelle(&griff.name) else {
+/// Runs one tool call and returns the text for the model, and whether it failed.
+fn run_tool_call(catalog: &Catalog, call: &Griff) -> (String, bool) {
+    let Some(source) = catalog.source(&call.name) else {
         return (
             format!(
                 "There is no tool named '{}'. Offered are: {}",
-                griff.name,
-                katalog
-                    .herkunft
+                call.name,
+                catalog
+                    .origin
                     .keys()
                     .map(String::as_str)
                     .collect::<Vec<_>>()
@@ -174,205 +171,217 @@ fn greifen(katalog: &Katalog, griff: &Griff) -> (String, bool) {
         );
     };
 
-    let schema = schema_von(katalog, &griff.name);
-    let (argumente, verworfen) = argumente_filtern(&schema, &griff.argumente);
+    let schema = schema_of(catalog, &call.name);
+    let (arguments, dropped) = filter_arguments(&schema, &call.argumente);
 
-    if !verworfen.is_empty() {
+    if !dropped.is_empty() {
         eprintln!(
             "   ⚠ '{}' got made-up arguments, dropped: {}",
-            griff.name,
-            verworfen.join(", ")
+            call.name,
+            dropped.join(", ")
         );
     }
 
-    let ergebnis = match quelle {
-        Quelle::Rechner => rechner::fuer_maske(&griff.name, &argumente),
-        Quelle::AiBrain => crate::config::load().and_then(|verbindung| {
-            let token = crate::mcp::access_token(&verbindung)?;
-            crate::mcp::call_tool_text(&verbindung, &token, &griff.name, argumente)
+    let result = match source {
+        Source::Machine => rechner::fuer_maske(&call.name, &arguments),
+        Source::AiBrain => crate::config::load().and_then(|connection| {
+            let token = crate::mcp::access_token(&connection)?;
+            crate::mcp::call_tool_text(&connection, &token, &call.name, arguments)
         }),
     };
 
-    match ergebnis {
+    match result {
         Ok(text) => (text, false),
-        Err(grund) => (grund, true),
+        Err(reason) => (reason, true),
     }
 }
 
-/// Einen Zug beim Anbieter fahren.
-fn zug(
-    wer: &Anbieter,
-    verlauf: &[Nachricht],
-    werkzeuge: &[serde_json::Value],
-    auftrag: &str,
+/// Runs one turn at the provider.
+fn turn(
+    provider: &Anbieter,
+    history: &[Nachricht],
+    tools: &[serde_json::Value],
+    system_prompt: &str,
 ) -> Result<anbieter::Antwort, String> {
-    let nutzlast = anbieter::nutzlast(wer, verlauf, werkzeuge, auftrag);
-    let adresse = anbieter::adresse(wer);
+    let payload = anbieter::nutzlast(provider, history, tools, system_prompt);
+    let address = anbieter::adresse(provider);
 
-    // Ein Modell darf lange rechnen, aber nicht ewig: ohne Frist hing der
-    // Lauf an einer Verbindung, die nie antwortet.
-    let mut anfrage = ureq::post(&adresse).timeout(std::time::Duration::from_secs(600));
+    // A model may compute for a long time, but not forever: without a timeout
+    // the run hung on a connection that never answers.
+    let mut request = ureq::post(&address).timeout(std::time::Duration::from_secs(600));
 
-    for (kopf, inhalt) in anbieter::kopfzeilen(wer)? {
-        anfrage = anfrage.set(&kopf, &inhalt);
+    for (header, value) in anbieter::kopfzeilen(provider)? {
+        request = request.set(&header, &value);
     }
 
-    let antwort = anfrage
-        .send_string(&nutzlast.to_string())
+    let response = request
+        .send_string(&payload.to_string())
         .map_err(|e| match e {
             ureq::Error::Status(code, resp) => {
-                let koerper = resp.into_string().unwrap_or_default();
-                format!("{} answers with HTTP {code}: {}", wer.name, koerper.trim())
+                let body = resp.into_string().unwrap_or_default();
+                format!(
+                    "{} answers with HTTP {code}: {}",
+                    provider.name,
+                    body.trim()
+                )
             }
-            anders => format!("{} cannot be reached: {anders}", wer.name),
+            other @ ureq::Error::Transport(_) => {
+                format!("{} cannot be reached: {other}", provider.name)
+            }
         })?;
 
-    let text = antwort
+    let text = response
         .into_string()
-        .map_err(|e| format!("cannot read the answer from {}: {e}", wer.name))?;
+        .map_err(|e| format!("cannot read the answer from {}: {e}", provider.name))?;
 
-    let roh: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("the answer from {} is not JSON: {e} — {text}", wer.name))?;
+    let raw: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
+        format!(
+            "the answer from {} is not JSON: {e} — {text}",
+            provider.name
+        )
+    })?;
 
-    anbieter::antwort_lesen(wer.form, &roh)
+    anbieter::antwort_lesen(provider.form, &raw)
 }
 
-const AUFTRAG: &str = "Du bist der Harness von AI Brain und laeufst auf dem Rechner des Nutzers. \
+const SYSTEM_PROMPT: &str =
+    "Du bist der Harness von AI Brain und laeufst auf dem Rechner des Nutzers. \
 Du hast Werkzeuge fuer diesen Rechner (Praefix 'rechner-') und fuer AI Brain. \
 Antworte auf Deutsch, knapp und sachlich. \
 Wenn du etwas nachsehen kannst, sieh nach statt zu vermuten. \
 Nenne keine Zahlen, die du nicht aus einem Werkzeug hast.";
 
-/// Was ein abgeschlossener Lauf geliefert hat.
-pub struct Ergebnis {
+/// What a finished run delivered.
+pub struct RunResult {
     pub text: String,
-    pub zuege: usize,
-    pub griffe: usize,
-    pub marken: (u64, u64),
+    pub turns: usize,
+    pub tool_calls: usize,
+    /// (in, out)
+    pub tokens: (u64, u64),
 }
 
-/// Der Loop.
-pub fn fahren(
-    wer: &Anbieter,
-    katalog: &Katalog,
-    frage: &str,
-    laut: bool,
-    verlauf: &mut Vec<Nachricht>,
-) -> Result<Ergebnis, String> {
-    if wer.werkzeuge == Werkzeugfaehig::Nein && !katalog.werkzeuge.is_empty() {
+/// The loop.
+pub fn run_loop(
+    provider: &Anbieter,
+    catalog: &Catalog,
+    question: &str,
+    verbose: bool,
+    history: &mut Vec<Nachricht>,
+) -> Result<RunResult, String> {
+    if provider.werkzeuge == Werkzeugfaehig::Nein && !catalog.tools.is_empty() {
         return Err(format!(
             "Provider '{}' was measured as unable to use tools ({}). A run with tools \
              goes nowhere there. Either another model, or '--no-tools'.",
-            wer.name, wer.modell
+            provider.name, provider.modell
         ));
     }
 
-    if let Some(fenster) = wer.kontext {
-        let mit_frage: Vec<Nachricht> = verlauf
+    if let Some(window) = provider.kontext {
+        let with_question: Vec<Nachricht> = history
             .iter()
             .cloned()
-            .chain(std::iter::once(Nachricht::Nutzer(frage.to_string())))
+            .chain(std::iter::once(Nachricht::Nutzer(question.to_string())))
             .collect();
 
-        let geschaetzt = anbieter::marken_schaetzen(&anbieter::nutzlast(
-            wer,
-            &mit_frage,
-            &katalog.werkzeuge,
-            AUFTRAG,
+        let estimated = anbieter::marken_schaetzen(&anbieter::nutzlast(
+            provider,
+            &with_question,
+            &catalog.tools,
+            SYSTEM_PROMPT,
         ));
 
-        if geschaetzt > fenster {
-            let (brain, rechner) = katalog.anzahl();
+        if estimated > window {
+            let (brain, machine) = catalog.counts();
 
             return Err(format!(
                 "The tool catalogue does not fit into the measured context window of '{}': \
-                 about {geschaetzt} tokens for {fenster} of room ({brain} tools from AI Brain, \
-                 {rechner} from this machine).\n\n\
+                 about {estimated} tokens for {window} of room ({brain} tools from AI Brain, \
+                 {machine} from this machine).\n\n\
                  The server would **silently cut off** the rest — the model would see \
                  half a catalogue and reach for nothing.\n\n\
                  Ways out: '--no-ai-brain' (machine tools only), a provider with a larger \
                  window, or with Ollama raise OLLAMA_CONTEXT_LENGTH on the server \
                  (costs VRAM) and measure again.",
-                wer.name
+                provider.name
             ));
         }
     }
 
-    verlauf.push(Nachricht::Nutzer(frage.to_string()));
+    history.push(Nachricht::Nutzer(question.to_string()));
 
-    let mut marken = (0_u64, 0_u64);
-    let mut griffe_gesamt = 0_usize;
+    let mut tokens = (0_u64, 0_u64);
+    let mut total_calls = 0_usize;
 
-    for nr in 1..=ZUEGE_GRENZE {
-        let mut antwort = zug(wer, verlauf, &katalog.werkzeuge, AUFTRAG)?;
+    for nr in 1..=MAX_TURNS {
+        let mut answer = turn(provider, history, &catalog.tools, SYSTEM_PROMPT)?;
 
-        if let Some((ein, aus)) = antwort.marken {
-            marken.0 += ein;
-            marken.1 += aus;
+        if let Some((input, output)) = answer.marken {
+            tokens.0 += input;
+            tokens.1 += output;
         }
 
-        // Kam kein Griff in der richtigen Form, aber einer steht im Text:
-        // einsammeln statt den Zug wegzuwerfen. Siehe `griff_aus_text` — der
-        // Fehler sitzt in der Uebertragung, nicht im Modell.
-        if antwort.griffe.is_empty() {
-            if let Some(text) = antwort.text.as_deref() {
-                let bekannte: Vec<&str> = katalog.herkunft.keys().map(String::as_str).collect();
+        // No call came in the proper shape, but one is in the text: pick it up
+        // instead of throwing the turn away. See `griff_aus_text`: the fault
+        // is in the transport, not in the model.
+        if answer.griffe.is_empty() {
+            if let Some(text) = answer.text.as_deref() {
+                let known: Vec<&str> = catalog.origin.keys().map(String::as_str).collect();
 
-                if let Some(gerettet) = anbieter::griff_aus_text(text, &bekannte) {
-                    if laut {
+                if let Some(rescued) = anbieter::griff_aus_text(text, &known) {
+                    if verbose {
                         eprintln!(
                             "   ⚠ Tool call came as text instead of in tool form — picked up."
                         );
                     }
 
-                    antwort.griffe.push(gerettet);
-                    antwort.text = None;
+                    answer.griffe.push(rescued);
+                    answer.text = None;
                 }
             }
         }
 
-        if antwort.griffe.is_empty() {
-            let text = antwort.text.unwrap_or_else(|| {
+        if answer.griffe.is_empty() {
+            let text = answer.text.unwrap_or_else(|| {
                 "The provider returned neither text nor a tool call.".to_string()
             });
 
-            // Die Schlussantwort gehoert in den Verlauf — sonst fehlt sie beim
-            // Fortsetzen, und das Modell widerspricht sich selbst.
-            verlauf.push(Nachricht::Modell {
+            // The final answer belongs in the history: otherwise it is missing
+            // when the session continues, and the model contradicts itself.
+            history.push(Nachricht::Modell {
                 text: Some(text.clone()),
                 griffe: Vec::new(),
             });
 
-            return Ok(Ergebnis {
+            return Ok(RunResult {
                 text,
-                zuege: nr,
-                griffe: griffe_gesamt,
-                marken,
+                turns: nr,
+                tool_calls: total_calls,
+                tokens,
             });
         }
 
-        if laut {
-            if let Some(t) = antwort.text.as_deref().filter(|t| !t.trim().is_empty()) {
+        if verbose {
+            if let Some(t) = answer.text.as_deref().filter(|t| !t.trim().is_empty()) {
                 println!("{t}");
             }
         }
 
-        verlauf.push(Nachricht::Modell {
-            text: antwort.text.clone(),
-            griffe: antwort.griffe.clone(),
+        history.push(Nachricht::Modell {
+            text: answer.text.clone(),
+            griffe: answer.griffe.clone(),
         });
 
-        for griff in &antwort.griffe {
-            griffe_gesamt += 1;
+        for call in &answer.griffe {
+            total_calls += 1;
 
-            if laut {
-                eprintln!("   ⚒ {} {}", griff.name, kurz(&griff.argumente));
+            if verbose {
+                eprintln!("   ⚒ {} {}", call.name, short_args(&call.argumente));
             }
 
-            let (inhalt, fehler) = greifen(katalog, griff);
+            let (inhalt, fehler) = run_tool_call(catalog, call);
 
-            verlauf.push(Nachricht::Ergebnis {
-                id: griff.id.clone(),
+            history.push(Nachricht::Ergebnis {
+                id: call.id.clone(),
                 inhalt,
                 fehler,
             });
@@ -380,105 +389,99 @@ pub fn fahren(
     }
 
     Err(format!(
-        "After {ZUEGE_GRENZE} turns and {griffe_gesamt} tool calls the model was not done. \
+        "After {MAX_TURNS} turns and {total_calls} tool calls the model was not done. \
          Stopped, so that a run going in circles does not burn money."
     ))
 }
 
-fn kurz(argumente: &serde_json::Value) -> String {
-    let Some(felder) = argumente.as_object() else {
+fn short_args(arguments: &serde_json::Value) -> String {
+    let Some(fields) = arguments.as_object() else {
         return String::new();
     };
 
-    if felder.is_empty() {
+    if fields.is_empty() {
         return String::new();
     }
 
-    let text = felder
+    let text = fields
         .iter()
         .map(|(k, v)| {
-            let wert = match v {
+            let value = match v {
                 serde_json::Value::String(s) => s.clone(),
-                anders => anders.to_string(),
+                other => other.to_string(),
             };
 
-            format!("{k}={}", schneiden(&wert, 40))
+            format!("{k}={}", truncate(&value, 40))
         })
         .collect::<Vec<_>>()
         .join(" ");
 
-    schneiden(&text, 90)
+    truncate(&text, 90)
 }
 
-fn schneiden(text: &str, grenze: usize) -> String {
-    let einzeilig = text.replace('\n', " ");
+fn truncate(text: &str, limit: usize) -> String {
+    let one_line = text.replace('\n', " ");
 
-    if einzeilig.chars().count() <= grenze {
-        return einzeilig;
+    if one_line.chars().count() <= limit {
+        return one_line;
     }
 
-    // Nach **Zeichen** schneiden, nicht nach Bytes: ein Schnitt mitten in ein
-    // Mehrbyte-Zeichen laesst Rust in Panik geraten, und Umlaute sind hier die
-    // Regel.
-    einzeilig.chars().take(grenze).collect::<String>() + "…"
+    // Cut on **characters**, not bytes: a cut in the middle of a multi-byte
+    // character makes Rust panic, and umlauts are the rule here.
+    one_line.chars().take(limit).collect::<String>() + "…"
 }
 
 // ---------------------------------------------------------------------------
-// Die Messung
+// Measuring
 // ---------------------------------------------------------------------------
 
-/// Was eine Messung ergeben hat.
-pub struct Messung {
-    pub proben: usize,
-    pub strukturiert: usize,
-    pub aus_text: usize,
-    /// Das gemessene Kontextfenster — `None` heisst „bei der Probengroesse
-    /// kein Deckel gefunden", **nicht** „unbegrenzt".
-    pub kontext: Option<u64>,
+/// What a measurement found.
+pub struct Measurement {
+    pub probes: usize,
+    pub structured: usize,
+    pub from_text: usize,
+    /// The measured context window. `None` means "no cap found at the probe
+    /// size", **not** "unlimited".
+    pub context: Option<u64>,
 }
 
-impl Messung {
-    pub fn faehig(&self) -> bool {
-        self.strukturiert + self.aus_text > 0
+impl Measurement {
+    pub fn capable(&self) -> bool {
+        self.structured + self.from_text > 0
     }
 
-    pub fn satz(&self) -> String {
-        if !self.faehig() {
-            return format!("does NOT call tools ({}/{} probes)", 0, self.proben);
+    pub fn summary(&self) -> String {
+        if !self.capable() {
+            return format!("does NOT call tools ({}/{} probes)", 0, self.probes);
         }
 
-        let mut teile = vec![format!(
-            "{}/{} in tool form",
-            self.strukturiert, self.proben
-        )];
+        let mut parts = vec![format!("{}/{} in tool form", self.structured, self.probes)];
 
-        if self.aus_text > 0 {
-            teile.push(format!("{} rescued from the text", self.aus_text));
+        if self.from_text > 0 {
+            parts.push(format!("{} rescued from the text", self.from_text));
         }
 
-        teile.join(", ")
+        parts.join(", ")
     }
 }
 
-/// Anzahl Proben pro Messung.
+/// Number of probes per measurement.
 ///
-/// **Warum nicht eine.** Am 15.10.2026 habe ich `qwen2.5:14b` mit **einer**
-/// Probe gemessen, keinen Griff bekommen und „kann nicht" notiert. Drei Proben
-/// spaeter: zwei richtige Griffe, einer als Text. Das Modell kann es, nur
-/// unzuverlaessig — und eine Stichprobe von eins kann zwischen „kann nicht"
-/// und „kann meistens" nicht unterscheiden. Genau dieser Unterschied
-/// entscheidet aber, ob man das Modell austauscht oder den Adapter haertet.
-const PROBEN: usize = 3;
-const _: () = assert!(PROBEN >= 2);
+/// **Why not one.** `qwen2.5:14b` measured with **one** probe gave no call and
+/// was noted as "cannot". Three probes later: two correct calls, one as text.
+/// The model can do it, just unreliably, and a sample of one cannot tell
+/// "cannot" from "mostly can". That difference decides whether to swap the
+/// model or harden the adapter.
+const PROBES: usize = 3;
+const _: () = assert!(PROBES >= 2);
 
-/// Misst, ob ein Anbieter Werkzeuge greifen kann — mit echten Aufrufen.
+/// Measures whether a provider can call tools, with real calls.
 ///
-/// **Warum gemessen und nicht aus der Dokumentation gelesen.** Ollamas
-/// Dokumentation nennt Werkzeuge als Faehigkeit der Schnittstelle. Das ist
-/// richtig und beantwortet die Frage nicht — die Schnittstelle kann es, das
-/// Modell vielleicht nicht, und zwei Modelle auf demselben Ollama verhalten
-/// sich verschieden.
-pub fn messen(wer: &Anbieter) -> Result<Messung, String> {
+/// **Why measured and not read from the docs.** Ollama's docs list tools as a
+/// capability of the API. That is true and does not answer the question: the
+/// API can do it, the model maybe not, and two models on the same Ollama
+/// behave differently.
+pub fn measure(provider: &Anbieter) -> Result<Measurement, String> {
     const NAME: &str = "probe_laufzeit";
 
     let probe = serde_json::json!({
@@ -487,90 +490,90 @@ pub fn messen(wer: &Anbieter) -> Result<Messung, String> {
         "inputSchema": { "type": "object", "properties": {} },
     });
 
-    let verlauf = vec![Nachricht::Nutzer(
+    let history = vec![Nachricht::Nutzer(
         "Wie lange laeuft dieser Rechner? Benutze das Werkzeug.".to_string(),
     )];
 
-    let mut messung = Messung {
-        proben: PROBEN,
-        strukturiert: 0,
-        aus_text: 0,
-        kontext: kontext_messen(wer),
+    let mut measurement = Measurement {
+        probes: PROBES,
+        structured: 0,
+        from_text: 0,
+        context: measure_context(provider),
     };
 
-    for _ in 0..PROBEN {
-        let antwort = zug(
-            wer,
-            &verlauf,
+    for _ in 0..PROBES {
+        let answer = turn(
+            provider,
+            &history,
             std::slice::from_ref(&probe),
             "Du hast ein Werkzeug. Benutze es.",
         )?;
 
-        if antwort.griffe.iter().any(|g| g.name == NAME) {
-            messung.strukturiert += 1;
+        if answer.griffe.iter().any(|g| g.name == NAME) {
+            measurement.structured += 1;
             continue;
         }
 
-        match antwort
+        match answer
             .text
             .as_deref()
             .and_then(|t| anbieter::griff_aus_text(t, &[NAME]))
         {
-            Some(_) => messung.aus_text += 1,
+            Some(_) => measurement.from_text += 1,
             None => {
-                if let Some(text) = antwort.text.as_deref() {
-                    eprintln!("      no tool call, text: {}", schneiden(text, 120));
+                if let Some(text) = answer.text.as_deref() {
+                    eprintln!("      no tool call, text: {}", truncate(text, 120));
                 }
             }
         }
     }
 
-    Ok(messung)
+    Ok(measurement)
 }
 
-/// Groesse der Kontextprobe, in geschaetzten Marken.
-const KONTEXTPROBE: u64 = 12_000;
-const _: () = assert!(KONTEXTPROBE >= 4_096 * 2);
+/// Size of the context probe, in estimated tokens.
+const CONTEXT_PROBE_TOKENS: u64 = 12_000;
+const _: () = assert!(CONTEXT_PROBE_TOKENS >= 4_096 * 2);
 
-/// Misst, wo der Server den Prompt abschneidet.
+/// Measures where the server cuts off the prompt.
 ///
-/// **Warum ueberhaupt.** Gemessen am 15.10.2026: `llama3.1:8b` kann 131072
-/// Marken, Ollama wertete aber genau 4096 aus und meldete keinen Fehler. Mit
-/// 188 angebotenen Werkzeugen sah der halbierte Katalog aus wie ein dummes
-/// Modell — es griff etwas Unverwandtes und reichte eine Fehlermeldung als
-/// Argumente durch.
+/// **Why at all.** Measured: `llama3.1:8b` handles 131072 tokens, but Ollama
+/// evaluated exactly 4096 and reported no error. With 188 tools offered, the
+/// halved catalog looked like a dumb model: it called something unrelated and
+/// passed an error message through as arguments.
 ///
-/// Ueber den OpenAI-kompatiblen Weg laesst sich das pro Anfrage nicht heben
-/// (geprueft: `options.num_ctx` und ein Feld auf oberster Ebene wirken beide
-/// nicht). Also bleibt nur: den Deckel **kennen** und davor haltmachen.
+/// Over the OpenAI-compatible path this cannot be raised per request (checked:
+/// neither `options.num_ctx` nor a top-level field has an effect). So the only
+/// way left is to **know** the cap and stop before it.
 ///
-/// Die Probe schickt bewusst mehr, als in ein kleines Fenster passt, und liest
-/// zurueck, wie viel davon gewertet wurde. Kommt weniger zurueck als geschickt,
-/// ist das der Deckel.
-fn kontext_messen(wer: &Anbieter) -> Option<u64> {
-    let fuellung =
-        "Das ist Fuellmaterial fuer die Kontextmessung. ".repeat((KONTEXTPROBE * 4 / 46) as usize);
+/// The probe deliberately sends more than fits into a small window and reads
+/// back how much of it was evaluated. If less comes back than was sent, that is
+/// the cap.
+fn measure_context(provider: &Anbieter) -> Option<u64> {
+    let filler = "Das ist Fuellmaterial fuer die Kontextmessung. "
+        .repeat((CONTEXT_PROBE_TOKENS * 4 / 46) as usize);
 
-    let verlauf = vec![Nachricht::Nutzer(fuellung)];
-    let geschaetzt = anbieter::marken_schaetzen(&anbieter::nutzlast(wer, &verlauf, &[], "x"));
+    let history = vec![Nachricht::Nutzer(filler)];
+    let estimated = anbieter::marken_schaetzen(&anbieter::nutzlast(provider, &history, &[], "x"));
 
-    let antwort = zug(wer, &verlauf, &[], "x").ok()?;
-    let (gewertet, _) = antwort.marken?;
+    let answer = turn(provider, &history, &[], "x").ok()?;
+    let (evaluated, _) = answer.marken?;
 
-    // Zehn Prozent Spielraum: die Schaetzung ist grob, und ein paar Prozent
-    // Abweichung sind kein Deckel.
-    if gewertet as f64 >= geschaetzt as f64 * 0.9 {
+    // Ten percent of slack: the estimate is rough, and a few percent of
+    // difference is not a cap. Compared in integers, widened so it cannot
+    // overflow.
+    if u128::from(evaluated) * 10 >= u128::from(estimated) * 9 {
         return None;
     }
 
-    Some(gewertet)
+    Some(evaluated)
 }
 
 // ---------------------------------------------------------------------------
-// Befehlszeile
+// Command line
 // ---------------------------------------------------------------------------
 
-const HILFE: &str = "\
+const HELP: &str = "\
 ai-brain-harness loop — the harness' own agent loop
 
   loop <question>                  One run with the default provider
@@ -591,46 +594,46 @@ Options:
   loop --sessions                  Show the saved sessions
 ";
 
-fn wert<'a>(args: &'a [String], flagge: &str) -> Option<&'a str> {
+fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.iter()
-        .position(|a| a == flagge)
+        .position(|a| a == flag)
         .and_then(|i| args.get(i + 1))
         .map(String::as_str)
 }
 
 pub fn verwalten(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        print!("{HILFE}");
+        print!("{HELP}");
         return Ok(());
     }
 
     if args.iter().any(|a| a == "--liste") {
-        return liste_zeigen();
+        return show_providers();
     }
 
     if args.iter().any(|a| a == "--sitzungen") {
-        return sitzungen_zeigen();
+        return show_sessions();
     }
 
     if args.iter().any(|a| a == "--eintragen") {
-        return eintragen(args);
+        return register_provider(args);
     }
 
-    if let Some(name) = wert(args, "--standard") {
-        return standard_setzen(name);
+    if let Some(name) = flag_value(args, "--standard") {
+        return set_default(name);
     }
 
     if args.iter().any(|a| a == "--messen") {
-        return messung_fahren(args);
+        return run_measurement(args);
     }
 
-    lauf(args)
+    run(args)
 }
 
-fn liste_zeigen() -> Result<(), String> {
-    let ablage = anbieter::laden()?;
+fn show_providers() -> Result<(), String> {
+    let store = anbieter::laden()?;
 
-    if ablage.anbieter.is_empty() {
+    if store.anbieter.is_empty() {
         println!("No provider registered.");
         println!();
         println!("Examples:");
@@ -649,14 +652,14 @@ fn liste_zeigen() -> Result<(), String> {
     println!("Providers:");
     println!();
 
-    for a in &ablage.anbieter {
-        let stern = if ablage.standard.as_deref() == Some(&a.name) {
+    for a in &store.anbieter {
+        let star = if store.standard.as_deref() == Some(&a.name) {
             "*"
         } else {
             " "
         };
 
-        println!("{stern} {}", a.name);
+        println!("{star} {}", a.name);
         println!("    Form   : {}", a.form.name());
         println!("    Base   : {}", a.basis);
         println!("    Model  : {}", a.modell);
@@ -678,56 +681,57 @@ fn liste_zeigen() -> Result<(), String> {
         println!();
     }
 
-    if ablage.standard.is_none() {
+    if store.standard.is_none() {
         println!("No default set — use '--default <name>'.");
     }
 
     Ok(())
 }
 
-fn eintragen(args: &[String]) -> Result<(), String> {
-    let name = wert(args, "--eintragen").ok_or_else(|| "'--register' needs a name.".to_string())?;
+fn register_provider(args: &[String]) -> Result<(), String> {
+    let name =
+        flag_value(args, "--eintragen").ok_or_else(|| "'--register' needs a name.".to_string())?;
 
     let form = anbieter::Form::lesen(
-        wert(args, "--form")
+        flag_value(args, "--form")
             .ok_or_else(|| "'--form' is missing (openai or anthropic).".to_string())?,
     )?;
 
-    let basis = wert(args, "--basis")
+    let base = flag_value(args, "--basis")
         .ok_or_else(|| "'--base' is missing (the provider's address).".to_string())?;
 
-    let modell = wert(args, "--modell")
+    let model = flag_value(args, "--modell")
         .ok_or_else(|| "'--model' is missing (the model name).".to_string())?;
 
-    let mut ablage = anbieter::laden()?;
+    let mut store = anbieter::laden()?;
 
-    let neu = Anbieter {
+    let entry = Anbieter {
         name: name.to_string(),
         form,
-        basis: basis.trim_end_matches('/').to_string(),
-        modell: modell.to_string(),
-        schluessel_variable: wert(args, "--schluessel-variable").map(str::to_string),
-        // Ein neuer Eintrag ist **ungemessen**, nicht faehig. Wer hier `Ja`
-        // voreinstellt, baut die Annahme ein, die der ganze Befund widerlegt.
+        basis: base.trim_end_matches('/').to_string(),
+        modell: model.to_string(),
+        schluessel_variable: flag_value(args, "--schluessel-variable").map(str::to_string),
+        // A new entry is **unmeasured**, not capable. Defaulting to `Ja` here
+        // would build in the very assumption the measurements disproved.
         werkzeuge: Werkzeugfaehig::Ungemessen,
         kontext: None,
     };
 
-    if let Some(alt) = ablage.anbieter.iter_mut().find(|a| a.name == name) {
+    if let Some(old) = store.anbieter.iter_mut().find(|a| a.name == name) {
         println!("Provider '{name}' overwritten.");
-        *alt = neu;
+        *old = entry;
     } else {
         println!("Provider '{name}' registered.");
-        ablage.anbieter.push(neu);
+        store.anbieter.push(entry);
     }
 
-    if ablage.standard.is_none() {
-        ablage.standard = Some(name.to_string());
+    if store.standard.is_none() {
+        store.standard = Some(name.to_string());
         println!("Set as the default (there was none yet).");
     }
 
-    let pfad = anbieter::sichern(&ablage)?;
-    println!("Stored in: {}", pfad.display());
+    let path = anbieter::sichern(&store)?;
+    println!("Stored in: {}", path.display());
     println!();
     println!("Now measure whether the model can use tools:");
     println!("  ai-brain-harness loop --measure {name}");
@@ -735,91 +739,90 @@ fn eintragen(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn standard_setzen(name: &str) -> Result<(), String> {
-    let mut ablage = anbieter::laden()?;
+fn set_default(name: &str) -> Result<(), String> {
+    let mut store = anbieter::laden()?;
 
-    if ablage.finden(name).is_none() {
+    if store.finden(name).is_none() {
         return Err(format!("Provider '{name}' is not registered."));
     }
 
-    ablage.standard = Some(name.to_string());
-    anbieter::sichern(&ablage)?;
+    store.standard = Some(name.to_string());
+    anbieter::sichern(&store)?;
 
     println!("Default provider: {name}");
 
     Ok(())
 }
 
-fn messung_fahren(args: &[String]) -> Result<(), String> {
-    let ablage = anbieter::laden()?;
-    let wunsch = wert(args, "--messen").or_else(|| wert(args, "--anbieter"));
+fn run_measurement(args: &[String]) -> Result<(), String> {
+    let store = anbieter::laden()?;
+    let wanted = flag_value(args, "--messen").or_else(|| flag_value(args, "--anbieter"));
 
-    // Ohne Namen ALLE messen: so bleibt die Messung wiederholbar, wenn Modelle
-    // dazukommen oder getauscht werden.
-    let zu_messen: Vec<&Anbieter> = match wunsch {
-        Some(name) => vec![ablage.waehlen(Some(name))?],
-        None if ablage.anbieter.is_empty() => {
+    // Without a name measure ALL of them: that keeps the measurement
+    // repeatable when models are added or swapped.
+    let to_measure: Vec<&Anbieter> = match wanted {
+        Some(name) => vec![store.waehlen(Some(name))?],
+        None if store.anbieter.is_empty() => {
             return Err("No provider registered — nothing to measure.".to_string());
         }
-        None => ablage.anbieter.iter().collect(),
+        None => store.anbieter.iter().collect(),
     };
 
     println!("Measuring tool use with a real call.");
     println!();
 
-    let mut fehlgeschlagen = Vec::new();
+    let mut failed = Vec::new();
 
-    for a in zu_messen {
+    for a in to_measure {
         print!("  {} ({}) … ", a.name, a.modell);
         use std::io::Write;
         let _ = std::io::stdout().flush();
 
-        match messen(a) {
-            Ok(messung) => {
-                println!("{}", messung.satz());
-                anbieter::befund_merken(&a.name, messung.faehig(), messung.kontext)?;
+        match measure(a) {
+            Ok(measurement) => {
+                println!("{}", measurement.summary());
+                anbieter::befund_merken(&a.name, measurement.capable(), measurement.context)?;
 
-                match messung.kontext {
-                    Some(fenster) => println!(
-                        "      Context window: {fenster} tokens — the server caps there \
+                match measurement.context {
+                    Some(window) => println!(
+                        "      Context window: {window} tokens — the server caps there \
                          without saying so."
                     ),
                     None => {
-                        println!("      Context window: no cap found at {KONTEXTPROBE} tokens.");
+                        println!(
+                            "      Context window: no cap found at {CONTEXT_PROBE_TOKENS} tokens."
+                        );
                     }
                 }
 
-                if messung.aus_text > 0 {
+                if measurement.from_text > 0 {
                     println!(
                         "      → The loop picks up tool calls written as text; that still does not \
                          make the model reliable."
                     );
                 }
             }
-            Err(grund) => {
+            Err(reason) => {
                 println!("cannot be measured");
-                println!("      {grund}");
-                // Nicht messbar ist **nicht** „kann nicht". Ein unerreichbarer
-                // Anbieter wuerde sonst dauerhaft als unfaehig vermerkt, und
-                // der Eintrag waere nach dem naechsten Start falsch.
-                fehlgeschlagen.push(a.name.clone());
+                println!("      {reason}");
+                // Not measurable is **not** "cannot". An unreachable provider
+                // would otherwise be recorded as incapable for good, and the
+                // entry would be wrong after the next start.
+                failed.push(a.name.clone());
             }
         }
     }
 
-    if !fehlgeschlagen.is_empty() {
+    if !failed.is_empty() {
         println!();
-        println!(
-            "Not measured (they stay unmeasured): {}",
-            fehlgeschlagen.join(", ")
-        );
+        println!("Not measured (they stay unmeasured): {}", failed.join(", "));
     }
 
     Ok(())
 }
 
-fn lauf(args: &[String]) -> Result<(), String> {
-    let frage: Vec<&str> = args
+fn run(args: &[String]) -> Result<(), String> {
+    let question: Vec<&str> = args
         .iter()
         .enumerate()
         .filter(|(i, a)| {
@@ -827,7 +830,7 @@ fn lauf(args: &[String]) -> Result<(), String> {
                 return false;
             }
 
-            // Der Wert hinter einer Flagge ist kein Teil der Frage.
+            // The value after a flag is not part of the question.
             !args
                 .get(i.wrapping_sub(1))
                 .is_some_and(|v| matches!(v.as_str(), "--anbieter" | "--rechte" | "--fortsetzen"))
@@ -835,102 +838,102 @@ fn lauf(args: &[String]) -> Result<(), String> {
         .map(|(_, a)| a.as_str())
         .collect();
 
-    let frage = frage.join(" ");
+    let question = question.join(" ");
 
-    if frage.trim().is_empty() {
-        print!("{HILFE}");
+    if question.trim().is_empty() {
+        print!("{HELP}");
         return Ok(());
     }
 
-    let ablage = anbieter::laden()?;
-    let gewaehlt = ablage.waehlen(wert(args, "--anbieter"))?;
+    let store = anbieter::laden()?;
+    let chosen = store.waehlen(flag_value(args, "--anbieter"))?;
 
-    let hoheit = match wert(args, "--rechte") {
+    let rights = match flag_value(args, "--rechte") {
         Some("steuernd") => Hoheit::Steuernd,
         Some("lesend") | None => Hoheit::Lesend,
-        Some(anders) => {
+        Some(other) => {
             return Err(format!(
-                "I do not know the rights '{anders}' — 'read' or 'control'."
+                "I do not know the rights '{other}' — 'read' or 'control'."
             ));
         }
     };
 
-    // Dieselbe Variable, die die Maske setzt: der Riegel in `rechner.rs`
-    // entscheidet weiter, nicht der Loop.
-    if hoheit == Hoheit::Steuernd {
+    // The same variable the TUI sets: the guard in `rechner.rs` keeps
+    // deciding, not the loop.
+    if rights == Hoheit::Steuernd {
         std::env::set_var("AI_BRAIN_RECHNER_RECHTE", "steuernd");
     }
 
-    let laut = !args.iter().any(|a| a == "--still");
+    let verbose = !args.iter().any(|a| a == "--still");
 
-    let katalog = if args.iter().any(|a| a == "--ohne-werkzeuge") {
-        Katalog {
-            werkzeuge: Vec::new(),
-            herkunft: std::collections::BTreeMap::new(),
+    let catalog = if args.iter().any(|a| a == "--ohne-werkzeuge") {
+        Catalog {
+            tools: Vec::new(),
+            origin: std::collections::BTreeMap::new(),
         }
     } else {
-        katalog(hoheit, !args.iter().any(|a| a == "--ohne-ai-brain"))?
+        catalog(rights, !args.iter().any(|a| a == "--ohne-ai-brain"))?
     };
 
-    if laut {
-        let (brain, rechner) = katalog.anzahl();
+    if verbose {
+        let (brain, machine) = catalog.counts();
         eprintln!(
-            "⟡ {} · {} · {brain} tools from AI Brain, {rechner} from this machine",
-            gewaehlt.name, gewaehlt.modell
+            "⟡ {} · {} · {brain} tools from AI Brain, {machine} from this machine",
+            chosen.name, chosen.modell
         );
     }
 
-    let mut sitzung = match wert(args, "--fortsetzen") {
-        Some(kennung) => {
-            let geladen = crate::sitzung::laden(kennung)?;
+    let mut session = match flag_value(args, "--fortsetzen") {
+        Some(id) => {
+            let loaded = crate::sitzung::laden(id)?;
 
-            if laut {
+            if verbose {
                 eprintln!(
                     "⟡ Session {} continued — {} questions so far",
-                    geladen.kennung,
-                    geladen.zuege()
+                    loaded.kennung,
+                    loaded.zuege()
                 );
             }
 
-            geladen
+            loaded
         }
-        None => crate::sitzung::Sitzung::neu(&gewaehlt.name),
+        None => crate::sitzung::Sitzung::neu(&chosen.name),
     };
 
-    let ergebnis = fahren(gewaehlt, &katalog, &frage, laut, &mut sitzung.verlauf);
+    let result = run_loop(chosen, &catalog, &question, verbose, &mut session.verlauf);
 
-    // Die Sitzung wird **auch bei einem Fehler** gesichert. Ein Lauf, der am
-    // dritten Griff scheitert, hat zwei brauchbare Ergebnisse gesammelt; die
-    // wegzuwerfen heisst, den naechsten Versuch bei null anfangen zu lassen.
-    let gesichert = crate::sitzung::sichern(&sitzung);
+    // The session is saved **even on an error**. A run that fails at the third
+    // call has collected two useful results; throwing them away makes the next
+    // attempt start from zero.
+    let saved = crate::sitzung::sichern(&session);
 
-    let ergebnis = ergebnis?;
+    let result = result?;
 
-    println!("{}", ergebnis.text);
+    println!("{}", result.text);
 
-    if laut {
+    if verbose {
         eprintln!();
         eprintln!(
             "⟡ {} turns, {} tool calls, {} in / {} out",
-            ergebnis.zuege, ergebnis.griffe, ergebnis.marken.0, ergebnis.marken.1
+            result.turns, result.tool_calls, result.tokens.0, result.tokens.1
         );
 
-        match gesichert {
+        match saved {
             Ok(_) => eprintln!(
                 "⟡ Continue with: ai-brain-harness loop --continue {} \"…\"",
-                sitzung.kennung
+                session.kennung
             ),
-            Err(grund) => eprintln!("⟡ Session NOT saved: {grund}"),
+            Err(reason) => eprintln!("⟡ Session NOT saved: {reason}"),
         }
     }
 
     Ok(())
 }
 
-fn sitzungen_zeigen() -> Result<(), String> {
-    let alle = crate::sitzung::alle()?;
+fn show_sessions() -> Result<(), String> {
+    let all = crate::sitzung::alle()?;
 
-    if alle.is_empty() {
+    if all.is_empty() {
         println!("No sessions.");
         return Ok(());
     }
@@ -938,14 +941,14 @@ fn sitzungen_zeigen() -> Result<(), String> {
     println!("Sessions, newest first:");
     println!();
 
-    for s in alle.iter().take(20) {
+    for s in all.iter().take(20) {
         println!("  {}  {} · {} questions", s.kennung, s.anbieter, s.zuege());
         println!("      {}", s.titel());
     }
 
-    if alle.len() > 20 {
+    if all.len() > 20 {
         println!();
-        println!("… and {} more (not shown).", alle.len() - 20);
+        println!("… and {} more (not shown).", all.len() - 20);
     }
 
     Ok(())
@@ -955,7 +958,7 @@ fn sitzungen_zeigen() -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn schema_mit_feldern() -> serde_json::Value {
+    fn schema_with_fields() -> serde_json::Value {
         serde_json::json!({
             "type": "object",
             "properties": {
@@ -967,182 +970,177 @@ mod tests {
     }
 
     #[test]
-    fn erfundene_argumente_werden_verworfen_und_genannt() {
-        // Der gemessene Fall: `llama3.1:8b` schickte {"Laufzeit":"true"} fuer
-        // ein Werkzeug mit leerem Schema.
-        let leer = serde_json::json!({ "type": "object", "properties": {} });
-        let (behalten, verworfen) =
-            argumente_filtern(&leer, &serde_json::json!({ "Laufzeit": "true" }));
+    fn made_up_arguments_are_dropped_and_named() {
+        // The measured case: `llama3.1:8b` sent {"Laufzeit":"true"} for a tool
+        // with an empty schema.
+        let empty = serde_json::json!({ "type": "object", "properties": {} });
+        let (kept, dropped) = filter_arguments(&empty, &serde_json::json!({ "Laufzeit": "true" }));
 
-        assert_eq!(behalten, serde_json::json!({}));
-        assert_eq!(verworfen, vec!["Laufzeit".to_string()]);
+        assert_eq!(kept, serde_json::json!({}));
+        assert_eq!(dropped, vec!["Laufzeit".to_string()]);
     }
 
     #[test]
-    fn echte_argumente_bleiben_stehen() {
-        let (behalten, verworfen) = argumente_filtern(
-            &schema_mit_feldern(),
+    fn real_arguments_stay() {
+        let (kept, dropped) = filter_arguments(
+            &schema_with_fields(),
             &serde_json::json!({ "befehl": "uptime", "frist": 10 }),
         );
 
-        assert_eq!(
-            behalten,
-            serde_json::json!({ "befehl": "uptime", "frist": 10 })
-        );
-        assert!(verworfen.is_empty());
+        assert_eq!(kept, serde_json::json!({ "befehl": "uptime", "frist": 10 }));
+        assert_eq!(dropped, Vec::<String>::new());
     }
 
     #[test]
-    fn nur_das_erfundene_feld_faellt_weg() {
-        let (behalten, verworfen) = argumente_filtern(
-            &schema_mit_feldern(),
+    fn only_the_made_up_field_is_dropped() {
+        let (kept, dropped) = filter_arguments(
+            &schema_with_fields(),
             &serde_json::json!({ "befehl": "uptime", "dringend": true }),
         );
 
-        assert_eq!(behalten, serde_json::json!({ "befehl": "uptime" }));
-        assert_eq!(verworfen, vec!["dringend".to_string()]);
+        assert_eq!(kept, serde_json::json!({ "befehl": "uptime" }));
+        assert_eq!(dropped, vec!["dringend".to_string()]);
     }
 
     #[test]
-    fn schema_ohne_properties_filtert_nicht() {
-        // „Das Schema sagt nichts dazu" ist nicht „keine Felder erlaubt".
-        // Wer hier filtert, wirft bei knapp beschriebenen Werkzeugen jedes
-        // richtige Argument weg.
-        let stumm = serde_json::json!({ "type": "object" });
-        let gegeben = serde_json::json!({ "irgendwas": 1 });
-        let (behalten, verworfen) = argumente_filtern(&stumm, &gegeben);
+    fn schema_without_properties_does_not_filter() {
+        // "The schema says nothing about it" is not "no fields allowed".
+        // Filtering here would drop every correct argument of a tersely
+        // described tool.
+        let silent = serde_json::json!({ "type": "object" });
+        let given = serde_json::json!({ "anything": 1 });
+        let (kept, dropped) = filter_arguments(&silent, &given);
 
-        assert_eq!(behalten, gegeben);
-        assert!(verworfen.is_empty());
+        assert_eq!(kept, given);
+        assert_eq!(dropped, Vec::<String>::new());
     }
 
     #[test]
-    fn nicht_objekt_wird_leeres_objekt() {
-        let (behalten, _) = argumente_filtern(
-            &schema_mit_feldern(),
-            &serde_json::json!("das ist kein objekt"),
+    fn non_object_becomes_empty_object() {
+        let (kept, _) = filter_arguments(
+            &schema_with_fields(),
+            &serde_json::json!("this is not an object"),
         );
 
-        assert_eq!(behalten, serde_json::json!({}));
+        assert_eq!(kept, serde_json::json!({}));
     }
 
-    // -- Katalog -------------------------------------------------------------
+    // -- Catalog -------------------------------------------------------------
 
     #[test]
-    fn rechnerwerkzeuge_sind_im_katalog_und_lesend_gefiltert() {
-        let lesend = katalog(Hoheit::Lesend, false).expect("ohne AI Brain muss das gehen");
-        let steuernd = katalog(Hoheit::Steuernd, false).expect("ohne AI Brain muss das gehen");
+    fn machine_tools_are_in_the_catalog_and_filtered_when_read_only() {
+        let read = catalog(Hoheit::Lesend, false).expect("must work without AI Brain");
+        let control = catalog(Hoheit::Steuernd, false).expect("must work without AI Brain");
 
-        let (brain, rechner_lesend) = lesend.anzahl();
-        assert_eq!(brain, 0, "ohne AI Brain darf nichts von dort kommen");
+        let (brain, machine_read) = read.counts();
+        assert_eq!(brain, 0, "without AI Brain nothing may come from there");
 
-        let (_, rechner_steuernd) = steuernd.anzahl();
+        let (_, machine_control) = control.counts();
         assert!(
-            rechner_steuernd > rechner_lesend,
-            "ein steuernder Lauf muss mehr Werkzeuge anbieten als ein lesender \
-             ({rechner_steuernd} vs {rechner_lesend})"
+            machine_control > machine_read,
+            "a controlling run must offer more tools than a reading one \
+             ({machine_control} vs {machine_read})"
         );
 
-        assert_eq!(lesend.quelle("rechner-last"), Some(Quelle::Rechner));
+        assert_eq!(read.source("rechner-last"), Some(Source::Machine));
         assert_eq!(
-            lesend.quelle("rechner-befehl"),
+            read.source("rechner-befehl"),
             None,
-            "ein aenderndes Werkzeug darf im lesenden Lauf nicht angeboten werden"
+            "a changing tool must not be offered in a read-only run"
         );
     }
 
     #[test]
-    fn unbekannter_griff_nennt_die_angebotenen() {
-        let k = katalog(Hoheit::Lesend, false).expect("ohne AI Brain muss das gehen");
+    fn unknown_call_names_the_offered_tools() {
+        let k = catalog(Hoheit::Lesend, false).expect("must work without AI Brain");
 
-        let (text, fehler) = greifen(
+        let (text, failed) = run_tool_call(
             &k,
             &Griff {
                 id: "x".to_string(),
-                name: "gibt-es-nicht".to_string(),
+                name: "does-not-exist".to_string(),
                 argumente: serde_json::json!({}),
             },
         );
 
-        assert!(fehler);
+        assert!(failed);
         assert!(
             text.contains("rechner-last"),
-            "die Meldung muss nennen, was es stattdessen gibt: {text}"
+            "the message must name what exists instead: {text}"
         );
     }
 
     #[test]
-    fn schema_wird_zum_namen_gefunden() {
-        let k = katalog(Hoheit::Lesend, false).expect("ohne AI Brain muss das gehen");
-        let schema = schema_von(&k, "rechner-last");
+    fn schema_is_found_by_name() {
+        let k = catalog(Hoheit::Lesend, false).expect("must work without AI Brain");
+        let schema = schema_of(&k, "rechner-last");
 
-        assert_eq!(schema["type"], "object", "Schema fehlt: {schema}");
+        assert_eq!(schema["type"], "object", "schema missing: {schema}");
     }
 
-    // -- Kuerzen -------------------------------------------------------------
+    // -- Truncating ----------------------------------------------------------
 
     #[test]
-    fn umlaute_werden_nicht_mitten_im_zeichen_geschnitten() {
-        // Nach Bytes geschnitten geraet Rust hier in Panik.
-        let lang = "ä".repeat(200);
-        let kurz = schneiden(&lang, 10);
+    fn umlauts_are_not_cut_in_the_middle_of_a_char() {
+        // Cut on bytes, Rust panics here.
+        let long = "ä".repeat(200);
+        let short = truncate(&long, 10);
 
-        assert_eq!(kurz.chars().count(), 11, "10 Zeichen plus Auslassung");
-    }
-
-    #[test]
-    fn mehrzeiliges_wird_einzeilig() {
-        assert_eq!(schneiden("a\nb", 10), "a b");
+        assert_eq!(short.chars().count(), 11, "10 chars plus ellipsis");
     }
 
     #[test]
-    fn kurze_argumente_bleiben_lesbar() {
-        let text = kurz(&serde_json::json!({ "befehl": "uptime" }));
+    fn multi_line_becomes_one_line() {
+        assert_eq!(truncate("a\nb", 10), "a b");
+    }
+
+    #[test]
+    fn short_arguments_stay_readable() {
+        let text = short_args(&serde_json::json!({ "befehl": "uptime" }));
         assert_eq!(text, "befehl=uptime");
     }
 
     #[test]
-    fn leere_argumente_ergeben_leeren_text() {
-        assert_eq!(kurz(&serde_json::json!({})), "");
+    fn empty_arguments_give_empty_text() {
+        assert_eq!(short_args(&serde_json::json!({})), "");
     }
 
-    // -- Messung -------------------------------------------------------------
+    // -- Measuring -----------------------------------------------------------
 
     #[test]
-    fn messung_ohne_treffer_ist_unfaehig() {
-        let m = Messung {
-            proben: 3,
-            strukturiert: 0,
-            aus_text: 0,
-            kontext: None,
+    fn measurement_without_hits_is_incapable() {
+        let m = Measurement {
+            probes: 3,
+            structured: 0,
+            from_text: 0,
+            context: None,
         };
 
-        assert!(!m.faehig());
-        assert!(m.satz().contains("NOT"), "{}", m.satz());
+        assert!(!m.capable());
+        assert!(m.summary().contains("NOT"), "{}", m.summary());
     }
 
     #[test]
-    fn ein_gerettetes_zaehlt_als_faehig_wird_aber_benannt() {
-        // Der gemessene Fall qwen2.5:14b: 2 richtig, 1 als Text.
-        let m = Messung {
-            proben: 3,
-            strukturiert: 2,
-            aus_text: 1,
-            kontext: Some(4096),
+    fn one_rescued_call_counts_as_capable_but_is_named() {
+        // The measured case qwen2.5:14b: 2 correct, 1 as text.
+        let m = Measurement {
+            probes: 3,
+            structured: 2,
+            from_text: 1,
+            context: Some(4096),
         };
 
-        assert!(m.faehig());
-        let satz = m.satz();
-        assert!(satz.contains("2/3"), "{satz}");
+        assert!(m.capable());
+        let summary = m.summary();
+        assert!(summary.contains("2/3"), "{summary}");
         assert!(
-            satz.contains("rescued"),
-            "die Unzuverlaessigkeit muss sichtbar bleiben: {satz}"
+            summary.contains("rescued"),
+            "the unreliability must stay visible: {summary}"
         );
     }
 
-    /// Die Lehre vom 15.10.2026 als Zusicherung im **Bau**, nicht zur Laufzeit:
-    /// eine Stichprobe von eins kann „kann nicht" nicht von „kann meistens"
-    /// unterscheiden. Sinkt `PROBEN` auf 1, kommt der Harness nicht mehr
-    /// zusammen — das ist der Riegel, den ein Test nicht leisten kann.
-    const _: () = assert!(PROBEN >= 2);
+    /// The lesson as an assertion at **build** time, not at run time: a sample
+    /// of one cannot tell "cannot" from "mostly can". If `PROBES` drops to 1,
+    /// the harness no longer compiles, a guard a test cannot provide.
+    const _: () = assert!(PROBES >= 2);
 }

@@ -24,8 +24,7 @@ fn jetzt() -> u64 {
 fn ordner() -> Result<std::path::PathBuf, String> {
     let pfad = crate::config::config_dir()?.join("sitzungen");
 
-    std::fs::create_dir_all(&pfad)
-        .map_err(|e| format!("{} ist nicht anlegbar: {e}", pfad.display()))?;
+    std::fs::create_dir_all(&pfad).map_err(|e| format!("cannot create {}: {e}", pfad.display()))?;
 
     Ok(pfad)
 }
@@ -71,7 +70,7 @@ impl Sitzung {
                     einzeilig.chars().take(60).collect::<String>() + "…"
                 }
             })
-            .unwrap_or_else(|| "(ohne Frage)".to_string())
+            .unwrap_or_else(|| "(no question)".to_string())
     }
 
     pub fn zuege(&self) -> usize {
@@ -161,10 +160,10 @@ pub fn sichern(sitzung: &Sitzung) -> Result<std::path::PathBuf, String> {
     });
 
     let text = serde_json::to_string_pretty(&roh)
-        .map_err(|e| format!("Sitzung ist nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("cannot serialize the session: {e}"))?;
 
     std::fs::write(&pfad, format!("{text}\n"))
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("cannot write {}: {e}", pfad.display()))?;
 
     Ok(pfad)
 }
@@ -173,22 +172,22 @@ pub fn laden(kennung: &str) -> Result<Sitzung, String> {
     // Keine Pfadtrenner in der Kennung: sonst zeigt `--fortsetzen ../../etwas`
     // aus dem Ordner heraus.
     if kennung.contains('/') || kennung.contains('\\') || kennung.contains("..") {
-        return Err(format!("'{kennung}' ist keine Sitzungskennung."));
+        return Err(format!("'{kennung}' is not a session id."));
     }
 
     let pfad = ordner()?.join(format!("{kennung}.json"));
 
     if !pfad.exists() {
         return Err(format!(
-            "Sitzung '{kennung}' gibt es nicht. Mit 'schleife --sitzungen' nachsehen."
+            "There is no session '{kennung}'. See 'ai-brain-harness loop --sessions'."
         ));
     }
 
     let text = std::fs::read_to_string(&pfad)
-        .map_err(|e| format!("{} ist nicht lesbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("cannot read {}: {e}", pfad.display()))?;
 
-    let roh: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| format!("{} ist kein JSON: {e}", pfad.display()))?;
+    let roh: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", pfad.display()))?;
 
     Ok(Sitzung {
         kennung: kennung.to_string(),
@@ -211,8 +210,8 @@ pub fn laden(kennung: &str) -> Result<Sitzung, String> {
 pub fn alle() -> Result<Vec<Sitzung>, String> {
     let mut gefunden = Vec::new();
 
-    let eintraege = std::fs::read_dir(ordner()?)
-        .map_err(|e| format!("Sitzungen sind nicht auflistbar: {e}"))?;
+    let eintraege =
+        std::fs::read_dir(ordner()?).map_err(|e| format!("cannot list the sessions: {e}"))?;
 
     for eintrag in eintraege.flatten() {
         let pfad = eintrag.path();
@@ -346,6 +345,6 @@ mod tests {
 
     #[test]
     fn titel_ohne_frage_bleibt_lesbar() {
-        assert_eq!(Sitzung::neu("x").titel(), "(ohne Frage)");
+        assert_eq!(Sitzung::neu("x").titel(), "(no question)");
     }
 }

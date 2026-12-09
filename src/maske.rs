@@ -87,7 +87,8 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     let verzeichnis = match wert("--verzeichnis").or_else(|| wert("--dir")) {
         Some(p) => freigabe::aufloesen(&p)?,
-        None => std::env::current_dir().map_err(|e| format!("Arbeitsverzeichnis unlesbar: {e}"))?,
+        None => std::env::current_dir()
+            .map_err(|e| format!("cannot read the working directory: {e}"))?,
     };
 
     let mut rechte = if hat("--steuernd") || hat("--vollzugriff") {
@@ -98,8 +99,8 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     if rechte != Rechte::Fragend && !freigabe::ist_frei(&verzeichnis) {
         return Err(format!(
-            "{} ist nicht freigegeben — steuernde Rechte gelten nur in freigegebenen Verzeichnissen.\n\
-             Freigeben:  ai-brain-harness freigabe add {}",
+            "{} is not granted — control rights apply only in granted directories.\n\
+             Grant it:  ai-brain-harness grant add {}",
             verzeichnis.display(),
             verzeichnis.display()
         ));
@@ -113,8 +114,8 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         return Err(
-            "Die Maske braucht ein Terminal — die Eingabe kommt hier aus einer Datei oder Pipe.\n\
-             Fuer einen unbeaufsichtigten Lauf:  ai-brain-harness agent --aufgabe \"…\""
+            "The chat screen needs a terminal — here the input comes from a file or a pipe.\n\
+             For an unattended run:  ai-brain-harness agent \"…\""
                 .to_string(),
         );
     }
@@ -124,7 +125,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         verzeichnis: verzeichnis.display().to_string(),
         projekt: projekt.clone(),
         task: None,
-        auftrag: Some("Maske".to_string()),
+        auftrag: Some("chat screen".to_string()),
         pid: Some(std::process::id()),
         pane: std::env::var("IMKR_PANE").ok().filter(|p| !p.is_empty()),
     })?;
@@ -161,9 +162,9 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     if quelle == konto::Quelle::AiBrain {
         if let Some(label) = &kettenhinweis {
             println!(
-                "  \x1b[2mKein lokales Konto gefunden — Token von AI Brain geholt ({label}).\x1b[0m"
+                "  \x1b[2mNo local account found — token fetched from AI Brain ({label}).\x1b[0m"
             );
-            println!("  \x1b[2mDauerhaft eigenes Konto:  claude login\x1b[0m");
+            println!("  \x1b[2mYour own account for good:  claude login\x1b[0m");
         }
     }
 
@@ -186,7 +187,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             Ok(0) => break,
             Ok(_) => {}
             Err(e) => {
-                eprintln!("  Eingabe nicht lesbar: {e}");
+                eprintln!("  cannot read input: {e}");
                 break;
             }
         }
@@ -232,7 +233,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
                 }
 
                 if zug.abgebrochen {
-                    println!("\n  \x1b[2mZug abgebrochen.\x1b[0m");
+                    println!("\n  \x1b[2mTurn aborted.\x1b[0m");
                 } else if let Some(kosten) = zug.kosten {
                     println!("\n  \x1b[2m{kosten:.4} $\x1b[0m");
                 }
@@ -243,7 +244,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     register::abschliessen(&lauf.id, Some(0), None)?;
 
-    println!("\n  Bis dann.");
+    println!("\n  See you.");
 
     Ok(())
 }
@@ -283,7 +284,7 @@ fn befehl(
 
         "/neu" => {
             *sitzung = None;
-            println!("  Neues Gespräch — der Verlauf des letzten bleibt beim Motor liegen.");
+            println!("  New conversation — the history of the last one stays with the engine.");
         }
 
         "/aufgaben" => melden(aufgaben::anzeigen(&projekt_args())),
@@ -322,8 +323,8 @@ fn befehl(
 
         "/konto" => match rest {
             "" => {
-                println!("  Jetzt:  {}", konto::aktuelles(umgebung));
-                println!("  Modell: {}", konto::modell(umgebung));
+                println!("  Now:    {}", konto::aktuelles(umgebung));
+                println!("  Model:  {}", konto::modell(umgebung));
 
                 if !konto::angemeldet(umgebung) {
                     println!();
@@ -343,14 +344,14 @@ fn befehl(
                     Some(liste) => {
                         etwas_gefunden = true;
                         println!();
-                        println!("  \x1b[2mAuf diesem Rechner (imkr)\x1b[0m");
+                        println!("  \x1b[2mOn this machine (imkr)\x1b[0m");
                         for z in liste.lines() {
                             println!("  {z}");
                         }
                     }
                     None => {
                         println!();
-                        println!("  \x1b[2mAuf diesem Rechner: kein imkr\x1b[0m");
+                        println!("  \x1b[2mOn this machine: no imkr\x1b[0m");
                     }
                 }
 
@@ -365,23 +366,21 @@ fn befehl(
                     }
                     Ok(_) => {
                         println!();
-                        println!("  \x1b[2mIn AI Brain: kein Modellkonto angelegt\x1b[0m");
+                        println!("  \x1b[2mIn AI Brain: no model account set up\x1b[0m");
                     }
                     // Ein Fehler hier darf die imkr-Liste nicht verschlucken.
                     Err(e) => {
                         println!();
-                        println!("  \x1b[2mIn AI Brain: nicht abfragbar — {e}\x1b[0m");
+                        println!("  \x1b[2mIn AI Brain: cannot be queried — {e}\x1b[0m");
                     }
                 }
 
                 println!();
 
                 if etwas_gefunden {
-                    println!("  Wechseln:  /konto <name>   \x1b[2m(imkr-Konten, z. B. claude:team)\x1b[0m");
+                    println!("  Switch:  /konto <name>   \x1b[2m(imkr accounts, e.g. claude:team)\x1b[0m");
                 } else {
-                    println!(
-                        "  Kein Konto zur Auswahl. Der Lauf nutzt, was der Rechner mitbringt."
-                    );
+                    println!("  No account to choose. The run uses what the machine has.");
                 }
             }
             name => match konto::wechseln(name) {
@@ -391,7 +390,7 @@ fn befehl(
                     // Ein Wechsel beginnt deshalb ein neues.
                     *sitzung = None;
                     println!(
-                        "  Konto: {}  \x1b[2m(neues Gespräch)\x1b[0m",
+                        "  Account: {}  \x1b[2m(new conversation)\x1b[0m",
                         konto::aktuelles(umgebung)
                     );
                 }
@@ -404,10 +403,10 @@ fn befehl(
             "steuernd" => {
                 if freigabe::ist_frei(verzeichnis) {
                     *rechte = Rechte::Vollzugriff;
-                    println!("  Rechte: {}", rechte_lesbar(*rechte));
+                    println!("  Rights: {}", rechte_lesbar(*rechte));
                 } else {
                     eprintln!(
-                        "  {} ist nicht freigegeben.\n  Freigeben:  ai-brain-harness freigabe add {}",
+                        "  {} is not granted.\n  Grant it:  ai-brain-harness grant add {}",
                         verzeichnis.display(),
                         verzeichnis.display()
                     );
@@ -415,12 +414,14 @@ fn befehl(
             }
             "lesend" => {
                 *rechte = Rechte::Fragend;
-                println!("  Rechte: {}", rechte_lesbar(*rechte));
+                println!("  Rights: {}", rechte_lesbar(*rechte));
             }
-            sonst => eprintln!("  `/rechte {sonst}` kenne ich nicht. Erlaubt: lesend, steuernd."),
+            sonst => eprintln!(
+                "  I do not know `/rechte {sonst}`. Allowed: lesend (read), steuernd (control)."
+            ),
         },
 
-        sonst => eprintln!("  `{sonst}` kenne ich nicht. `/hilfe` zeigt, was es gibt."),
+        sonst => eprintln!("  I do not know `{sonst}`. `/help` shows what there is."),
     }
 
     Weiter::Ja
@@ -435,29 +436,29 @@ fn melden(ergebnis: Result<(), String>) {
 fn hilfe() {
     println!(
         "
-  Schreib einfach los — alles ohne `/` geht an den Motor.
+  Just start typing — everything without `/` goes to the engine.
 
-  \x1b[1mOhne Modell\x1b[0m
-    /aufgaben          offene Aufgaben des Projekts
-    /auftraege         Aufträge, die für diesen Rechner anliegen
-    /daueraufgaben     eingerichtete Daueraufträge dieses Rechners
-    /erinnerungen      Gedächtnis mit AI Brain abgleichen
-    /dienste [namen]   Zustand von Diensten (ohne Namen: alle fehlgeschlagenen)
-    /rechner           Last, Speicher, Platten, Grafikkarte
+  \x1b[1mWithout a model\x1b[0m
+    /aufgaben          open tasks of the project
+    /auftraege         jobs queued for this machine
+    /daueraufgaben     this machine's routines
+    /erinnerungen      sync the memory with AI Brain
+    /dienste [names]   state of services (without names: all failed ones)
+    /rechner           load, memory, disks, graphics card
 
-  \x1b[1mGespräch\x1b[0m
-    /neu               Verlauf fallen lassen und neu anfangen
-    /rechte [stufe]    lesend | steuernd
-    /konto [name]      welches Konto arbeitet — ohne Name: Liste
-    /ende              Schluss (oder Ctrl-D)"
+  \x1b[1mConversation\x1b[0m
+    /neu               drop the history and start over
+    /rechte [level]    lesend (read) | steuernd (control)
+    /konto [name]      which account works — without a name: the list
+    /quit              end (or Ctrl-D)"
     );
 }
 
 fn rechte_lesbar(rechte: Rechte) -> &'static str {
     match rechte {
-        Rechte::Fragend => "lesend — nachsehen ja, anfassen nein",
-        Rechte::Schreibend => "schreibend",
-        Rechte::Vollzugriff => "steuernd — Dienste, Befehle, Tastatur",
+        Rechte::Fragend => "read — look, but do not touch",
+        Rechte::Schreibend => "write",
+        Rechte::Vollzugriff => "control — services, commands, keyboard",
     }
 }
 
@@ -505,7 +506,7 @@ fn zug_fahren(
 
     let mut kind = befehl
         .spawn()
-        .map_err(|e| format!("Der Motor liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("could not start the engine: {e}"))?;
 
     // Die Pipe wird geschlossen, sobald sie aus dem Gueltigkeitsbereich faellt
     // — ohne das wartet der Motor auf weitere Eingabe und der Zug endet nie.
@@ -513,15 +514,15 @@ fn zug_fahren(
         let mut hinein = kind
             .stdin
             .take()
-            .ok_or_else(|| "Der Motor nimmt keine Eingabe an.".to_string())?;
+            .ok_or_else(|| "The engine does not take input.".to_string())?;
 
         hinein
             .write_all(text.as_bytes())
-            .map_err(|e| format!("Die Frage liess sich nicht uebergeben: {e}"))?;
+            .map_err(|e| format!("could not hand over the question: {e}"))?;
     }
 
     let Some(aus) = kind.stdout.take() else {
-        return Err("Der Motor liefert keine Ausgabe.".to_string());
+        return Err("The engine gives no output.".to_string());
     };
 
     let mut zug = Zug::neu();
@@ -531,7 +532,7 @@ fn zug_fahren(
     let anzeige = Anzeige::neu();
     let maler = Anzeige::takten(&anzeige);
 
-    anzeige.taetigkeit(Some("denkt".to_string()));
+    anzeige.taetigkeit(Some("thinking".to_string()));
 
     for zeile in BufReader::new(aus).lines() {
         let Ok(zeile) = zeile else { break };
@@ -545,7 +546,7 @@ fn zug_fahren(
 
     let status = kind
         .wait()
-        .map_err(|e| format!("Der Zug laesst sich nicht beobachten: {e}"))?;
+        .map_err(|e| format!("cannot watch the turn: {e}"))?;
 
     anzeige.beenden();
     let _ = maler.join();
@@ -560,11 +561,11 @@ fn zug_fahren(
         }
 
         return Err(format!(
-            "Der Motor endete mit {}{}",
+            "The engine ended with {}{}",
             status
                 .code()
                 .map(|c| c.to_string())
-                .unwrap_or_else(|| "Signal".into()),
+                .unwrap_or_else(|| "a signal".into()),
             if meldung.trim().is_empty() {
                 String::new()
             } else {
@@ -600,7 +601,7 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
             // ersten Zeichen aus wie ein Haenger.
             Some("status") => {
                 if e.get("status").and_then(|s| s.as_str()) == Some("requesting") {
-                    anzeige.taetigkeit(Some("denkt".to_string()));
+                    anzeige.taetigkeit(Some("thinking".to_string()));
                 }
             }
             // Ein abgelehnter Werkzeuggriff gehoert gesagt, nicht verschluckt:
@@ -609,10 +610,10 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
                 let werkzeug = e
                     .get("tool_name")
                     .and_then(|t| t.as_str())
-                    .unwrap_or("ein Werkzeug");
+                    .unwrap_or("a tool");
 
                 anzeige.zeile(&format!(
-                    "  \x1b[33m⊘ {} abgelehnt\x1b[0m \x1b[2m(die Rechte dieses Laufs)\x1b[0m",
+                    "  \x1b[33m⊘ {} denied\x1b[0m \x1b[2m(this run's rights)\x1b[0m",
                     anzeige::werkzeugname(werkzeug)
                 ));
             }
@@ -687,7 +688,7 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
                             }
                         ));
 
-                        anzeige.taetigkeit(Some(format!("{name} arbeitet")));
+                        anzeige.taetigkeit(Some(format!("{name} working")));
                         zug.letzter_griff = Some((name, args));
                         zug.offene_argumente.clear();
                     }
@@ -710,7 +711,7 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
                 .iter()
                 .any(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
             {
-                anzeige.taetigkeit(Some("denkt".to_string()));
+                anzeige.taetigkeit(Some("thinking".to_string()));
             }
         }
 
@@ -783,7 +784,7 @@ fn motor_args(eigen: &Path, rechte: Rechte, sitzung: Option<&str>) -> Vec<String
 
 /// Der eigene Pfad — die Werkzeugserver sind dieses Programm.
 fn eigener_pfad() -> Result<PathBuf, String> {
-    std::env::current_exe().map_err(|e| format!("Eigener Pfad nicht ermittelbar: {e}"))
+    std::env::current_exe().map_err(|e| format!("cannot find this program's own path: {e}"))
 }
 
 /// Beim Aufgehen abgleichen, und zwar still.
@@ -802,7 +803,7 @@ fn abgleich_beim_start(projekt: Option<&str>) {
     args.push("--still".into());
 
     if let Err(e) = erinnerungen::abgleichen(&args) {
-        eprintln!("  \x1b[33mGedächtnis nicht abgeglichen:\x1b[0m {e}");
+        eprintln!("  \x1b[33mMemory not synced:\x1b[0m {e}");
     }
 }
 
@@ -861,9 +862,9 @@ fn schirm(
     println!("  \x1b[2m{}\x1b[0m", "─".repeat(66));
 
     feld(
-        "Wer",
+        "Who",
         &format!(
-            "{} \x1b[2mauf\x1b[0m {rechner}  \x1b[2m·  Konto\x1b[0m {} \x1b[2m({})\x1b[0m",
+            "{} \x1b[2mon\x1b[0m {rechner}  \x1b[2m·  account\x1b[0m {} \x1b[2m({})\x1b[0m",
             connection.owner,
             lage.name(),
             lage.quelle.lesbar()
@@ -881,29 +882,29 @@ fn schirm(
     // Eine fehlende Anmeldung gehoert in die Motorzeile, nicht in die erste
     // Fehlermeldung eines Zuges. Wer das hier sieht, probiert nicht erst.
     if !konto::angemeldet(lage.umgebung) {
-        motorzeile.push_str("  \x1b[33mnicht angemeldet\x1b[0m");
+        motorzeile.push_str("  \x1b[33mnot signed in\x1b[0m");
     }
 
-    feld("Motor", &motorzeile);
+    feld("Engine", &motorzeile);
 
     feld(
-        "Hier",
+        "Here",
         &match projekt {
             Some(p) => format!("{p} \x1b[2m·\x1b[0m {ort}"),
-            None => format!("\x1b[2mkein Projekt ·\x1b[0m {ort}"),
+            None => format!("\x1b[2mno project ·\x1b[0m {ort}"),
         },
     );
 
     feld(
-        "Greift auf",
+        "Reaches",
         &format!(
-            "{instanz} \x1b[2m·\x1b[0m diesen Rechner  \x1b[2m·\x1b[0m {}",
+            "{instanz} \x1b[2m·\x1b[0m this machine  \x1b[2m·\x1b[0m {}",
             rechte_lesbar(rechte)
         ),
     );
 
     println!("  \x1b[2m{}\x1b[0m", "─".repeat(66));
-    println!("  \x1b[2mLauf {lauf}  ·  /hilfe für Befehle ohne Modell  ·  Ctrl-D beendet\x1b[0m");
+    println!("  \x1b[2mRun {lauf}  ·  /help for commands without a model  ·  Ctrl-D ends\x1b[0m");
 }
 
 #[cfg(test)]

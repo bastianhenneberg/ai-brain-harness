@@ -95,7 +95,7 @@ fn anbieter() -> Option<String> {
         .filter(|s| !s.is_empty());
 
     match (adresse, modell) {
-        (Some(a), Some(m)) => Some(format!("{m} über {}", kurz(&a))),
+        (Some(a), Some(m)) => Some(format!("{m} via {}", kurz(&a))),
         (Some(a), None) => Some(kurz(&a)),
         (None, Some(m)) => Some(m),
         (None, None) => None,
@@ -180,37 +180,37 @@ fn schirm(
     // x86_64)", waehrend die Instanz ihn „Agent-Host" nennt. Besitzer und
     // Rechnername sind beide lokal ermittelbar und koennen nicht veralten.
     println!(
-        "  Angemeldet {} · {}",
+        "  Signed in  {} · {}",
         connection.owner,
         gethostname::gethostname().to_string_lossy()
     );
 
     match projekt {
-        Some(p) => println!("  Projekt    {p}  ·  {}", verzeichnis.display()),
+        Some(p) => println!("  Project    {p}  ·  {}", verzeichnis.display()),
         None => println!(
-            "  Projekt    —  ·  {}  \x1b[2m(keine CLAUDE.md mit Slug)\x1b[0m",
+            "  Project    —  ·  {}  \x1b[2m(no CLAUDE.md with a slug)\x1b[0m",
             verzeichnis.display()
         ),
     }
 
     let anbieterzeile = anbieter()
         .map(|a| format!("{}  ·  {a}", modell.programm()))
-        .unwrap_or_else(|| format!("{}  ·  Standardkonto", modell.programm()));
+        .unwrap_or_else(|| format!("{}  ·  default account", modell.programm()));
 
-    println!("  Motor      {anbieterzeile}");
+    println!("  Engine     {anbieterzeile}");
     println!(
-        "  Rechte     {}",
+        "  Rights     {}",
         match rechte {
-            Rechte::Fragend => "fragt vor jeder Tat",
-            Rechte::Schreibend => "darf schreiben",
-            Rechte::Vollzugriff => "Vollzugriff",
+            Rechte::Fragend => "asks before every action",
+            Rechte::Schreibend => "may write",
+            Rechte::Vollzugriff => "full access",
         }
     );
 
     let skills = skills_gezaehlt();
 
-    println!("  Dabei      Werkzeuge von {name}  ·  {skills} Eintrag(e) aus dem Repository");
-    println!("  Lauf       {lauf}");
+    println!("  Loaded     tools of {name}  ·  {skills} entry(ies) from the repository");
+    println!("  Run        {lauf}");
     println!("  {}", "─".repeat(breite));
     println!();
 }
@@ -234,7 +234,8 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     let verzeichnis = match wert("--verzeichnis").or_else(|| wert("--dir")) {
         Some(p) => freigabe::aufloesen(&p)?,
-        None => std::env::current_dir().map_err(|e| format!("Arbeitsverzeichnis unlesbar: {e}"))?,
+        None => std::env::current_dir()
+            .map_err(|e| format!("cannot read the working directory: {e}"))?,
     };
 
     let rechte = if hat("--vollzugriff") {
@@ -247,8 +248,8 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     if rechte != Rechte::Fragend && !freigabe::ist_frei(&verzeichnis) {
         return Err(format!(
-            "{} ist nicht freigegeben — mehr Rechte gelten nur in freigegebenen Verzeichnissen.\n\
-             Freigeben:  ai-brain-harness freigabe add {}",
+            "{} is not granted — more rights apply only in granted directories.\n\
+             Grant it:  ai-brain-harness grant add {}",
             verzeichnis.display(),
             verzeichnis.display()
         ));
@@ -270,7 +271,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         verzeichnis: verzeichnis.display().to_string(),
         projekt: projekt.clone(),
         task: None,
-        auftrag: Some("Gespräch".to_string()),
+        auftrag: Some("conversation".to_string()),
         pid: None,
         pane,
     })?;
@@ -289,13 +290,13 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     // stdin or as a prompt argument when using --print" — eine Fehlermeldung,
     // die auf das falsche Problem zeigt.
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        register::abschliessen(&lauf.id, None, Some("kein Terminal".to_string()))?;
+        register::abschliessen(&lauf.id, None, Some("no terminal".to_string()))?;
 
         return Err(format!(
-            "`chat` braucht ein Terminal — die Eingabe kommt hier aus einer Datei oder Pipe.\n\
-             Fuer einen unbeaufsichtigten Lauf:  ai-brain-harness agent --aufgabe \"…\"{}",
+            "`chat` needs a terminal — here the input comes from a file or a pipe.\n\
+             For an unattended run:  ai-brain-harness agent \"…\"{}",
             projekt
-                .map(|p| format!(" --projekt {p}"))
+                .map(|p| format!(" --project {p}"))
                 .unwrap_or_default()
         ));
     }
@@ -309,7 +310,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     // ist das Terminal die Oberflaeche.
     let mut kind = befehl
         .spawn()
-        .map_err(|e| format!("{} liess sich nicht starten: {e}", modell.programm()))?;
+        .map_err(|e| format!("could not start {}: {e}", modell.programm()))?;
 
     register::pid_setzen(&lauf.id, kind.id())?;
 
@@ -325,14 +326,14 @@ pub fn starten(args: &[String]) -> Result<(), String> {
                 let _ = register::herzschlag(&lauf.id);
                 std::thread::sleep(std::time::Duration::from_secs(30));
             }
-            Err(e) => return Err(format!("Der Lauf laesst sich nicht beobachten: {e}")),
+            Err(e) => return Err(format!("cannot watch the run: {e}")),
         }
     };
 
     register::abschliessen(&lauf.id, status.code(), None)?;
 
     println!();
-    println!("  Gespräch beendet. Fortsetzen:  ai-brain-harness chat --weiter");
+    println!("  Conversation ended. Continue:  ai-brain-harness chat --continue");
 
     Ok(())
 }

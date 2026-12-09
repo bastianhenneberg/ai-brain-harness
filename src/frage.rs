@@ -24,17 +24,17 @@ pub fn darf_fragen(zugestimmt: bool) -> bool {
 /// Die Vorgabe gilt bei blossem Enter und bei Eingabe-Ende (Strg-D). Sie wird
 /// im Text angezeigt, damit niemand raten muss, was Enter bedeutet.
 pub fn ja_nein(text: &str, vorgabe: bool) -> Result<bool, String> {
-    let hinweis = if vorgabe { "[J/n]" } else { "[j/N]" };
+    let hinweis = if vorgabe { "[Y/n]" } else { "[y/N]" };
 
     print!("{text} {hinweis} ");
     std::io::stdout()
         .flush()
-        .map_err(|e| format!("Ausgabe nicht schreibbar: {e}"))?;
+        .map_err(|e| format!("cannot write output: {e}"))?;
 
     let mut zeile = String::new();
     if std::io::stdin()
         .read_line(&mut zeile)
-        .map_err(|e| format!("Eingabe nicht lesbar: {e}"))?
+        .map_err(|e| format!("cannot read input: {e}"))?
         == 0
     {
         println!();
@@ -66,12 +66,12 @@ pub fn auswahl(text: &str, moeglichkeiten: &[(char, &str)], vorgabe: char) -> Re
         print!("> ");
         std::io::stdout()
             .flush()
-            .map_err(|e| format!("Ausgabe nicht schreibbar: {e}"))?;
+            .map_err(|e| format!("cannot write output: {e}"))?;
 
         let mut zeile = String::new();
         if std::io::stdin()
             .read_line(&mut zeile)
-            .map_err(|e| format!("Eingabe nicht lesbar: {e}"))?
+            .map_err(|e| format!("cannot read input: {e}"))?
             == 0
         {
             println!();
@@ -91,7 +91,7 @@ pub fn auswahl(text: &str, moeglichkeiten: &[(char, &str)], vorgabe: char) -> Re
             }
         }
 
-        println!("Bitte eine der genannten Tasten.");
+        println!("Please press one of the keys shown.");
         println!();
     }
 }

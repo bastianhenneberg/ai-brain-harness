@@ -1,25 +1,22 @@
-name: Bauen
+name: Build
 
-# Baut, was das Release baut — aber ohne Release.
+# Builds what the release builds, but without a release.
 #
-# ## Warum es diesen Workflow gibt (Stand 27.10.2026)
+# ## Why this workflow exists
 #
-# Der Tray haengt seit dem 27.10.2026 an drei Leisten: ksni unter Linux,
-# tray-icon mit tao unter macOS und Windows. Auf dem Entwicklungsrechner
-# (Arch, Rust aus pacman, kein rustup) gibt es keine Standardbibliothek fuer
-# fremde Ziele — die beiden Fremdpfade lassen sich dort also nicht einmal
-# typpruefen.
+# The tray serves three bars: ksni on Linux, tray-icon with tao on macOS and
+# Windows. On the development machine (Arch, Rust from pacman, no rustup)
+# there is no standard library for foreign targets, so the two foreign paths
+# cannot even be type-checked there.
 #
-# Bis dahin war das kein Problem: Gebaut wurde erst beim Tag, und wenn etwas
-# fehlschlug, fehlte eben ein Programm im Release. Mit Code, der nur auf
-# fremden Plattformen uebersetzt wird, ist das zu spaet — ein Tippfehler in
-# `fremd.rs` kaeme erst heraus, wenn das Release schon laeuft, und ein
-# Fehlschlag im Tray-Schritt kostet dann die Harness-Datei derselben
-# Plattform mit (die Artefakte eines gescheiterten Auftrags werden nicht
-# hochgeladen).
+# Building only at the tag would be too late for code that compiles only on
+# foreign platforms: a typo in `other_platforms.rs` would come out only once the
+# release is running, and a failure in the tray step then costs the harness
+# file of the same platform as well (the artifacts of a failed job are not
+# uploaded).
 #
-# Deshalb hier derselbe Bau auf jedem Push nach main. Fuer oeffentliche
-# Repositories sind die Laeufer kostenlos.
+# So the same build runs here on every push to main. Runners are free for
+# public repositories.
 
 on:
   push:
@@ -29,8 +26,8 @@ on:
   workflow_dispatch:
 
 jobs:
-  bauen:
-    name: ${{ matrix.ziel }}
+  build:
+    name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -38,46 +35,45 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-            ziel: x86_64-unknown-linux-gnu
-          # Linux/aarch64 fuer den Raspberry Pi. Steht hier aus
-          # demselben Grund wie im Release: Was nur auf dem Laeufer uebersetzt
-          # wird, soll beim Push auffallen und nicht erst, wenn das Release
-          # schon laeuft. Die Fassung ist festgenagelt — die Begruendung dazu
-          # steht in release.yml (glibc-Untergrenze).
+            target: x86_64-unknown-linux-gnu
+          # Linux/aarch64 for the Raspberry Pi. Here for the same reason as
+          # in the release: what compiles only on the runner should show up
+          # at the push, not once the release is running. The runner version
+          # is pinned; release.yml gives the reason (glibc floor).
           - os: ubuntu-24.04-arm
-            ziel: aarch64-unknown-linux-gnu
+            target: aarch64-unknown-linux-gnu
           - os: macos-latest
-            ziel: aarch64-apple-darwin
+            target: aarch64-apple-darwin
           - os: macos-latest
-            ziel: x86_64-apple-darwin
+            target: x86_64-apple-darwin
           - os: windows-latest
-            ziel: x86_64-pc-windows-msvc
+            target: x86_64-pc-windows-msvc
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Rust einrichten
-        run: rustup target add ${{ matrix.ziel }}
+      - name: Set up Rust
+        run: rustup target add ${{ matrix.target }}
 
-      - name: Harness bauen
-        run: cargo build --release --target ${{ matrix.ziel }}
+      - name: Build the harness
+        run: cargo build --release --target ${{ matrix.target }}
 
-      # Der eigentliche Grund fuer diesen Workflow.
-      - name: Tray bauen
-        run: cargo build --release --target ${{ matrix.ziel }} -p ai-brain-tray
+      # The actual reason for this workflow.
+      - name: Build the tray
+        run: cargo build --release --target ${{ matrix.target }} -p ai-brain-tray
 
-      # Dass das Programm startet, sagt mehr als dass es uebersetzt: Die
-      # Leiste gibt es auf einem Laeufer nicht, `--help` kommt aber ohne sie
-      # aus und faengt fehlende Bibliotheken ab, die erst beim Laden auffallen.
+      # That the program starts says more than that it compiles: a runner has
+      # no bar, but `--help` gets by without one and catches missing
+      # libraries that only show up when loading.
       #
-      # Nur fuer das eigene Ziel: Ein Intel-Programm startet auf einem
-      # Apple-Silicon-Laeufer nicht von sich aus.
-      - name: Laeuft es?
-        if: matrix.ziel != 'x86_64-apple-darwin'
+      # Only for the native target: an Intel program does not start on its
+      # own on an Apple Silicon runner.
+      - name: Does it run?
+        if: matrix.target != 'x86_64-apple-darwin'
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then
-            ./target/${{ matrix.ziel }}/release/ai-brain-tray.exe --help
+            ./target/${{ matrix.target }}/release/ai-brain-tray.exe --help
           else
-            ./target/${{ matrix.ziel }}/release/ai-brain-tray --help
+            ./target/${{ matrix.target }}/release/ai-brain-tray --help
           fi

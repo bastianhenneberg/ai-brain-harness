@@ -1,4 +1,4 @@
-//! imkr's web interface (`imkr web page|state|send`): page, state, heartbeat, viewer.
+//! imkr's remote control (`imkr remote page|state|send`): page, state, heartbeat, viewer.
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -32,10 +32,10 @@ pub(super) const STATE_INTERVAL: Duration = Duration::from_secs(3);
 /// Brain beats every 10 s; after 30 s of silence the page is closed.
 pub(super) const VIEWER_SILENCE: Duration = Duration::from_secs(30);
 
-/// Runs `imkr web …` and returns stdout.
+/// Runs `imkr remote …` and returns stdout.
 pub(super) fn imkr_web(what: &str, input: Option<&str>) -> Result<String, String> {
     let mut child = Command::new("imkr")
-        .args(["web", what])
+        .args(["remote", what])
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -44,7 +44,7 @@ pub(super) fn imkr_web(what: &str, input: Option<&str>) -> Result<String, String
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Could not start `imkr web {what}`: {e}"))?;
+        .map_err(|e| format!("Could not start `imkr remote {what}`: {e}"))?;
 
     if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
         let _ = stdin.write_all(text.as_bytes());
@@ -52,13 +52,13 @@ pub(super) fn imkr_web(what: &str, input: Option<&str>) -> Result<String, String
 
     let output = child
         .wait_with_output()
-        .map_err(|e| format!("`imkr web {what}`: {e}"))?;
+        .map_err(|e| format!("`imkr remote {what}`: {e}"))?;
 
     let out = String::from_utf8_lossy(&output.stdout).to_string();
 
     if !output.status.success() && out.trim().is_empty() {
         return Err(format!(
-            "`imkr web {what}` failed: {}",
+            "`imkr remote {what}` failed: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -68,7 +68,7 @@ pub(super) fn imkr_web(what: &str, input: Option<&str>) -> Result<String, String
 
 /// The state as Brain gets it: without other machines.
 ///
-/// `imkr web state` also shows the sessions of machines imkr reaches from
+/// `imkr remote state` also shows the sessions of machines imkr reaches from
 /// here over SSH. Owning THIS device grants no access to those, so they do not
 /// leave the machine at all. Also returned is the name imkr knows this
 /// machine by.
@@ -426,7 +426,7 @@ fn send_state(
     true
 }
 
-/// Types via `imkr web send` and reports the result to Brain.
+/// Types via `imkr remote send` and reports the result to Brain.
 pub(super) fn send_and_report(c: &Connection, s: &SendRequest) {
     let result = (|| -> Result<(), String> {
         let (own, _) = filter_state(&imkr_web("state", None)?)?;
@@ -450,7 +450,7 @@ pub(super) fn send_and_report(c: &Connection, s: &SendRequest) {
         let answer = imkr_web("send", Some(&job))?;
         let value: serde_json::Value = serde_json::from_str(answer.trim()).map_err(|_| {
             format!(
-                "`imkr web send` gave an unreadable answer: {}",
+                "`imkr remote send` gave an unreadable answer: {}",
                 answer.trim()
             )
         })?;

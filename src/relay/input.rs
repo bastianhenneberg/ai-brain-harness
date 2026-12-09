@@ -25,9 +25,9 @@ pub enum Input {
     },
     /// Heartbeat of the full-screen page: while it comes, the state is pushed.
     Viewer,
-    /// Brain wants the page from `imkr web page`.
+    /// Brain wants the page from `imkr remote page`.
     Page,
-    /// Type into a pane, via `imkr web send`.
+    /// Type into a pane, via `imkr remote send`.
     Send(SendRequest),
     /// Read a pane's last lines, for an agent.
     Read(ReadRequest),
@@ -272,7 +272,7 @@ pub(super) fn refused_job(data: &str) -> Option<serde_json::Value> {
 }
 
 /// Reads a `senden`. The pane comes as a number plus session here, the way
-/// `imkr web send` takes it, not as `session/number`.
+/// `imkr remote send` takes it, not as `session/number`.
 pub(super) fn parse_send(value: &serde_json::Value) -> Result<SendRequest, String> {
     let job = value.get("auftrag").filter(|a| !a.is_null()).cloned();
 

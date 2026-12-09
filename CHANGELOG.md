@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 0.12.6 — 2026-12-10
+
+- The relay calls `imkr remote page|state|send`: imkr 0.21.152 renamed `imkr web` to
+  `imkr remote`. Needs imkr 0.21.152 or newer; the old name still works there for one release.
+
 ## 0.12.5 — 2026-12-09
 
 - Linux tray: at login it waits up to a minute for the bar's StatusNotifier watcher instead of

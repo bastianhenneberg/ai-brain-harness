@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 0.12.2 — 2026-12-09
+
+- Code structure: English module and item names, `relay` split into a module directory, the long
+  functions (`sync`, `select`, pairing, agent start, chat screen) in named steps, one `now()` and
+  one `home_dir()` in the platform crate. Files on disk, JSON and CLI words are unchanged.
+
 ## 0.12.1 — 2026-12-09
 
 - Code: one set of workspace lints with clippy::pedantic; unsafe code is denied outside the

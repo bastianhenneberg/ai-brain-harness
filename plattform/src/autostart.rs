@@ -28,24 +28,24 @@ use std::path::PathBuf;
 ///
 /// One value instead of three constants, because there are two programs and
 /// the fields belong together: a label without the matching file name
-/// creates two different entries on macOS and Linux, and `aus()` then only
+/// creates two different entries on macOS and Linux, and `disable()` then only
 /// finds one of them.
 #[derive(Clone, Copy, Debug)]
-pub struct Eintrag<'a> {
+pub struct AutostartEntry<'a> {
     /// Reverse domain, for the macOS plist and `launchctl`.
     pub label: &'a str,
     /// File name without extension, for the XDG `.desktop` file.
-    pub datei: &'a str,
+    pub file: &'a str,
     /// What shows in the panel or the autostart directory.
     pub name: &'a str,
-    pub kommentar: &'a str,
+    pub comment: &'a str,
     /// Name of the value in the Windows Run key.
-    pub run_wert: &'a str,
+    pub run_value: &'a str,
     /// Arguments after the program, e.g. `["leitung", "dienst"]`.
     pub args: &'a [&'a str],
 }
 
-impl Eintrag<'_> {
+impl AutostartEntry<'_> {
     /// Program and arguments as one command line.
     ///
     /// **The path in quotes as soon as arguments follow.** It regularly
@@ -70,7 +70,7 @@ impl Eintrag<'_> {
 // ---------------------------------------------------------------------------
 
 #[must_use]
-pub fn desktop_eintrag(e: &Eintrag, program: &str) -> String {
+pub fn desktop_entry(e: &AutostartEntry, program: &str) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -80,7 +80,7 @@ pub fn desktop_eintrag(e: &Eintrag, program: &str) -> String {
          Icon=network-transmit-receive\n\
          X-GNOME-Autostart-enabled=true\n",
         e.name,
-        e.kommentar,
+        e.comment,
         e.command_line(program),
     )
 }
@@ -99,7 +99,7 @@ pub fn desktop_eintrag(e: &Eintrag, program: &str) -> String {
 ///
 /// At the next login both are back, and that is what autostart promises.
 #[must_use]
-pub fn plist(e: &Eintrag, program: &str) -> String {
+pub fn plist(e: &AutostartEntry, program: &str) -> String {
     use std::fmt::Write as _;
 
     let mut arguments = format!("        <string>{program}</string>\n");
@@ -136,26 +136,26 @@ pub fn plist(e: &Eintrag, program: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "linux")]
-fn path(e: &Eintrag) -> Result<PathBuf, String> {
+fn path(e: &AutostartEntry) -> Result<PathBuf, String> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .ok_or("Neither XDG_CONFIG_HOME nor HOME is set.")?;
 
-    Ok(base.join("autostart").join(format!("{}.desktop", e.datei)))
+    Ok(base.join("autostart").join(format!("{}.desktop", e.file)))
 }
 
 #[cfg(target_os = "linux")]
-pub fn ein(e: &Eintrag) -> Result<(), String> {
+pub fn enable(e: &AutostartEntry) -> Result<(), String> {
     let path = path(e)?;
-    write_file(&path, &desktop_eintrag(e, &own_program()?))?;
+    write_file(&path, &desktop_entry(e, &own_program()?))?;
 
     println!("Autostart set up: {}", path.display());
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
-pub fn aus(e: &Eintrag) -> Result<(), String> {
+pub fn disable(e: &AutostartEntry) -> Result<(), String> {
     remove_file(&path(e)?)
 }
 
@@ -164,7 +164,7 @@ pub fn aus(e: &Eintrag) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "macos")]
-fn path(e: &Eintrag) -> Result<PathBuf, String> {
+fn path(e: &AutostartEntry) -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME").ok_or("HOME is not set.")?;
 
     Ok(PathBuf::from(home)
@@ -174,7 +174,7 @@ fn path(e: &Eintrag) -> Result<PathBuf, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn ein(e: &Eintrag) -> Result<(), String> {
+pub fn enable(e: &AutostartEntry) -> Result<(), String> {
     let path = path(e)?;
     write_file(&path, &plist(e, &own_program()?))?;
 
@@ -201,7 +201,7 @@ pub fn ein(e: &Eintrag) -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn aus(e: &Eintrag) -> Result<(), String> {
+pub fn disable(e: &AutostartEntry) -> Result<(), String> {
     let path = path(e)?;
     // SAFETY: getuid(2) has no preconditions and cannot fail.
     let uid = unsafe { libc_getuid() };
@@ -229,13 +229,21 @@ extern "C" {
 const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg(windows)]
-pub fn ein(e: &Eintrag) -> Result<(), String> {
+pub fn enable(e: &AutostartEntry) -> Result<(), String> {
     let program = own_program()?;
     let line = e.command_line_windows(&program);
 
     let output = std::process::Command::new("reg")
         .args([
-            "add", RUN_KEY, "/v", e.run_wert, "/t", "REG_SZ", "/d", &line, "/f",
+            "add",
+            RUN_KEY,
+            "/v",
+            e.run_value,
+            "/t",
+            "REG_SZ",
+            "/d",
+            &line,
+            "/f",
         ])
         .output()
         .map_err(|e| format!("reg.exe could not be started: {e}"))?;
@@ -247,14 +255,14 @@ pub fn ein(e: &Eintrag) -> Result<(), String> {
         ));
     }
 
-    println!("Autostart set up: {RUN_KEY}\\{}", e.run_wert);
+    println!("Autostart set up: {RUN_KEY}\\{}", e.run_value);
     Ok(())
 }
 
 #[cfg(windows)]
-pub fn aus(e: &Eintrag) -> Result<(), String> {
+pub fn disable(e: &AutostartEntry) -> Result<(), String> {
     let output = std::process::Command::new("reg")
-        .args(["delete", RUN_KEY, "/v", e.run_wert, "/f"])
+        .args(["delete", RUN_KEY, "/v", e.run_value, "/f"])
         .output()
         .map_err(|e| format!("reg.exe could not be started: {e}"))?;
 
@@ -273,10 +281,10 @@ pub fn aus(e: &Eintrag) -> Result<(), String> {
 // Shared
 // ---------------------------------------------------------------------------
 
-impl Eintrag<'_> {
+impl AutostartEntry<'_> {
     /// The command line for the Run key: the path ALWAYS in quotes.
     ///
-    /// Unlike [`Eintrag::command_line`], because Windows reads differently
+    /// Unlike [`AutostartEntry::command_line`], because Windows reads differently
     /// here: an unquoted path with spaces is started at login only up to the
     /// first space, even without any argument.
     #[allow(dead_code)]
@@ -322,27 +330,27 @@ fn own_program() -> Result<String, String> {
 mod tests {
     use super::*;
 
-    const TRAY: Eintrag = Eintrag {
+    const TRAY: AutostartEntry = AutostartEntry {
         label: "de.peppermint.ai-brain-tray",
-        datei: "ai-brain-tray",
+        file: "ai-brain-tray",
         name: "AI Brain",
-        kommentar: "Live relay of the AI Brain Harness",
-        run_wert: "ai-brain-tray",
+        comment: "Live relay of the AI Brain Harness",
+        run_value: "ai-brain-tray",
         args: &[],
     };
 
-    const SERVICE: Eintrag = Eintrag {
+    const SERVICE: AutostartEntry = AutostartEntry {
         label: "de.peppermint.ai-brain-leitung",
-        datei: "ai-brain-leitung",
+        file: "ai-brain-leitung",
         name: "AI Brain — Relay",
-        kommentar: "Keeps the relay to AI Brain open while a channel has granted this machine",
-        run_wert: "ai-brain-leitung",
+        comment: "Keeps the relay to AI Brain open while a channel has granted this machine",
+        run_value: "ai-brain-leitung",
         args: &["leitung", "dienst"],
     };
 
     #[test]
     fn autostart_starts_exactly_this_program() {
-        let e = desktop_eintrag(&TRAY, "/home/x/.local/bin/ai-brain-tray");
+        let e = desktop_entry(&TRAY, "/home/x/.local/bin/ai-brain-tray");
 
         assert!(e.contains("\nExec=/home/x/.local/bin/ai-brain-tray\n"));
         assert!(e.starts_with("[Desktop Entry]\n"));
@@ -352,7 +360,7 @@ mod tests {
     fn autostart_with_arguments_quotes_the_path() {
         // Without quotes a path with spaces only starts up to the first
         // space, and `leitung dienst` would be a second program.
-        let e = desktop_eintrag(&SERVICE, "/home/first last/.local/bin/ai-brain-harness");
+        let e = desktop_entry(&SERVICE, "/home/first last/.local/bin/ai-brain-harness");
 
         assert!(
             e.contains("\nExec=\"/home/first last/.local/bin/ai-brain-harness\" leitung dienst\n"),
@@ -429,11 +437,11 @@ mod tests {
     }
 
     /// Two entries, two labels and two file names; otherwise one overwrites
-    /// the other, and `aus()` removes the wrong one.
+    /// the other, and `disable()` removes the wrong one.
     #[test]
     fn tray_and_service_share_no_slot() {
         assert_ne!(TRAY.label, SERVICE.label);
-        assert_ne!(TRAY.datei, SERVICE.datei);
-        assert_ne!(TRAY.run_wert, SERVICE.run_wert);
+        assert_ne!(TRAY.file, SERVICE.file);
+        assert_ne!(TRAY.run_value, SERVICE.run_value);
     }
 }

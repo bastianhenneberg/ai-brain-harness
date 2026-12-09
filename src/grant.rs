@@ -64,11 +64,11 @@ fn save(grants: &Grants) -> Result<(), String> {
 /// `canonicalize` requires the path to exist, which is wanted here: granting a
 /// directory that does not exist would be a promise about something unknown,
 /// and something else could appear there later.
-pub fn aufloesen(raw: &str) -> Result<PathBuf, String> {
+pub fn resolve(raw: &str) -> Result<PathBuf, String> {
     let expanded = if let Some(rest) = raw.strip_prefix("~/") {
-        crate::config::heimat()?.join(rest)
+        crate::config::home_dir()?.join(rest)
     } else if raw == "~" {
-        crate::config::heimat()?
+        crate::config::home_dir()?
     } else {
         PathBuf::from(raw)
     };
@@ -87,12 +87,12 @@ pub fn is_granted_in(dir: &Path, granted: &[String]) -> bool {
         .any(|root| dir == root || dir.starts_with(&root))
 }
 
-pub fn ist_frei(dir: &Path) -> bool {
+pub fn is_granted(dir: &Path) -> bool {
     is_granted_in(dir, &load().directories)
 }
 
 /// `grant` / `grant add <path>` / `grant rm <path>`
-pub fn verwalten(args: &[String]) -> Result<(), String> {
+pub fn manage(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None | Some("ls" | "list") => {
             show();
@@ -143,7 +143,7 @@ fn add(args: &[String]) -> Result<(), String> {
         return Err("Which directory? `ai-brain-harness grant add <path>`".to_string());
     };
 
-    let path = aufloesen(raw)?;
+    let path = resolve(raw)?;
 
     if !path.is_dir() {
         return Err(format!("{} is not a directory.", path.display()));
@@ -152,7 +152,7 @@ fn add(args: &[String]) -> Result<(), String> {
     // Granting the home directory or the root means "everything", including
     // `.ssh`, `.config` and this CLI's credentials. That must not happen to
     // anyone in passing.
-    let sweeping = path == crate::config::heimat()? || path == Path::new("/");
+    let sweeping = path == crate::config::home_dir()? || path == Path::new("/");
 
     if sweeping && !args.iter().any(|a| a == "--trotzdem") {
         return Err(format!(
@@ -204,7 +204,7 @@ fn remove(args: &[String]) -> Result<(), String> {
 
     // Do NOT insist on existence here: an entry for a deleted directory must
     // be removable, or it stays forever.
-    let wanted = aufloesen(raw).map_or_else(|_| raw.clone(), |p| p.display().to_string());
+    let wanted = resolve(raw).map_or_else(|_| raw.clone(), |p| p.display().to_string());
 
     let before = grants.directories.len();
     grants.directories.retain(|v| v != &wanted);
@@ -260,7 +260,7 @@ mod tests {
         let tmp = std::env::temp_dir();
         let around = format!("{}/../../etc", tmp.display());
 
-        if let Ok(resolved) = aufloesen(&around) {
+        if let Ok(resolved) = resolve(&around) {
             assert_eq!(
                 resolved,
                 PathBuf::from("/etc"),

@@ -37,10 +37,10 @@ use std::sync::mpsc;
 
 use ksni::blocking::TrayMethods;
 
-use crate::kern::{Kern, Signal, TAKT};
-use crate::menue::{self, Eintrag};
+use crate::control::{Control, Signal, TICK};
+use crate::icon;
+use crate::menu::{self, Entry};
 use crate::popup;
-use crate::symbol;
 
 /// The edge length of the pixmap. 22 pixels is the size bars expect tray
 /// icons in; bigger ones get scaled down and blurry.
@@ -65,7 +65,7 @@ const MODE_VAR: &str = "AI_BRAIN_TRAY_MENUE";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Click {
     /// The live relay on (30 min) or off: the default, and the same as the
-    /// checkbox in the menu (`Kern::umschalten`).
+    /// checkbox in the menu (`Control::toggle`).
     Switch,
     /// Our own menu window open and closed.
     OwnWindow,
@@ -74,12 +74,12 @@ enum Click {
 }
 
 struct Tray<const BAR_MENU: bool> {
-    kern: Kern,
+    control: Control,
     /// What the left click does. With `BAR_MENU = true` it is never asked:
     /// `ksni` does not call `activate` at all then.
     click: Click,
     /// Our own menu window, only used with `Click::OwnWindow`.
-    window: popup::Fenster,
+    window: popup::PopupWindow,
 }
 
 impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
@@ -142,24 +142,24 @@ impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
     fn activate(&mut self, _x: i32, _y: i32) {
         match self.click {
             // The default. What is decided here, and that nothing is switched
-            // without an answer, is in `Kern::umschalten` and applies to the
+            // without an answer, is in `Control::toggle` and applies to the
             // checkbox in the menu just the same.
-            Click::Switch => self.kern.umschalten(),
+            Click::Switch => self.control.toggle(),
 
             Click::OwnWindow => {
-                if self.window.offen() {
-                    self.window.schliessen();
+                if self.window.is_open() {
+                    self.window.close();
                     return;
                 }
 
-                let entries = menue::bauen(&self.kern);
+                let entries = menu::build(&self.control);
 
-                if let Err(reason) = self.window.oeffnen(&entries, self.kern.signalweg()) {
+                if let Err(reason) = self.window.open(&entries, self.control.signal_sender()) {
                     // No silent failure: a click that does nothing is exactly
                     // the complaint this started with. The line goes to the
                     // tray's log, and the error into the menu itself.
                     eprintln!("Menu window did not open: {reason}");
-                    crate::kern::fehler_melden(reason);
+                    crate::control::report_error(reason);
                 }
             }
 
@@ -189,10 +189,10 @@ impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-        let a = self.kern.ansicht();
-        let image = symbol::zeichnen(a.farbe, a.gefuellt, EDGE);
+        let a = self.control.view();
+        let image = icon::draw(a.color, a.filled, EDGE);
         #[expect(clippy::cast_possible_wrap, reason = "the edge is EDGE, 22 pixels")]
-        let edge = image.kante as i32;
+        let edge = image.edge as i32;
 
         vec![ksni::Icon {
             width: edge,
@@ -202,20 +202,20 @@ impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
-        let a = self.kern.ansicht();
+        let a = self.control.view();
 
-        let mut lines = vec![a.leitung];
+        let mut lines = vec![a.relay];
 
-        if let Some(situation) = a.lage {
+        if let Some(situation) = a.situation {
             lines.push(situation);
         }
 
-        if let Some(source) = a.quelle {
+        if let Some(source) = a.source {
             lines.push(source);
         }
 
         ksni::ToolTip {
-            title: format!("AI Brain — {}", a.verbindung),
+            title: format!("AI Brain — {}", a.connection),
             description: lines.join("\n"),
             ..Default::default()
         }
@@ -223,7 +223,7 @@ impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
 
     /// The menu: by default **the** menu, on the right click.
     ///
-    /// Built from `menue::bauen`, not put together here: under
+    /// Built from `menu::build`, not put together here: under
     /// `AI_BRAIN_TRAY_MENUE=eigen` there are two menus for the same thing (our
     /// window on the left click, this one on the right click), and two lists
     /// would be two chances to differ.
@@ -234,43 +234,43 @@ impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 
-        menue::bauen(&self.kern)
+        menu::build(&self.control)
             .into_iter()
             .map(|e| match e {
-                Eintrag::Trenner => MenuItem::Separator,
+                Entry::Separator => MenuItem::Separator,
 
-                Eintrag::Zeile(text) => StandardItem {
+                Entry::Line(text) => StandardItem {
                     label: text,
                     enabled: false,
                     ..Default::default()
                 }
                 .into(),
 
-                Eintrag::Haken {
+                Entry::Check {
                     text,
-                    gesetzt,
-                    aktiv,
-                    aktion,
+                    checked,
+                    enabled,
+                    action,
                 } => CheckmarkItem {
                     label: text,
-                    checked: gesetzt,
-                    enabled: aktiv,
-                    activate: Box::new(move |t: &mut Self| t.kern.tun(&aktion)),
+                    checked,
+                    enabled,
+                    activate: Box::new(move |t: &mut Self| t.control.perform(&action)),
                     ..Default::default()
                 }
                 .into(),
 
-                Eintrag::Punkt {
+                Entry::Item {
                     text,
-                    aktiv,
-                    aktion,
+                    enabled,
+                    action,
                 } => {
                     // No `process::exit` in the callback: it runs in the
                     // D-Bus thread, and a process ending in the middle of a
                     // reply leaves the bar waiting for an answer that never
-                    // comes. `Aktion::Beenden` therefore goes through a signal
-                    // to the main thread, see `Kern::beenden`.
-                    let icon_name = if matches!(aktion, crate::menue::Aktion::Beenden) {
+                    // comes. `Action::Quit` therefore goes through a signal
+                    // to the main thread, see `Control::end`.
+                    let icon_name = if matches!(action, crate::menu::Action::Quit) {
                         "application-exit"
                     } else {
                         ""
@@ -278,9 +278,9 @@ impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
 
                     StandardItem {
                         label: text,
-                        enabled: aktiv,
+                        enabled,
                         icon_name: icon_name.to_string(),
-                        activate: Box::new(move |t: &mut Self| t.kern.tun(&aktion)),
+                        activate: Box::new(move |t: &mut Self| t.control.perform(&action)),
                         ..Default::default()
                     }
                     .into()
@@ -321,7 +321,7 @@ fn decide(value: &str, layer_shell: impl FnOnce() -> bool) -> Click {
 fn click_mode() -> Click {
     decide(
         &std::env::var(MODE_VAR).unwrap_or_default(),
-        popup::moeglich,
+        popup::is_supported,
     )
 }
 
@@ -330,15 +330,15 @@ fn click_mode() -> Click {
 /// The attempt itself is the check: without a watcher `spawn` returns an
 /// error, while a tray without a watcher would otherwise start and stay
 /// **invisible**, the nastier case, because nothing points to it.
-pub fn pruefen() -> Result<(), String> {
+pub fn check() -> Result<(), String> {
     let (tx, _rx) = mpsc::channel();
 
     // The mode does not matter for this question: it is about the watcher,
     // not the click.
     let handle = Tray::<false> {
-        kern: Kern::neu(tx),
+        control: Control::new(tx),
         click: Click::Switch,
-        window: popup::Fenster::keins(),
+        window: popup::PopupWindow::none(),
     }
     .spawn()
     .map_err(|e| format!("No bar with StatusNotifier: {e}"))?;
@@ -348,7 +348,7 @@ pub fn pruefen() -> Result<(), String> {
     Ok(())
 }
 
-pub fn starten() -> Result<(), String> {
+pub fn start() -> Result<(), String> {
     match click_mode() {
         // Only here may the bar open the menu on the left click, and only
         // here is `ItemIsMenu` true.
@@ -361,9 +361,9 @@ fn run<const BAR_MENU: bool>(click: Click) -> Result<(), String> {
     let (signal, woken) = mpsc::channel();
 
     let handle = Tray::<BAR_MENU> {
-        kern: Kern::neu(signal),
+        control: Control::new(signal),
         click,
-        window: popup::Fenster::keins(),
+        window: popup::PopupWindow::none(),
     }
     .spawn()
     .map_err(|e| {
@@ -371,13 +371,13 @@ fn run<const BAR_MENU: bool>(click: Click) -> Result<(), String> {
     })?;
 
     loop {
-        let wissen = crate::harness::abfragen();
-        let error = crate::kern::fehler_abholen();
+        let knowledge = crate::harness::query();
+        let error = crate::control::take_error();
 
         handle.update(|t: &mut Tray<BAR_MENU>| {
-            t.kern.wissen = wissen;
+            t.control.knowledge = knowledge;
             if error.is_some() {
-                t.kern.letzter_fehler = error;
+                t.control.last_error = error;
             }
         });
 
@@ -386,15 +386,15 @@ fn run<const BAR_MENU: bool>(click: Click) -> Result<(), String> {
         }
 
         // Right away after an action, otherwise at the tick.
-        match woken.recv_timeout(TAKT) {
-            Ok(Signal::Gewaehlt(action)) => {
+        match woken.recv_timeout(TICK) {
+            Ok(Signal::Selected(action)) => {
                 // The item came from our menu window. It is carried out here
-                // and not there: `Kern` lives in the tray, and what an item
+                // and not there: `Control` lives in the tray, and what an item
                 // means should exist only once.
-                handle.update(|t: &mut Tray<BAR_MENU>| t.kern.tun(&action));
+                handle.update(|t: &mut Tray<BAR_MENU>| t.control.perform(&action));
             }
 
-            Ok(Signal::Ende) => {
+            Ok(Signal::End) => {
                 // Let the menu call have its reply first.
                 //
                 // Measured: without this pause the caller reports "Remote
@@ -473,7 +473,7 @@ mod tests {
     /// A window we cannot draw would be a click that does nothing, exactly
     /// the complaint this started with.
     #[test]
-    fn eigen_without_layer_shell_falls_back_to_the_switch() {
+    fn own_window_without_layer_shell_falls_back_to_the_switch() {
         assert_eq!(decide("eigen", || false), Click::Switch);
 
         // `leiste` needs no layer-shell and does not ask for it either.
@@ -486,15 +486,15 @@ mod tests {
     /// Both menus come from the same list.
     ///
     /// The probe does not look at ksni (that needs a D-Bus) but at the
-    /// source: `menue::bauen` is the only place items come from. Adding a
-    /// second one does not break this probe, but the count in `menue::tests`
+    /// source: `menu::build` is the only place items come from. Adding a
+    /// second one does not break this probe, but the count in `menu::tests`
     /// pins the list itself.
     #[test]
     fn the_menu_comes_from_the_shared_list() {
         let (tx, _rx) = mpsc::channel();
-        let kern = Kern::neu(tx);
+        let control = Control::new(tx);
 
-        let entries = menue::bauen(&kern);
+        let entries = menu::build(&control);
 
         assert!(
             entries.iter().any(|e| e.text() == Some("Live relay")),

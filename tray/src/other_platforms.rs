@@ -32,11 +32,11 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::ansicht::Ansicht;
+use crate::control::{self, Control, Signal, TICK};
 use crate::harness;
-use crate::kern::{self, Kern, Signal, TAKT};
-use crate::menue::{self, Aktion, Eintrag};
-use crate::symbol;
+use crate::icon;
+use crate::menu::{self, Action, Entry};
+use crate::view::View;
 
 /// The edge length of the drawn icon.
 ///
@@ -58,7 +58,7 @@ enum Message {
     /// Today that only exists on Linux (our own menu window), but `Signal` is
     /// the same enum for all three bars, and a signal swallowed here would be
     /// a menu item that does nothing.
-    Chosen(Aktion),
+    Chosen(Action),
     /// Left click on the icon itself: it switches the relay.
     IconClick,
     End,
@@ -66,48 +66,48 @@ enum Message {
 
 /// Rebuilds the menu and returns the id → action mapping with it.
 ///
-/// The items come from `menue::bauen`, shared with Linux, so the lists
+/// The items come from `menu::build`, shared with Linux, so the lists
 /// cannot drift apart.
 ///
 /// `muda` still needs an id → action mapping: unlike on Linux, an item does
 /// not carry its callback but reports an id. The mapping is renewed **with**
 /// every rebuild, otherwise an old id points to an item that no longer exists.
-fn build_menu(kern: &Kern) -> (Menu, HashMap<MenuId, Aktion>) {
+fn build_menu(control: &Control) -> (Menu, HashMap<MenuId, Action>) {
     let menu = Menu::new();
     let mut mapping = HashMap::new();
 
-    for entry in menue::bauen(kern) {
+    for entry in menu::build(control) {
         match entry {
-            Eintrag::Trenner => {
+            Entry::Separator => {
                 let _ = menu.append(&PredefinedMenuItem::separator());
             }
 
-            Eintrag::Zeile(text) => {
+            Entry::Line(text) => {
                 let _ = menu.append(&MenuItem::new(text, false, None));
             }
 
             // A checkbox, not a button, the same on every platform. The
-            // reasoning is in `menue::bauen` and `Kern::umschalten`: a "Turn
+            // reasoning is in `menu::build` and `Control::toggle`: a "Turn
             // on live" button does not say whether it is on right now, a
             // checkbox carries state and action in one.
-            Eintrag::Haken {
+            Entry::Check {
                 text,
-                gesetzt,
-                aktiv,
-                aktion,
+                checked,
+                enabled,
+                action,
             } => {
-                let checkbox = CheckMenuItem::new(text, aktiv, gesetzt, None);
-                mapping.insert(checkbox.id().clone(), aktion);
+                let checkbox = CheckMenuItem::new(text, enabled, checked, None);
+                mapping.insert(checkbox.id().clone(), action);
                 let _ = menu.append(&checkbox);
             }
 
-            Eintrag::Punkt {
+            Entry::Item {
                 text,
-                aktiv,
-                aktion,
+                enabled,
+                action,
             } => {
-                let item = MenuItem::new(text, aktiv, None);
-                mapping.insert(item.id().clone(), aktion);
+                let item = MenuItem::new(text, enabled, None);
+                mapping.insert(item.id().clone(), action);
                 let _ = menu.append(&item);
             }
         }
@@ -116,10 +116,10 @@ fn build_menu(kern: &Kern) -> (Menu, HashMap<MenuId, Aktion>) {
     (menu, mapping)
 }
 
-fn build_icon(a: &Ansicht) -> Option<Icon> {
-    let image = symbol::zeichnen(a.farbe, a.gefuellt, EDGE);
+fn build_icon(a: &View) -> Option<Icon> {
+    let image = icon::draw(a.color, a.filled, EDGE);
 
-    Icon::from_rgba(image.rgba, image.kante, image.kante).ok()
+    Icon::from_rgba(image.rgba, image.edge, image.edge).ok()
 }
 
 /// Is there a bar here that accepts icons?
@@ -140,7 +140,7 @@ fn build_icon(a: &Ansicht) -> Option<Icon> {
 /// these platforms, but the silent case the watcher catches (tray starts but
 /// stays invisible) is not known there either: menu bar and notification
 /// area are part of the system, not a program that can be missing.
-pub fn pruefen() -> Result<(), String> {
+pub fn check() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let output = std::process::Command::new("launchctl")
@@ -169,8 +169,8 @@ pub fn pruefen() -> Result<(), String> {
     Ok(())
 }
 
-pub fn starten() -> Result<(), String> {
-    pruefen()?;
+pub fn start() -> Result<(), String> {
+    check()?;
 
     let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
 
@@ -217,37 +217,37 @@ pub fn starten() -> Result<(), String> {
             // Linux machine at all, so it only shows in the build workflow
             // (`bauen.yml`).
             let _ = proxy_signal.send_event(match s {
-                Signal::Wecken => Message::Tick,
-                Signal::Gewaehlt(action) => Message::Chosen(action),
-                Signal::Ende => Message::End,
+                Signal::Wake => Message::Tick,
+                Signal::Selected(action) => Message::Chosen(action),
+                Signal::End => Message::End,
             });
         }
     });
 
     std::thread::spawn(move || loop {
-        std::thread::sleep(TAKT);
+        std::thread::sleep(TICK);
 
         if proxy.send_event(Message::Tick).is_err() {
             return;
         }
     });
 
-    let mut kern = Kern::neu(signal);
+    let mut control = Control::new(signal);
     let mut icon: Option<TrayIcon> = None;
-    let mut mapping: HashMap<MenuId, Aktion> = HashMap::new();
-    let mut shown: Option<(Ansicht, Option<String>)> = None;
+    let mut mapping: HashMap<MenuId, Action> = HashMap::new();
+    let mut shown: Option<(View, Option<String>)> = None;
 
     event_loop.run(move |event, _target, flow| {
         *flow = ControlFlow::Wait;
 
         match event {
             Event::NewEvents(StartCause::Init) => {
-                let a = kern.ansicht();
-                let (menu, new_mapping) = build_menu(&kern);
+                let a = control.view();
+                let (menu, new_mapping) = build_menu(&control);
                 mapping = new_mapping;
 
                 match TrayIconBuilder::new()
-                    .with_tooltip(a.kurz())
+                    .with_tooltip(a.short())
                     .with_menu(Box::new(menu))
                     // The menu only on the right click; left switches the
                     // relay.
@@ -300,31 +300,31 @@ pub fn starten() -> Result<(), String> {
                 *flow = ControlFlow::ExitWithCode(0);
             }
 
-            // What an item means is in `Kern::tun`, once, for all three bars.
+            // What an item means is in `Control::perform`, once, for all three bars.
             // Working through the enum here would write the mapping a second
             // time.
             Event::UserEvent(Message::Menu(id)) => {
                 if let Some(action) = mapping.get(&id).cloned() {
-                    kern.tun(&action);
+                    control.perform(&action);
                 }
             }
 
-            Event::UserEvent(Message::Chosen(action)) => kern.tun(&action),
+            Event::UserEvent(Message::Chosen(action)) => control.perform(&action),
 
             // What is decided here, and that nothing is switched without an
-            // answer, is in `Kern::umschalten`; the checkbox in the menu does
+            // answer, is in `Control::toggle`; the checkbox in the menu does
             // the same.
-            Event::UserEvent(Message::IconClick) => kern.umschalten(),
+            Event::UserEvent(Message::IconClick) => control.toggle(),
 
             Event::UserEvent(Message::Tick) => {
-                kern.wissen = harness::abfragen();
+                control.knowledge = harness::query();
 
-                if let Some(f) = kern::fehler_abholen() {
-                    kern.letzter_fehler = Some(f);
+                if let Some(f) = control::take_error() {
+                    control.last_error = Some(f);
                 }
 
-                let a = kern.ansicht();
-                let state = (a, kern.letzter_fehler.clone());
+                let a = control.view();
+                let state = (a, control.last_error.clone());
 
                 // Only set again when something changed: a menu replaced at
                 // every tick closes under the user's hand on Windows.
@@ -333,11 +333,11 @@ pub fn starten() -> Result<(), String> {
                 }
 
                 if let Some(t) = &icon {
-                    let (menu, new_mapping) = build_menu(&kern);
+                    let (menu, new_mapping) = build_menu(&control);
 
                     mapping = new_mapping;
                     t.set_menu(Some(Box::new(menu)));
-                    let _ = t.set_tooltip(Some(state.0.kurz()));
+                    let _ = t.set_tooltip(Some(state.0.short()));
 
                     if let Some(i) = build_icon(&state.0) {
                         let _ = t.set_icon(Some(i));

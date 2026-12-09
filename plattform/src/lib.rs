@@ -24,6 +24,6 @@
     reason = "getuid(2) through FFI, documented at each block"
 )]
 pub mod autostart;
-pub mod oeffnen;
+pub mod open;
 
-pub use autostart::Eintrag;
+pub use autostart::AutostartEntry;

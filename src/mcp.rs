@@ -193,7 +193,7 @@ fn store_token(token: &str, lifetime: u64) -> Option<()> {
     .ok()?;
 
     // The file holds a bearer token with an hour's lifetime.
-    crate::config::geheim_schreiben(&path, content.as_bytes()).ok()?;
+    crate::config::write_secret(&path, content.as_bytes()).ok()?;
 
     Some(())
 }
@@ -203,7 +203,7 @@ fn store_token(token: &str, lifetime: u64) -> Option<()> {
 /// Without this, a token the server had invalidated stayed for up to an hour
 /// and EVERY call failed — with a message that looks like an error of the
 /// instance.
-pub fn token_verwerfen() {
+pub fn discard_token() {
     if let Some(path) = token_path() {
         let _ = std::fs::remove_file(path);
     }
@@ -216,23 +216,23 @@ pub fn token_verwerfen() {
 /// not answer" means: wait or check the network. While both were a string,
 /// every caller had to search it for words to tell them apart — and a
 /// reworded message would have silently broken the distinction.
-pub enum TokenFehler {
+pub enum TokenError {
     /// The instance refuses the device access (401 at the token endpoint).
     /// Revoked under "My devices", or the secret no longer matches.
-    Abgewiesen(String),
+    Rejected(String),
     /// Everything else: no network, timeout, unreadable answer.
-    Sonst(String),
+    Other(String),
 }
 
-impl TokenFehler {
+impl TokenError {
     pub fn message(&self) -> &str {
         match self {
-            TokenFehler::Abgewiesen(m) | TokenFehler::Sonst(m) => m,
+            TokenError::Rejected(m) | TokenError::Other(m) => m,
         }
     }
 }
 
-impl std::fmt::Display for TokenFehler {
+impl std::fmt::Display for TokenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.message())
     }
@@ -253,7 +253,7 @@ pub fn access_token(connection: &Connection) -> Result<String, String> {
 ///
 /// For callers that must tell "signed out" from "unreachable" — `status`
 /// does.
-pub fn access_token_typisiert(connection: &Connection) -> Result<String, TokenFehler> {
+pub fn access_token_typisiert(connection: &Connection) -> Result<String, TokenError> {
     if let Some(token) = stored_token() {
         return Ok(token);
     }
@@ -273,7 +273,7 @@ pub fn access_token_typisiert(connection: &Connection) -> Result<String, TokenFe
 /// The 60-second buffer is not decoration: without it a token expires
 /// between the check and its arrival at the server, and the call fails with a
 /// 401 that has no visible cause.
-fn token(connection: &Connection, cache: &mut Option<TokenCache>) -> Result<String, TokenFehler> {
+fn token(connection: &Connection, cache: &mut Option<TokenCache>) -> Result<String, TokenError> {
     if let Some(cached) = cache {
         if Instant::now() < cached.valid_until {
             return Ok(cached.value.clone());
@@ -290,17 +290,17 @@ fn token(connection: &Connection, cache: &mut Option<TokenCache>) -> Result<Stri
             ("scope", &connection.scope),
         ])
         .map_err(|e| match e {
-            ureq::Error::Status(401, _) => TokenFehler::Abgewiesen(format!(
+            ureq::Error::Status(401, _) => TokenError::Rejected(format!(
                 "The device access was refused. Was it revoked under \"My devices\"? \
                  Then pair again: ai-brain-harness connect {}",
                 connection.base_url
             )),
-            other => TokenFehler::Sonst(format!("Cannot get a token: {other}")),
+            other => TokenError::Other(format!("Cannot get a token: {other}")),
         })?;
 
     let token: TokenResponse = response
         .into_json()
-        .map_err(|e| TokenFehler::Sonst(format!("The token answer cannot be read: {e}")))?;
+        .map_err(|e| TokenError::Other(format!("The token answer cannot be read: {e}")))?;
 
     let lifetime = Duration::from_secs(token.expires_in.saturating_sub(60).max(30));
 
@@ -463,7 +463,7 @@ fn forward(connection: &Connection, token: &str, payload: &str) -> Result<Option
                 // every further call fails on the same token until it
                 // expires, and the message points at the instance.
                 if code == 401 {
-                    token_verwerfen();
+                    discard_token();
                 }
 
                 let body = resp.into_string().unwrap_or_default();
@@ -490,7 +490,7 @@ fn forward(connection: &Connection, token: &str, payload: &str) -> Result<Option
 
 /// Does this call belong to a tool the harness serves ITSELF?
 ///
-/// Only `tools/call`, and only for the names `tunnel::fuer_mcp` knows.
+/// Only `tools/call`, and only for the names `tunnel::for_mcp` knows.
 /// Everything else goes to the instance unchanged — this server is a proxy
 /// and should stay one.
 fn own_tool(message: &serde_json::Value) -> Option<String> {
@@ -505,7 +505,7 @@ fn own_tool(message: &serde_json::Value) -> Option<String> {
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
 
-    let result = crate::tunnel::fuer_mcp(name, &arguments)?;
+    let result = crate::tunnel::for_mcp(name, &arguments)?;
     let id = message
         .get("id")
         .cloned()
@@ -556,7 +556,7 @@ fn with_own_tools(message: &serde_json::Value, body: String) -> String {
         return body;
     };
 
-    list.extend(crate::tunnel::werkzeuge());
+    list.extend(crate::tunnel::tools());
 
     answer.to_string()
 }

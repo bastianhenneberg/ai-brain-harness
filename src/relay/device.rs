@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::http::request_with_timeout;
 use super::now;
-use super::schalter::store_path;
+use super::switch::store_path;
 use crate::config::Connection;
 
 /// Where the name AI Brain keeps for this access is stored.
@@ -169,7 +169,7 @@ mod tests {
     // ── AI Brain's answer ──────────────────────────────────────────
 
     #[test]
-    fn grant_is_in_geraete_ich() {
+    fn grant_is_in_my_devices() {
         let with = r#"{"id":"a5","name":"My laptop","besitzer":"Alice",
             "imkr":{"freigegeben":true,"sehen":1,"befehlen":1,"channels":["avatar-1"]}}"#;
 

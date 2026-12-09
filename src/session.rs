@@ -7,12 +7,12 @@
 //! one of `claude`.
 //!
 //! **What does NOT happen here: trimming.** When a session grows past the
-//! context window it is not cut down quietly: the guard in `schleife::run_loop`
+//! context window it is not cut down quietly: the guard in `agent_loop::run_loop`
 //! stops before that and says so. Silent trimming is exactly the failure that
 //! made Ollama's 4096-token cap so costly: the model sees half and nobody
 //! learns of it.
 
-use crate::anbieter::{Griff, Nachricht};
+use crate::provider::{Message, ToolCall};
 
 fn now() -> u64 {
     std::time::SystemTime::now()
@@ -29,35 +29,35 @@ fn sessions_dir() -> Result<std::path::PathBuf, String> {
 }
 
 /// A stored session.
-pub struct Sitzung {
-    pub kennung: String,
-    pub anbieter: String,
+pub struct Session {
+    pub id: String,
+    pub provider: String,
     pub created: u64,
     pub touched: u64,
-    pub verlauf: Vec<Nachricht>,
+    pub history: Vec<Message>,
 }
 
-impl Sitzung {
-    pub fn neu(anbieter: &str) -> Self {
+impl Session {
+    pub fn new(provider: &str) -> Self {
         let now = now();
 
-        Sitzung {
+        Session {
             // The id is the timestamp: short, sortable, and without a source
             // of randomness, which would need a dependency for nothing.
-            kennung: format!("{now}"),
-            anbieter: anbieter.to_string(),
+            id: format!("{now}"),
+            provider: provider.to_string(),
             created: now,
             touched: now,
-            verlauf: Vec::new(),
+            history: Vec::new(),
         }
     }
 
     /// The first question, as the title in the list.
-    pub fn titel(&self) -> String {
-        self.verlauf
+    pub fn title(&self) -> String {
+        self.history
             .iter()
             .find_map(|n| match n {
-                Nachricht::Nutzer(text) => Some(text.clone()),
+                Message::User(text) => Some(text.clone()),
                 _ => None,
             })
             .map_or_else(
@@ -74,56 +74,60 @@ impl Sitzung {
             )
     }
 
-    pub fn zuege(&self) -> usize {
-        self.verlauf
+    pub fn turns(&self) -> usize {
+        self.history
             .iter()
-            .filter(|n| matches!(n, Nachricht::Nutzer(_)))
+            .filter(|n| matches!(n, Message::User(_)))
             .count()
     }
 }
 
-fn message_to_json(n: &Nachricht) -> serde_json::Value {
+fn message_to_json(n: &Message) -> serde_json::Value {
     match n {
-        Nachricht::Nutzer(text) => serde_json::json!({ "rolle": "nutzer", "text": text }),
-        Nachricht::Modell { text, griffe } => serde_json::json!({
+        Message::User(text) => serde_json::json!({ "rolle": "nutzer", "text": text }),
+        Message::Model { text, tool_calls } => serde_json::json!({
             "rolle": "modell",
             "text": text,
-            "griffe": griffe
+            "griffe": tool_calls
                 .iter()
                 .map(|g| serde_json::json!({
                     "id": g.id,
                     "name": g.name,
-                    "argumente": g.argumente,
+                    "argumente": g.arguments,
                 }))
                 .collect::<Vec<_>>(),
         }),
-        Nachricht::Ergebnis { id, inhalt, fehler } => serde_json::json!({
+        Message::ToolResult {
+            id,
+            content,
+            is_error,
+        } => serde_json::json!({
             "rolle": "ergebnis",
             "id": id,
-            "inhalt": inhalt,
-            "fehler": fehler,
+            "inhalt": content,
+            "fehler": is_error,
         }),
     }
 }
 
-fn message_from_json(value: &serde_json::Value) -> Option<Nachricht> {
+fn message_from_json(value: &serde_json::Value) -> Option<Message> {
     match value.get("rolle").and_then(|r| r.as_str())? {
-        "nutzer" => Some(Nachricht::Nutzer(value.get("text")?.as_str()?.to_string())),
-        "modell" => Some(Nachricht::Modell {
+        "nutzer" => Some(Message::User(value.get("text")?.as_str()?.to_string())),
+        "modell" => Some(Message::Model {
             text: value
                 .get("text")
                 .and_then(|t| t.as_str())
                 .map(str::to_string),
-            griffe: value
+            tool_calls: value
                 .get("griffe")
                 .and_then(|g| g.as_array())
                 .map_or_default(|list| {
                     list.iter()
                         .filter_map(|g| {
-                            Some(Griff {
+                            Some(ToolCall {
                                 id: g.get("id")?.as_str()?.to_string(),
                                 name: g.get("name")?.as_str()?.to_string(),
-                                argumente: g
+                                arguments: g
                                     .get("argumente")
                                     .cloned()
                                     .unwrap_or_else(|| serde_json::json!({})),
@@ -132,10 +136,10 @@ fn message_from_json(value: &serde_json::Value) -> Option<Nachricht> {
                         .collect()
                 }),
         }),
-        "ergebnis" => Some(Nachricht::Ergebnis {
+        "ergebnis" => Some(Message::ToolResult {
             id: value.get("id")?.as_str()?.to_string(),
-            inhalt: value.get("inhalt")?.as_str()?.to_string(),
-            fehler: value
+            content: value.get("inhalt")?.as_str()?.to_string(),
+            is_error: value
                 .get("fehler")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
@@ -146,15 +150,15 @@ fn message_from_json(value: &serde_json::Value) -> Option<Nachricht> {
     }
 }
 
-pub fn sichern(sitzung: &Sitzung) -> Result<std::path::PathBuf, String> {
-    let path = sessions_dir()?.join(format!("{}.json", sitzung.kennung));
+pub fn save(session: &Session) -> Result<std::path::PathBuf, String> {
+    let path = sessions_dir()?.join(format!("{}.json", session.id));
 
     let raw = serde_json::json!({
-        "kennung": sitzung.kennung,
-        "anbieter": sitzung.anbieter,
-        "angelegt": sitzung.created,
+        "kennung": session.id,
+        "anbieter": session.provider,
+        "angelegt": session.created,
         "beruehrt": now(),
-        "verlauf": sitzung.verlauf.iter().map(message_to_json).collect::<Vec<_>>(),
+        "verlauf": session.history.iter().map(message_to_json).collect::<Vec<_>>(),
     });
 
     let text = serde_json::to_string_pretty(&raw)
@@ -166,18 +170,18 @@ pub fn sichern(sitzung: &Sitzung) -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-pub fn laden(kennung: &str) -> Result<Sitzung, String> {
+pub fn load(id: &str) -> Result<Session, String> {
     // No path separators in the id: otherwise `--continue ../../something`
     // points out of the folder.
-    if kennung.contains('/') || kennung.contains('\\') || kennung.contains("..") {
-        return Err(format!("'{kennung}' is not a session id."));
+    if id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err(format!("'{id}' is not a session id."));
     }
 
-    let path = sessions_dir()?.join(format!("{kennung}.json"));
+    let path = sessions_dir()?.join(format!("{id}.json"));
 
     if !path.exists() {
         return Err(format!(
-            "There is no session '{kennung}'. See 'ai-brain-harness loop --sessions'."
+            "There is no session '{id}'. See 'ai-brain-harness loop --sessions'."
         ));
     }
 
@@ -187,9 +191,9 @@ pub fn laden(kennung: &str) -> Result<Sitzung, String> {
     let raw: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
 
-    Ok(Sitzung {
-        kennung: kennung.to_string(),
-        anbieter: raw
+    Ok(Session {
+        id: id.to_string(),
+        provider: raw
             .get("anbieter")
             .and_then(|a| a.as_str())
             .unwrap_or_default()
@@ -202,7 +206,7 @@ pub fn laden(kennung: &str) -> Result<Sitzung, String> {
             .get("beruehrt")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0),
-        verlauf: raw
+        history: raw
             .get("verlauf")
             .and_then(|v| v.as_array())
             .map_or_default(|list| list.iter().filter_map(message_from_json).collect()),
@@ -210,7 +214,7 @@ pub fn laden(kennung: &str) -> Result<Sitzung, String> {
 }
 
 /// All sessions, newest first.
-pub fn alle() -> Result<Vec<Sitzung>, String> {
+pub fn all() -> Result<Vec<Session>, String> {
     let mut found = Vec::new();
 
     let entries =
@@ -229,7 +233,7 @@ pub fn alle() -> Result<Vec<Sitzung>, String> {
 
         // An unreadable session must not fail the list: otherwise one broken
         // file makes all the others unreachable.
-        if let Ok(session) = laden(id) {
+        if let Ok(session) = load(id) {
             found.push(session);
         }
     }
@@ -247,23 +251,23 @@ mod tests {
     #[test]
     fn history_survives_the_round_trip_through_json() {
         let history = [
-            Nachricht::Nutzer("How is the machine doing?".to_string()),
-            Nachricht::Modell {
+            Message::User("How is the machine doing?".to_string()),
+            Message::Model {
                 text: Some("Let me look.".to_string()),
-                griffe: vec![Griff {
+                tool_calls: vec![ToolCall {
                     id: "a".to_string(),
                     name: "machine-load".to_string(),
-                    argumente: serde_json::json!({ "path": "/" }),
+                    arguments: serde_json::json!({ "path": "/" }),
                 }],
             },
-            Nachricht::Ergebnis {
+            Message::ToolResult {
                 id: "a".to_string(),
-                inhalt: "up 21 days".to_string(),
-                fehler: false,
+                content: "up 21 days".to_string(),
+                is_error: false,
             },
         ];
 
-        let back: Vec<Nachricht> = history
+        let back: Vec<Message> = history
             .iter()
             .map(message_to_json)
             .filter_map(|w| message_from_json(&w))
@@ -272,19 +276,23 @@ mod tests {
         assert_eq!(back.len(), 3, "no message may get lost");
 
         match &back[1] {
-            Nachricht::Modell { text, griffe } => {
+            Message::Model { text, tool_calls } => {
                 assert_eq!(text.as_deref(), Some("Let me look."));
-                assert_eq!(griffe[0].name, "machine-load");
-                assert_eq!(griffe[0].argumente, serde_json::json!({ "path": "/" }));
+                assert_eq!(tool_calls[0].name, "machine-load");
+                assert_eq!(tool_calls[0].arguments, serde_json::json!({ "path": "/" }));
             }
             other => panic!("wrong role restored: {other:?}"),
         }
 
         match &back[2] {
-            Nachricht::Ergebnis { id, inhalt, fehler } => {
+            Message::ToolResult {
+                id,
+                content,
+                is_error,
+            } => {
                 assert_eq!(id, "a");
-                assert_eq!(inhalt, "up 21 days");
-                assert!(!fehler);
+                assert_eq!(content, "up 21 days");
+                assert!(!is_error);
             }
             other => panic!("wrong role restored: {other:?}"),
         }
@@ -299,52 +307,52 @@ mod tests {
     #[test]
     fn path_separators_in_the_id_are_rejected() {
         for evil in ["../../etc/passwd", "a/b", "..", "a\\b"] {
-            assert!(laden(evil).is_err(), "'{evil}' must not pass as an id");
+            assert!(load(evil).is_err(), "'{evil}' must not pass as an id");
         }
     }
 
     #[test]
     fn title_comes_from_the_first_question() {
-        let mut s = Sitzung::neu("ollama");
-        s.verlauf.push(Nachricht::Modell {
+        let mut s = Session::new("ollama");
+        s.history.push(Message::Model {
             text: Some("whatever".to_string()),
-            griffe: Vec::new(),
+            tool_calls: Vec::new(),
         });
-        s.verlauf
-            .push(Nachricht::Nutzer("How many tasks are open?".to_string()));
+        s.history
+            .push(Message::User("How many tasks are open?".to_string()));
 
-        assert_eq!(s.titel(), "How many tasks are open?");
+        assert_eq!(s.title(), "How many tasks are open?");
     }
 
     #[test]
     fn long_title_is_cut_on_chars() {
-        let mut s = Sitzung::neu("ollama");
-        s.verlauf.push(Nachricht::Nutzer("ä".repeat(100)));
+        let mut s = Session::new("ollama");
+        s.history.push(Message::User("ä".repeat(100)));
 
         // Cut on bytes, this would panic.
-        assert_eq!(s.titel().chars().count(), 61);
+        assert_eq!(s.title().chars().count(), 61);
     }
 
     #[test]
     fn turns_count_only_user_questions() {
-        let mut s = Sitzung::neu("ollama");
-        s.verlauf.push(Nachricht::Nutzer("one".to_string()));
-        s.verlauf.push(Nachricht::Modell {
+        let mut s = Session::new("ollama");
+        s.history.push(Message::User("one".to_string()));
+        s.history.push(Message::Model {
             text: None,
-            griffe: Vec::new(),
+            tool_calls: Vec::new(),
         });
-        s.verlauf.push(Nachricht::Ergebnis {
+        s.history.push(Message::ToolResult {
             id: "a".to_string(),
-            inhalt: "x".to_string(),
-            fehler: false,
+            content: "x".to_string(),
+            is_error: false,
         });
-        s.verlauf.push(Nachricht::Nutzer("two".to_string()));
+        s.history.push(Message::User("two".to_string()));
 
-        assert_eq!(s.zuege(), 2);
+        assert_eq!(s.turns(), 2);
     }
 
     #[test]
     fn title_without_question_stays_readable() {
-        assert_eq!(Sitzung::neu("x").titel(), "(no question)");
+        assert_eq!(Session::new("x").title(), "(no question)");
     }
 }

@@ -187,7 +187,7 @@ fn write_state(state: &BTreeMap<String, String>) -> Result<(), String> {
 fn claude_dirs() -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
 
-    if let Ok(home) = config::heimat() {
+    if let Ok(home) = config::home_dir() {
         candidates.push(home.join(".claude/projects"));
 
         let accounts = home.join(".local/state/imkr/accounts/claude");
@@ -529,7 +529,7 @@ pub fn codex_sessions() -> Vec<Session> {
 /// Like `claude_sessions_for`: Codex names the session in the file name
 /// (`rollout-<time>-<id>.jsonl`).
 fn codex_sessions_for(id: Option<&str>) -> Vec<Session> {
-    let Ok(home) = config::heimat() else {
+    let Ok(home) = config::home_dir() else {
         return Vec::new();
     };
 
@@ -791,7 +791,7 @@ fn imkr_session(id: &str) -> Option<ImkrSession> {
     }
     let base = match std::env::var_os("XDG_STATE_HOME") {
         Some(d) => PathBuf::from(d),
-        None => config::heimat().ok()?.join(".local/state"),
+        None => config::home_dir().ok()?.join(".local/state"),
     };
     let text = std::fs::read_to_string(base.join("imkr/agent-sessions").join(format!("{id}.json")))
         .ok()?;
@@ -926,7 +926,7 @@ fn hook_command() -> String {
 }
 
 fn settings_path() -> Result<PathBuf, String> {
-    Ok(config::heimat()?.join(".claude/settings.json"))
+    Ok(config::home_dir()?.join(".claude/settings.json"))
 }
 
 /// Registers the `SessionEnd` hook — **next to** the existing ones.
@@ -1057,7 +1057,7 @@ Options:
   --quiet           Only speak up when something goes wrong.
 ";
 
-pub fn verwalten(args: &[String]) -> Result<(), String> {
+pub fn manage(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("melden") => report(args),
         Some("zeigen") => {
@@ -1176,7 +1176,7 @@ fn account(args: &[String], meant: Option<&str>) -> Option<String> {
     // same transcript directory.
     meant?;
 
-    let name = crate::konto::aktuelles(&BTreeMap::new());
+    let name = crate::account::current(&BTreeMap::new());
 
     if name == "default" {
         // "Default" only means no account folder is in the path — not that
@@ -1184,7 +1184,7 @@ fn account(args: &[String], meant: Option<&str>) -> Option<String> {
         // signed-in account, and it was the biggest blind spot of the
         // evaluation: 57 sessions with 28 M output tokens in seven days
         // without any mapping. The sign-in itself says who it is.
-        let dir = crate::konto::konfigurationsordner(&BTreeMap::new())?;
+        let dir = crate::account::config_dir(&BTreeMap::new())?;
 
         return account_of_dir(Path::new(&dir));
     }

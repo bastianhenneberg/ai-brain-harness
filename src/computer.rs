@@ -23,18 +23,18 @@ use std::process::Command;
 
 /// What a conversation may do on this machine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Hoheit {
+pub enum Authority {
     /// Only look: read state, change nothing.
-    Lesend,
+    ReadOnly,
     /// Also act: control services, run commands, type.
-    Steuernd,
+    Control,
 }
 
-impl Hoheit {
+impl Authority {
     pub fn from_env() -> Self {
         match std::env::var("AI_BRAIN_RECHNER_RECHTE").as_deref() {
-            Ok("steuernd") => Hoheit::Steuernd,
-            _ => Hoheit::Lesend,
+            Ok("steuernd") => Authority::Control,
+            _ => Authority::ReadOnly,
         }
     }
 }
@@ -43,7 +43,7 @@ impl Hoheit {
 struct Tool {
     name: &'static str,
     description: &'static str,
-    /// Does it need `Hoheit::Steuernd`?
+    /// Does it need `Authority::Control`?
     changes: bool,
     schema: fn() -> serde_json::Value,
 }
@@ -182,13 +182,13 @@ const TOOLS: &[Tool] = &[
 
 /// `ai-brain-harness rechner-mcp` — the tool server for this machine.
 pub fn serve() -> Result<(), String> {
-    let rights = Hoheit::from_env();
+    let rights = Authority::from_env();
 
     eprintln!(
         "ai-brain-harness: computer tools ready ({})",
         match rights {
-            Hoheit::Lesend => "read only",
-            Hoheit::Steuernd => "control",
+            Authority::ReadOnly => "read only",
+            Authority::Control => "control",
         }
     );
 
@@ -228,7 +228,7 @@ pub fn serve() -> Result<(), String> {
                     "serverInfo": { "name": "rechner", "version": env!("CARGO_PKG_VERSION") },
                 }),
             ),
-            "tools/list" => success(&id, serde_json::json!({ "tools": liste(rights) })),
+            "tools/list" => success(&id, serde_json::json!({ "tools": list(rights) })),
             "tools/call" => call(&id, &params, rights),
             "ping" => success(&id, serde_json::json!({})),
             other => error(
@@ -252,10 +252,10 @@ pub fn serve() -> Result<(), String> {
 /// **Left out on purpose instead of refused in the call.** A tool that is
 /// listed and then says "not allowed" invites trying and costs a turn every
 /// time. What is not allowed does not exist.
-pub fn liste(rights: Hoheit) -> Vec<serde_json::Value> {
+pub fn list(rights: Authority) -> Vec<serde_json::Value> {
     TOOLS
         .iter()
-        .filter(|w| !w.changes || rights == Hoheit::Steuernd)
+        .filter(|w| !w.changes || rights == Authority::Control)
         .map(|w| {
             serde_json::json!({
                 "name": w.name,
@@ -267,7 +267,7 @@ pub fn liste(rights: Hoheit) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn call(id: &serde_json::Value, params: &serde_json::Value, rights: Hoheit) -> String {
+fn call(id: &serde_json::Value, params: &serde_json::Value, rights: Authority) -> String {
     let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let args = params
         .get("arguments")
@@ -278,7 +278,7 @@ fn call(id: &serde_json::Value, params: &serde_json::Value, rights: Hoheit) -> S
         return error(id, -32602, &format!("No tool named '{name}'"));
     };
 
-    if tool.changes && rights != Hoheit::Steuernd {
+    if tool.changes && rights != Authority::Control {
         return content(
             id,
             true,
@@ -301,8 +301,8 @@ fn call(id: &serde_json::Value, params: &serde_json::Value, rights: Hoheit) -> S
 /// not reasoning. Sending them through a model costs money and time for an
 /// answer that is fixed anyway. Same functions, same gate — just without the
 /// detour.
-pub fn fuer_maske(name: &str, args: &serde_json::Value) -> Result<String, String> {
-    for_console_with(name, args, Hoheit::from_env())
+pub fn for_chat_screen(name: &str, args: &serde_json::Value) -> Result<String, String> {
+    for_console_with(name, args, Authority::from_env())
 }
 
 /// `fuer_maske` with explicit rights — so the gate can be tested without the
@@ -310,13 +310,13 @@ pub fn fuer_maske(name: &str, args: &serde_json::Value) -> Result<String, String
 fn for_console_with(
     name: &str,
     args: &serde_json::Value,
-    rights: Hoheit,
+    rights: Authority,
 ) -> Result<String, String> {
     let Some(tool) = TOOLS.iter().find(|w| w.name == name) else {
         return Err(format!("No tool named '{name}'"));
     };
 
-    if tool.changes && rights != Hoheit::Steuernd {
+    if tool.changes && rights != Authority::Control {
         return Err(format!(
             "'{name}' changes something and this run is read only."
         ));
@@ -336,20 +336,20 @@ fn for_console_with(
 /// carrying out a documented instruction.
 ///
 /// Going through `fuer_maske` failed: the fetcher set no environment
-/// variable, so `Lesend` applied and every routine reported "read only".
+/// variable, so `ReadOnly` applied and every routine reported "read only".
 /// Setting the variable would have been worse: the path would then look like
 /// a conversation with more rights, although it is something else.
-pub fn fuer_dauerauftrag(befehl: &str, frist: u64, verzeichnis: &str) -> Result<String, String> {
+pub fn for_routine(command: &str, deadline: u64, directory: &str) -> Result<String, String> {
     run_command(&serde_json::json!({
-        "befehl": befehl,
-        "frist": frist,
+        "befehl": command,
+        "frist": deadline,
         // **The directory comes from the caller, not from the environment.**
         // A scheduler run has no session that brings a sensible working
         // directory, and a command relying on relative paths would hit
         // something different depending on how it was started. Also, `HOME`
         // is process-wide: in this program's tests it points to made-up
         // paths, and the run failed on the directory instead of the command.
-        "verzeichnis": verzeichnis,
+        "verzeichnis": directory,
     }))
 }
 
@@ -610,7 +610,7 @@ fn screenshot() -> Result<String, String> {
 fn screenshot_dir() -> Result<std::path::PathBuf, String> {
     let base = match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir).join("ai-brain-harness"),
-        _ => crate::config::heimat()?.join(".cache/ai-brain-harness/bildschirm"),
+        _ => crate::config::home_dir()?.join(".cache/ai-brain-harness/bildschirm"),
     };
     std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     #[cfg(unix)]
@@ -839,7 +839,7 @@ mod tests {
         let response = super::for_console_with(
             "rechner-befehl",
             &serde_json::json!({ "befehl": "true" }),
-            super::Hoheit::Lesend,
+            super::Authority::ReadOnly,
         );
         assert!(response.unwrap_err().contains("read only"));
     }
@@ -868,8 +868,8 @@ mod tests {
 
     #[test]
     fn read_only_rights_hide_the_changing_tools() {
-        let read_only = liste(Hoheit::Lesend);
-        let control = liste(Hoheit::Steuernd);
+        let read_only = list(Authority::ReadOnly);
+        let control = list(Authority::Control);
 
         let names: Vec<&str> = read_only
             .iter()
@@ -887,7 +887,7 @@ mod tests {
 
     #[test]
     fn every_tool_carries_the_matching_read_only_hint() {
-        for w in liste(Hoheit::Steuernd) {
+        for w in list(Authority::Control) {
             let name = w["name"].as_str().unwrap();
             let read_only = w["annotations"]["readOnlyHint"].as_bool().unwrap();
             let changes = TOOLS.iter().find(|x| x.name == name).unwrap().changes;
@@ -901,7 +901,7 @@ mod tests {
         let response = call(
             &serde_json::json!(1),
             &serde_json::json!({ "name": "rechner-befehl", "arguments": { "befehl": "echo hallo" } }),
-            Hoheit::Lesend,
+            Authority::ReadOnly,
         );
 
         let v: serde_json::Value = serde_json::from_str(&response).unwrap();
@@ -918,7 +918,7 @@ mod tests {
         let response = call(
             &serde_json::json!(7),
             &serde_json::json!({ "name": "rechner-zaubern" }),
-            Hoheit::Steuernd,
+            Authority::Control,
         );
 
         assert!(response.contains("rechner-zaubern"));
@@ -929,7 +929,7 @@ mod tests {
     fn rights_come_only_from_the_environment_and_default_to_read_only() {
         // Without the variable the narrower level applies — a typo must not
         // lead to more rights.
-        assert_eq!(Hoheit::from_env(), Hoheit::Lesend);
+        assert_eq!(Authority::from_env(), Authority::ReadOnly);
     }
 
     #[test]
@@ -944,9 +944,9 @@ mod tests {
         // The fetcher once went through the conversation gate, set no
         // environment variable, and every routine reported "read only". A
         // routine's authority comes from how it was created, not from the run.
-        assert_eq!(Hoheit::from_env(), Hoheit::Lesend, "precondition");
+        assert_eq!(Authority::from_env(), Authority::ReadOnly, "precondition");
 
-        let out = fuer_dauerauftrag("echo dauerauftrag-laeuft", 10, "/tmp").unwrap();
+        let out = for_routine("echo dauerauftrag-laeuft", 10, "/tmp").unwrap();
 
         assert!(out.contains("dauerauftrag-laeuft"), "{out}");
     }
@@ -955,7 +955,7 @@ mod tests {
     fn a_routine_reports_its_exit_code_as_an_error() {
         // A non-zero exit code is a check's NORMAL way of saying "not ok" —
         // it must arrive as an error and not be swallowed.
-        let error = fuer_dauerauftrag("exit 3", 10, "/tmp").unwrap_err();
+        let error = for_routine("exit 3", 10, "/tmp").unwrap_err();
 
         assert!(error.contains("exited with 3"), "{error}");
     }

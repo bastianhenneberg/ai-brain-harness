@@ -19,7 +19,7 @@ use std::process::Command;
 /// Derived from `CLAUDE_CONFIG_DIR`: imkr creates one directory per account,
 /// whose last component is the name. If the variable points elsewhere or is
 /// not set, the default applies.
-pub fn aktuelles(env: &BTreeMap<String, String>) -> String {
+pub fn current(env: &BTreeMap<String, String>) -> String {
     let path = env
         .get("CLAUDE_CONFIG_DIR")
         .cloned()
@@ -46,7 +46,7 @@ pub fn aktuelles(env: &BTreeMap<String, String>) -> String {
 ///
 /// Returns `None` when imkr cannot be reached. That is not an error but a
 /// machine without imkr.
-pub fn liste() -> Option<String> {
+pub fn list() -> Option<String> {
     let out = Command::new("imkr").args(["account", "ls"]).output().ok()?;
 
     if !out.status.success() {
@@ -73,7 +73,7 @@ pub fn liste() -> Option<String> {
 /// the file `claude login` creates; imkr keeps one per account. A token in the
 /// environment counts too: whoever set `ANTHROPIC_API_KEY` is logged in, just
 /// differently.
-pub fn angemeldet(env: &BTreeMap<String, String>) -> bool {
+pub fn logged_in(env: &BTreeMap<String, String>) -> bool {
     for name in [
         "ANTHROPIC_API_KEY",
         "CLAUDE_CODE_OAUTH_TOKEN",
@@ -90,7 +90,7 @@ pub fn angemeldet(env: &BTreeMap<String, String>) -> bool {
         }
     }
 
-    let Some(dir) = konfigurationsordner(env) else {
+    let Some(dir) = config_dir(env) else {
         return false;
     };
 
@@ -103,8 +103,8 @@ pub fn angemeldet(env: &BTreeMap<String, String>) -> bool {
 ///
 /// `CLAUDE_CONFIG_DIR`, else `~/.claude`. Public because the memory needs this
 /// place too: Claude Code keeps it under `<dir>/projects/<path>/memory/`. See
-/// {@link `crate::erinnerungen::gedaechtnis_pfad`}.
-pub fn konfigurationsordner(env: &BTreeMap<String, String>) -> Option<String> {
+/// {@link `crate::memories::memory_index_path`}.
+pub fn config_dir(env: &BTreeMap<String, String>) -> Option<String> {
     if let Some(path) = env
         .get("CLAUDE_CONFIG_DIR")
         .cloned()
@@ -122,8 +122,8 @@ pub fn konfigurationsordner(env: &BTreeMap<String, String>) -> Option<String> {
 /// Two ways, and the difference matters: `login` opens the browser and is
 /// meant for a person at the machine; `setup-token` creates a long-lived token
 /// and is the way for machines without a browser.
-pub fn anmeldehinweis(env: &BTreeMap<String, String>) -> String {
-    let dir = konfigurationsordner(env).unwrap_or_else(|| "~/.claude".to_string());
+pub fn login_hint(env: &BTreeMap<String, String>) -> String {
+    let dir = config_dir(env).unwrap_or_else(|| "~/.claude".to_string());
 
     // Built from lines, not a multi-line literal: a literal spanning lines
     // keeps the source indentation, and that ends up on screen. The first
@@ -145,7 +145,7 @@ pub fn anmeldehinweis(env: &BTreeMap<String, String>) -> String {
 
 /// Where this run's account comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Quelle {
+pub enum Source {
     /// One directory per account, managed by imkr.
     Imkr,
     /// The machine's own login (`claude login`).
@@ -156,13 +156,13 @@ pub enum Quelle {
     Missing,
 }
 
-impl Quelle {
-    pub fn lesbar(self) -> &'static str {
+impl Source {
+    pub fn label(self) -> &'static str {
         match self {
-            Quelle::Imkr => "imkr",
-            Quelle::Machine => "this machine",
-            Quelle::AiBrain => "AI Brain",
-            Quelle::Missing => "no login",
+            Source::Imkr => "imkr",
+            Source::Machine => "this machine",
+            Source::AiBrain => "AI Brain",
+            Source::Missing => "no login",
         }
     }
 }
@@ -180,7 +180,7 @@ impl Quelle {
 /// logged in already does not need that, and should not do it on every start.
 ///
 /// Returns the source and extends `env` if a token was fetched.
-pub fn kette(env: &mut BTreeMap<String, String>) -> (Quelle, Option<String>) {
+pub fn chain(env: &mut BTreeMap<String, String>) -> (Source, Option<String>) {
     // Level 1: imkr. Recognised by `CLAUDE_CONFIG_DIR` pointing into its
     // account store; an arbitrary path of one's own is not imkr.
     let from_imkr = env
@@ -189,13 +189,13 @@ pub fn kette(env: &mut BTreeMap<String, String>) -> (Quelle, Option<String>) {
         .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
         .is_some_and(|p| p.contains("/accounts/"));
 
-    if from_imkr && angemeldet(env) {
-        return (Quelle::Imkr, None);
+    if from_imkr && logged_in(env) {
+        return (Source::Imkr, None);
     }
 
     // Level 2: the machine itself.
-    if angemeldet(env) {
-        return (Quelle::Machine, None);
+    if logged_in(env) {
+        return (Source::Machine, None);
     }
 
     // Level 3: AI Brain.
@@ -203,9 +203,9 @@ pub fn kette(env: &mut BTreeMap<String, String>) -> (Quelle, Option<String>) {
         Ok((label, variable, token)) => {
             env.insert(variable, token);
 
-            (Quelle::AiBrain, Some(label))
+            (Source::AiBrain, Some(label))
         }
-        Err(reason) => (Quelle::Missing, Some(reason)),
+        Err(reason) => (Source::Missing, Some(reason)),
     }
 }
 
@@ -261,7 +261,7 @@ pub fn token_from_ai_brain(label: Option<&str>) -> Result<(String, String, Strin
 ///
 /// If the query fails, that is not the mask's error: there are simply no
 /// instance accounts to show. It is still said.
-pub fn aus_ai_brain() -> Result<Vec<InstanceAccount>, String> {
+pub fn from_ai_brain() -> Result<Vec<InstanceAccount>, String> {
     let connection = crate::config::load()?;
     let token = crate::mcp::access_token(&connection)?;
 
@@ -301,7 +301,7 @@ pub struct InstanceAccount {
 
 impl InstanceAccount {
     /// One line for the mask.
-    pub fn zeile(&self) -> String {
+    pub fn line(&self) -> String {
         let mut line = format!("  {:<28} {}", self.label, self.kind);
 
         if !self.active {
@@ -402,7 +402,7 @@ pub fn parse_env(text: &str) -> BTreeMap<String, String> {
 /// Without `ANTHROPIC_MODEL` set, the tool decides itself, and that is in its
 /// own configuration. Then "tool default" is said instead of guessed: a wrong
 /// model name on screen is worse than none.
-pub fn modell(env: &BTreeMap<String, String>) -> String {
+pub fn model(env: &BTreeMap<String, String>) -> String {
     env.get("ANTHROPIC_MODEL")
         .cloned()
         .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
@@ -411,7 +411,7 @@ pub fn modell(env: &BTreeMap<String, String>) -> String {
 }
 
 /// The endpoint, if a third-party one is configured.
-pub fn anbieter(env: &BTreeMap<String, String>) -> Option<String> {
+pub fn provider(env: &BTreeMap<String, String>) -> Option<String> {
     env.get("ANTHROPIC_BASE_URL")
         .cloned()
         .or_else(|| std::env::var("ANTHROPIC_BASE_URL").ok())
@@ -461,7 +461,7 @@ mod tests {
         assert_eq!(k[0].kind, "claude");
         assert!(k[0].active);
 
-        let line = k[0].zeile();
+        let line = k[0].line();
         assert!(line.contains("Bob"), "{line}");
         assert!(line.contains("claude"), "{line}");
         assert!(line.contains("ok"), "{line}");
@@ -475,7 +475,7 @@ mod tests {
             "konten": [{ "art": "claude", "label": "Old", "aktiv": false, "zustand": "ok" }]
         }));
 
-        let line = k[0].zeile();
+        let line = k[0].line();
 
         assert!(line.contains("disabled"), "{line}");
         // The state "ok" must not appear next to it: disabled and ok at the
@@ -493,7 +493,7 @@ mod tests {
             }]
         }));
 
-        let line = k[0].zeile();
+        let line = k[0].line();
 
         assert!(line.contains("401 Unauthorized"), "{line}");
     }
@@ -533,9 +533,9 @@ mod tests {
         let d = imkr_dir("alice", true);
         let mut u = with(&[("CLAUDE_CONFIG_DIR", &d.display().to_string())]);
 
-        let (source, note) = kette(&mut u);
+        let (source, note) = chain(&mut u);
 
-        assert_eq!(source, Quelle::Imkr);
+        assert_eq!(source, Source::Imkr);
         assert!(note.is_none(), "level 1 fetches nothing");
         // And it leaves the environment alone.
         assert_eq!(u.len(), 1);
@@ -553,7 +553,7 @@ mod tests {
 
         let mut u = with(&[("CLAUDE_CONFIG_DIR", &d.display().to_string())]);
 
-        assert_eq!(kette(&mut u).0, Quelle::Machine);
+        assert_eq!(chain(&mut u).0, Source::Machine);
 
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -566,9 +566,9 @@ mod tests {
 
         let mut u = with(&[("CLAUDE_CONFIG_DIR", &d.display().to_string())]);
 
-        let (source, note) = kette(&mut u);
+        let (source, note) = chain(&mut u);
 
-        assert_eq!(source, Quelle::Machine);
+        assert_eq!(source, Source::Machine);
         assert!(note.is_none(), "level 2 fetches nothing");
 
         let _ = std::fs::remove_dir_all(&d);
@@ -584,7 +584,7 @@ mod tests {
 
         // Without a reachable instance the chain ends at Missing; what matters
         // is that it does NOT stop at Imkr.
-        assert_ne!(kette(&mut u).0, Quelle::Imkr);
+        assert_ne!(chain(&mut u).0, Source::Imkr);
 
         let _ = std::fs::remove_dir_all(d.parent().unwrap().parent().unwrap().parent().unwrap());
     }
@@ -592,12 +592,12 @@ mod tests {
     #[test]
     fn every_source_has_a_readable_name() {
         for q in [
-            Quelle::Imkr,
-            Quelle::Machine,
-            Quelle::AiBrain,
-            Quelle::Missing,
+            Source::Imkr,
+            Source::Machine,
+            Source::AiBrain,
+            Source::Missing,
         ] {
-            assert!(!q.lesbar().is_empty(), "{q:?}");
+            assert!(!q.label().is_empty(), "{q:?}");
         }
     }
 
@@ -620,7 +620,7 @@ mod tests {
             ("CLAUDE_CONFIG_DIR", &dir.display().to_string()),
         ]);
 
-        assert!(angemeldet(&u), "a token in the environment is a login");
+        assert!(logged_in(&u), "a token in the environment is a login");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -636,7 +636,7 @@ mod tests {
         let mut u2 = u.clone();
         u2.insert("CLAUDE_CONFIG_DIR".into(), tmp.display().to_string());
 
-        assert!(!angemeldet(&u2));
+        assert!(!logged_in(&u2));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -649,7 +649,7 @@ mod tests {
 
         let u = with(&[("CLAUDE_CONFIG_DIR", &dir.display().to_string())]);
 
-        assert!(angemeldet(&u));
+        assert!(logged_in(&u));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -659,7 +659,7 @@ mod tests {
         let dir = std::env::temp_dir().join("harness-hinweis-pruefung");
         let u = with(&[("CLAUDE_CONFIG_DIR", &dir.display().to_string())]);
 
-        let h = anmeldehinweis(&u);
+        let h = login_hint(&u);
 
         assert!(h.contains("claude login"), "{h}");
         // The way without a browser belongs in it, for exactly the machines
@@ -677,7 +677,7 @@ mod tests {
             "/home/x/.local/state/imkr/accounts/claude/alice",
         )]);
 
-        assert_eq!(aktuelles(&u), "claude:alice");
+        assert_eq!(current(&u), "claude:alice");
     }
 
     #[test]
@@ -685,7 +685,7 @@ mod tests {
         // "Account .claude" reads like a mistake.
         let u = with(&[("CLAUDE_CONFIG_DIR", "/home/x/.claude")]);
 
-        assert_eq!(aktuelles(&u), "default");
+        assert_eq!(current(&u), "default");
     }
 
     #[test]
@@ -694,7 +694,7 @@ mod tests {
         // is wrong.
         let u = with(&[("CLAUDE_CONFIG_DIR", "/opt/custom/account-a")]);
 
-        assert_eq!(aktuelles(&u), "account-a");
+        assert_eq!(current(&u), "account-a");
     }
 
     #[test]
@@ -729,7 +729,7 @@ mod tests {
     #[test]
     fn without_a_model_nothing_is_guessed() {
         // A wrong model name on screen is worse than none.
-        let m = modell(&empty());
+        let m = model(&empty());
 
         assert!(m.contains("default") || !m.is_empty());
     }
@@ -738,13 +738,13 @@ mod tests {
     fn the_model_comes_from_the_given_environment() {
         let u = with(&[("ANTHROPIC_MODEL", "claude-opus-5")]);
 
-        assert_eq!(modell(&u), "claude-opus-5");
+        assert_eq!(model(&u), "claude-opus-5");
     }
 
     #[test]
     fn the_provider_is_reduced_to_the_host_name() {
         let u = with(&[("ANTHROPIC_BASE_URL", "https://openrouter.ai/api/v1")]);
 
-        assert_eq!(anbieter(&u).as_deref(), Some("openrouter.ai"));
+        assert_eq!(provider(&u).as_deref(), Some("openrouter.ai"));
     }
 }

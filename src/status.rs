@@ -25,9 +25,9 @@
 use std::time::Duration;
 
 use crate::config::{self, Connection};
-use crate::leitung::{self, Reachability};
-use crate::register::{self, Zustand};
-use crate::taktgeber;
+use crate::relay::{self, Reachability};
+use crate::runs::{self, RunState};
+use crate::scheduler;
 use crate::tunnel;
 
 /// How long to wait for the instance.
@@ -48,7 +48,7 @@ The check is real: one short authenticated call to the instance
 (3 s timeout). No token is refreshed for it.
 ";
 
-pub fn zeigen(args: &[String]) -> Result<(), String> {
+pub fn show(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => {
             text();
@@ -92,11 +92,11 @@ fn message(e: &Reachability) -> Option<&str> {
 /// the connection, and a machine without a register (no run ever started) is
 /// the normal case, not an error.
 fn runs() -> (usize, usize) {
-    let list = register::liste().unwrap_or_default();
+    let list = runs::list().unwrap_or_default();
 
     (
-        list.iter().filter(|l| l.zustand == Zustand::Laeuft).count(),
-        list.iter().filter(|l| l.zustand == Zustand::Wartet).count(),
+        list.iter().filter(|l| l.state == RunState::Running).count(),
+        list.iter().filter(|l| l.state == RunState::Waiting).count(),
     )
 }
 
@@ -108,7 +108,7 @@ fn runs() -> (usize, usize) {
 fn measure() -> (Option<Connection>, Reachability) {
     match config::load() {
         Ok(c) => {
-            let e = leitung::reachability(&c, TIMEOUT);
+            let e = relay::reachability(&c, TIMEOUT);
             (Some(c), e)
         }
         Err(_) => (
@@ -151,7 +151,7 @@ fn text() {
         }
     }
 
-    let l = leitung::summary();
+    let l = relay::summary();
     println!(
         "Relay         : {}{}",
         english(l.reason),
@@ -161,13 +161,13 @@ fn text() {
         }
     );
 
-    let t = tunnel::kurzstand();
-    println!("Tunnel        : {} (port {})", english(t.grund), t.port);
+    let t = tunnel::summary();
+    println!("Tunnel        : {} (port {})", english(t.state), t.port);
 
-    let scheduler = taktgeber::kurzstand();
+    let scheduler = scheduler::summary();
     println!(
         "Scheduler     : {}",
-        match (&scheduler.eingerichtet, &scheduler.aktiv) {
+        match (&scheduler.installed, &scheduler.active) {
             (false, _) => "not installed".to_string(),
             (true, Some(a)) => a.clone(),
             (true, None) => "installed, no answer".to_string(),
@@ -214,9 +214,9 @@ fn json() -> Result<String, String> {
         "basis": connection.as_ref().map(|c| c.base_url.clone()),
         "geraet": connection.as_ref().map(|c| c.device_name.clone()),
         "zugerechnet": connection.as_ref().map(|c| c.owner.clone()),
-        "leitung": leitung::summary(),
-        "tunnel": tunnel::kurzstand(),
-        "taktgeber": taktgeber::kurzstand(),
+        "leitung": relay::summary(),
+        "tunnel": tunnel::summary(),
+        "taktgeber": scheduler::summary(),
         // The runs are included so a display need not start TWO programs to
         // write one line. They are the extra, not the answer:
         // `ai-brain-harness agents` stays the place that lists runs one by one.

@@ -42,56 +42,62 @@ const HEARTBEAT_TOLERANCE: u64 = 180;
 const RETENTION_DAYS: u64 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Zustand {
+pub enum RunState {
     /// Working.
-    Laeuft,
+    #[serde(rename = "laeuft")]
+    Running,
     /// Waiting for an answer — a question from the agent.
-    Wartet,
+    #[serde(rename = "wartet")]
+    Waiting,
     /// Done, without error.
-    Fertig,
+    #[serde(rename = "fertig")]
+    Done,
     /// Cancelled, crashed or vanished. `grund` says which.
-    Fehler,
+    #[serde(rename = "fehler")]
+    Failed,
 }
 
-impl Zustand {
+impl RunState {
     pub fn symbol(self) -> &'static str {
         match self {
-            Zustand::Laeuft => "●",
-            Zustand::Wartet => "?",
-            Zustand::Fertig => "✓",
-            Zustand::Fehler => "✗",
+            RunState::Running => "●",
+            RunState::Waiting => "?",
+            RunState::Done => "✓",
+            RunState::Failed => "✗",
         }
     }
 
     pub fn word(self) -> &'static str {
         match self {
-            Zustand::Laeuft => "running",
-            Zustand::Wartet => "waiting",
-            Zustand::Fertig => "done",
-            Zustand::Fehler => "failed",
+            RunState::Running => "running",
+            RunState::Waiting => "waiting",
+            RunState::Done => "done",
+            RunState::Failed => "failed",
         }
     }
 
     pub fn is_finished(self) -> bool {
-        matches!(self, Zustand::Fertig | Zustand::Fehler)
+        matches!(self, RunState::Done | RunState::Failed)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Lauf {
+pub struct Run {
     pub id: String,
-    pub zustand: Zustand,
+    #[serde(rename = "zustand")]
+    pub state: RunState,
 
     /// What was started — for display and for finding it again.
-    pub modell: String,
-    pub verzeichnis: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub projekt: Option<String>,
+    #[serde(rename = "modell")]
+    pub model: String,
+    #[serde(rename = "verzeichnis")]
+    pub directory: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "projekt")]
+    pub project: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auftrag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "auftrag")]
+    pub job: Option<String>,
 
     /// The supervised process. For `stop`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,47 +116,47 @@ pub struct Lauf {
     /// worst kind: it looks like success.
     ///
     /// So `ruht` only counts as "done" if it was `arbeitet` before.
-    #[serde(default)]
-    pub jemals_gearbeitet: bool,
+    #[serde(default, rename = "jemals_gearbeitet")]
+    pub ever_worked: bool,
 
     /// Id of the conversation this run can be continued with
     /// (`agent --sitzung <id>`). For Claude a given UUID, for codex empty —
     /// there the tool assigns it itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sitzung: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "sitzung")]
+    pub session: Option<String>,
 
-    pub gestartet: u64,
-    pub zuletzt_gesehen: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub beendet: Option<u64>,
+    #[serde(rename = "gestartet")]
+    pub started: u64,
+    #[serde(rename = "zuletzt_gesehen")]
+    pub last_seen: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "beendet")]
+    pub ended: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit_code: Option<i32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grund: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "grund")]
+    pub reason: Option<String>,
 }
 
-impl Lauf {
+impl Run {
     /// Run time in seconds — until the end, or until now.
     pub fn duration(&self) -> u64 {
-        self.beendet
-            .unwrap_or_else(jetzt)
-            .saturating_sub(self.gestartet)
+        self.ended.unwrap_or_else(now).saturating_sub(self.started)
     }
 }
 
 /// What is known when a run is created. The register sets everything else.
 #[derive(Debug, Clone, Default)]
-pub struct NeuerLauf {
-    pub modell: String,
-    pub verzeichnis: String,
-    pub projekt: Option<String>,
+pub struct NewRun {
+    pub model: String,
+    pub directory: String,
+    pub project: Option<String>,
     pub task: Option<u64>,
-    pub auftrag: Option<String>,
+    pub job: Option<String>,
     pub pid: Option<u32>,
     pub pane: Option<String>,
 }
 
-pub fn jetzt() -> u64 {
+pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -159,7 +165,7 @@ pub fn jetzt() -> u64 {
 /// Where the runs live.
 ///
 /// State does not belong in the config folder: that one is backed up and
-/// moves along on a rename (see `config::uebernimm_alte_ablage`). Logs of
+/// moves along on a rename (see `config::adopt_old_store`). Logs of
 /// running agents have no business there — hence `XDG_STATE_HOME`, and
 /// `%LOCALAPPDATA%` on Windows.
 pub fn root() -> Result<PathBuf, String> {
@@ -173,7 +179,7 @@ pub fn root() -> Result<PathBuf, String> {
         }
     }
 
-    Ok(crate::config::heimat()?
+    Ok(crate::config::home_dir()?
         .join(".local")
         .join("state")
         .join("ai-brain-cli")
@@ -191,7 +197,7 @@ fn run_dir(id: &str) -> Result<PathBuf, String> {
     Ok(root()?.join(id))
 }
 
-pub fn protokoll_pfad(id: &str) -> Result<PathBuf, String> {
+pub fn log_path(id: &str) -> Result<PathBuf, String> {
     Ok(run_dir(id)?.join("protokoll.txt"))
 }
 
@@ -200,30 +206,30 @@ fn run_file(id: &str) -> Result<PathBuf, String> {
 }
 
 #[allow(dead_code)] // caller: `agent`
-pub fn anlegen(new: NeuerLauf) -> Result<Lauf, String> {
-    let now = jetzt();
+pub fn create(new: NewRun) -> Result<Run, String> {
+    let now = now();
     let (id, _dir) = claim_id(now)?;
 
-    let run = Lauf {
+    let run = Run {
         id: id.clone(),
-        zustand: Zustand::Laeuft,
-        modell: new.modell,
-        verzeichnis: new.verzeichnis,
-        projekt: new.projekt,
+        state: RunState::Running,
+        model: new.model,
+        directory: new.directory,
+        project: new.project,
         task: new.task,
-        auftrag: new.auftrag,
+        job: new.job,
         pid: new.pid,
         pane: new.pane,
-        gestartet: now,
-        zuletzt_gesehen: now,
-        beendet: None,
+        started: now,
+        last_seen: now,
+        ended: None,
         exit_code: None,
-        grund: None,
-        jemals_gearbeitet: false,
-        sitzung: None,
+        reason: None,
+        ever_worked: false,
+        session: None,
     };
 
-    schreiben(&run)?;
+    write(&run)?;
 
     Ok(run)
 }
@@ -258,14 +264,14 @@ fn claim_id(now: u64) -> Result<(String, PathBuf), String> {
     Err("No free run id found in this second.".to_string())
 }
 
-pub fn schreiben(run: &Lauf) -> Result<(), String> {
+pub fn write(run: &Run) -> Result<(), String> {
     let path = run_file(&run.id)?;
     let json = serde_json::to_string_pretty(run).map_err(|e| format!("{e}"))?;
 
     fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-pub fn lesen(id: &str) -> Result<Lauf, String> {
+pub fn read(id: &str) -> Result<Run, String> {
     let path = run_file(id)?;
     let raw = fs::read_to_string(&path).map_err(|_| format!("There is no run \"{id}\" here."))?;
 
@@ -276,53 +282,49 @@ pub fn lesen(id: &str) -> Result<Lauf, String> {
 ///
 /// It does not exist yet at creation: the run is registered BEFORE anything
 /// starts — otherwise a crash in between would stay invisible.
-pub fn pid_setzen(id: &str, pid: u32) -> Result<(), String> {
-    let mut run = lesen(id)?;
+pub fn set_pid(id: &str, pid: u32) -> Result<(), String> {
+    let mut run = read(id)?;
     run.pid = Some(pid);
-    run.zuletzt_gesehen = jetzt();
+    run.last_seen = now();
 
-    schreiben(&run)
+    write(&run)
 }
 
 /// The supervisor's sign of life. Without it a run counts as vanished after
 /// `HEARTBEAT_TOLERANCE`. Callers: `agent` and `chat`.
-pub fn herzschlag(id: &str) -> Result<(), String> {
-    let mut run = lesen(id)?;
-    run.zuletzt_gesehen = jetzt();
-    schreiben(&run)
+pub fn heartbeat(id: &str) -> Result<(), String> {
+    let mut run = read(id)?;
+    run.last_seen = now();
+    write(&run)
 }
 
-pub fn set_state(id: &str, state: Zustand) -> Result<(), String> {
-    let mut run = lesen(id)?;
-    run.zustand = state;
-    run.zuletzt_gesehen = jetzt();
+pub fn set_state(id: &str, state: RunState) -> Result<(), String> {
+    let mut run = read(id)?;
+    run.state = state;
+    run.last_seen = now();
 
-    if state.is_finished() && run.beendet.is_none() {
-        run.beendet = Some(jetzt());
+    if state.is_finished() && run.ended.is_none() {
+        run.ended = Some(now());
     }
 
-    schreiben(&run)
+    write(&run)
 }
 
-pub fn abschliessen(
-    id: &str,
-    exit_code: Option<i32>,
-    reason: Option<String>,
-) -> Result<(), String> {
-    let mut run = lesen(id)?;
-    let now = jetzt();
+pub fn finish(id: &str, exit_code: Option<i32>, reason: Option<String>) -> Result<(), String> {
+    let mut run = read(id)?;
+    let now = now();
 
-    run.zustand = if exit_code == Some(0) {
-        Zustand::Fertig
+    run.state = if exit_code == Some(0) {
+        RunState::Done
     } else {
-        Zustand::Fehler
+        RunState::Failed
     };
     run.exit_code = exit_code;
-    run.grund = reason;
-    run.beendet = Some(now);
-    run.zuletzt_gesehen = now;
+    run.reason = reason;
+    run.ended = Some(now);
+    run.last_seen = now;
 
-    schreiben(&run)
+    write(&run)
 }
 
 /// All runs on this machine, newest first.
@@ -333,7 +335,7 @@ pub fn abschliessen(
 /// state for display, the file would say "laeuft" forever, and every other
 /// reader (the imkr plugin, AI Brain) would have to rebuild the same
 /// derivation. A state only one path knows is not a state.
-pub fn liste() -> Result<Vec<Lauf>, String> {
+pub fn list() -> Result<Vec<Run>, String> {
     let root = root()?;
 
     if !root.exists() {
@@ -343,7 +345,7 @@ pub fn liste() -> Result<Vec<Lauf>, String> {
     let entries =
         fs::read_dir(&root).map_err(|e| format!("cannot read {}: {e}", root.display()))?;
 
-    let now = jetzt();
+    let now = now();
     let mut runs = Vec::new();
 
     for entry in entries.flatten() {
@@ -357,51 +359,48 @@ pub fn liste() -> Result<Vec<Lauf>, String> {
             continue;
         };
 
-        let Ok(mut run) = lesen(id) else {
+        let Ok(mut run) = read(id) else {
             continue;
         };
 
-        if !run.zustand.is_finished() {
+        if !run.state.is_finished() {
             // A run in an imkr pane has no supervisor, so no heartbeat
             // either. If the vanished rule applied here, every pane run
             // would be "fehler" after three minutes although it is working.
             // So we ask the one who knows.
             if let Some(address) = run.pane.clone() {
-                let (state, reason) = from_pane_state(
-                    crate::imkr::zustand(&address),
-                    run.jemals_gearbeitet,
-                    &address,
-                );
+                let (state, reason) =
+                    from_pane_state(crate::imkr::state(&address), run.ever_worked, &address);
 
-                if state == Zustand::Laeuft {
-                    run.jemals_gearbeitet = true;
+                if state == RunState::Running {
+                    run.ever_worked = true;
                 }
 
-                if state.is_finished() && run.beendet.is_none() {
-                    run.beendet = Some(now);
+                if state.is_finished() && run.ended.is_none() {
+                    run.ended = Some(now);
                 }
 
-                run.zustand = state;
-                run.grund = reason;
+                run.state = state;
+                run.reason = reason;
 
-                run.zuletzt_gesehen = now;
-                let _ = schreiben(&run);
-            } else if now.saturating_sub(run.zuletzt_gesehen) > HEARTBEAT_TOLERANCE {
-                run.zustand = Zustand::Fehler;
-                run.beendet = Some(run.zuletzt_gesehen);
-                run.grund = Some(format!(
+                run.last_seen = now;
+                let _ = write(&run);
+            } else if now.saturating_sub(run.last_seen) > HEARTBEAT_TOLERANCE {
+                run.state = RunState::Failed;
+                run.ended = Some(run.last_seen);
+                run.reason = Some(format!(
                     "Supervisor gone — no sign of life for {} s",
-                    now.saturating_sub(run.zuletzt_gesehen)
+                    now.saturating_sub(run.last_seen)
                 ));
-                let _ = schreiben(&run);
+                let _ = write(&run);
             }
         }
 
         let too_old = run
-            .beendet
+            .ended
             .is_some_and(|b| now.saturating_sub(b) > RETENTION_DAYS * 86_400);
 
-        if run.zustand.is_finished() && too_old {
+        if run.state.is_finished() && too_old {
             let _ = fs::remove_dir_all(&path);
             continue;
         }
@@ -410,7 +409,7 @@ pub fn liste() -> Result<Vec<Lauf>, String> {
     }
 
     // Newest first: descending, hence Reverse instead of sort_by_key alone.
-    runs.sort_by_key(|l| std::cmp::Reverse(l.gestartet));
+    runs.sort_by_key(|l| std::cmp::Reverse(l.started));
 
     Ok(runs)
 }
@@ -426,24 +425,24 @@ pub fn liste() -> Result<Vec<Lauf>, String> {
 /// — a silent false result, and the worst of all, because it looks like
 /// success.
 pub fn from_pane_state(
-    pane: crate::imkr::PaneZustand,
+    pane: crate::imkr::PaneState,
     ever_worked: bool,
     address: &str,
-) -> (Zustand, Option<String>) {
-    use crate::imkr::PaneZustand;
+) -> (RunState, Option<String>) {
+    use crate::imkr::PaneState;
 
     match pane {
-        PaneZustand::Arbeitet => (Zustand::Laeuft, None),
-        PaneZustand::Wartet => (Zustand::Wartet, None),
-        PaneZustand::Ruht if ever_worked => (Zustand::Fertig, None),
-        PaneZustand::Ruht => (
-            Zustand::Wartet,
+        PaneState::Working => (RunState::Running, None),
+        PaneState::Waiting => (RunState::Waiting, None),
+        PaneState::Idle if ever_worked => (RunState::Done, None),
+        PaneState::Idle => (
+            RunState::Waiting,
             Some(format!(
                 "Pane {address} never worked — check whether something is asking there: imkr read {address}"
             )),
         ),
-        PaneZustand::Weg => (
-            Zustand::Fehler,
+        PaneState::Gone => (
+            RunState::Failed,
             Some(format!("Pane {address} no longer exists")),
         ),
     }
@@ -455,19 +454,19 @@ pub fn from_pane_state(
 /// few dependencies, and one call per `stop` is not worth another one.
 /// TERM first, not KILL — an agent should still be able to close its session.
 pub fn terminate(id: &str) -> Result<String, String> {
-    let run = lesen(id)?;
+    let run = read(id)?;
 
-    if run.zustand.is_finished() {
+    if run.state.is_finished() {
         return Ok(format!(
             "Run {id} is already {} — nothing to stop.",
-            run.zustand.word()
+            run.state.word()
         ));
     }
 
     let Some(pid) = run.pid else {
         // No known process (say, a run in an imkr pane): set the state and
         // say so honestly instead of reporting success.
-        set_state(id, Zustand::Fehler)?;
+        set_state(id, RunState::Failed)?;
 
         return Ok(format!(
             "Run {id} has no known process{} — marked as failed, you have to stop it there.",
@@ -487,13 +486,13 @@ pub fn terminate(id: &str) -> Result<String, String> {
 
     match outcome {
         Ok(a) if a.status.success() => {
-            abschliessen(id, None, Some("stopped by hand".to_string()))?;
+            finish(id, None, Some("stopped by hand".to_string()))?;
             Ok(format!("Run {id} (process {pid}) stopped."))
         }
         Ok(a) => {
             // The process was already gone. Not a failure — the result is
             // exactly the one wanted, so record it that way.
-            abschliessen(id, None, Some("process had already ended".to_string()))?;
+            finish(id, None, Some("process had already ended".to_string()))?;
             Ok(format!(
                 "Process {pid} no longer existed ({}) — run {id} marked as ended.",
                 String::from_utf8_lossy(&a.stderr).trim()
@@ -504,8 +503,8 @@ pub fn terminate(id: &str) -> Result<String, String> {
 }
 
 /// `agents` — what is running here.
-pub fn anzeigen(args: &[String]) -> Result<(), String> {
-    let runs = liste()?;
+pub fn show(args: &[String]) -> Result<(), String> {
+    let runs = list()?;
 
     if args.iter().any(|a| a == "--json") {
         let json = serde_json::to_string_pretty(&runs).map_err(|e| format!("{e}"))?;
@@ -526,20 +525,20 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         let target = run
             .task
             .map(|t| format!("#{t}"))
-            .or_else(|| run.projekt.clone())
+            .or_else(|| run.project.clone())
             .unwrap_or_else(|| "—".to_string());
 
         println!(
             "{} {:<9} {:<18} {:<10} {:<8} {}",
-            run.zustand.symbol(),
-            run.zustand.word(),
+            run.state.symbol(),
+            run.state.word(),
             run.id,
-            run.modell,
+            run.model,
             target,
             readable_duration(run.duration())
         );
 
-        if let Some(reason) = &run.grund {
+        if let Some(reason) = &run.reason {
             println!("              {reason}");
         }
     }
@@ -548,13 +547,13 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
 }
 
 /// `logs <id>` — what a run has written.
-pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
+pub fn show_log(args: &[String]) -> Result<(), String> {
     let Some(id) = args.first() else {
         return Err("Which run? `ai-brain-harness logs <id>` (list: `agents`)".to_string());
     };
 
-    let run = lesen(id)?;
-    let path = protokoll_pfad(id)?;
+    let run = read(id)?;
+    let path = log_path(id)?;
 
     let lines: usize = args
         .windows(2)
@@ -564,18 +563,18 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
 
     println!(
         "{} {} · {} · {} · {}",
-        run.zustand.symbol(),
+        run.state.symbol(),
         run.id,
-        run.modell,
-        run.verzeichnis,
+        run.model,
+        run.directory,
         readable_duration(run.duration())
     );
 
-    if let Some(instruction) = &run.auftrag {
+    if let Some(instruction) = &run.job {
         println!("Instruction: {instruction}");
     }
 
-    if let Some(session) = &run.sitzung {
+    if let Some(session) = &run.session {
         println!(
             "Session: {session}   (continue with: ai-brain-harness agent --session {session} \"…\")"
         );
@@ -588,7 +587,7 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
         println!("Pane: {address}");
         println!();
 
-        match crate::imkr::schirm(address, lines) {
+        match crate::imkr::screen(address, lines) {
             Ok(content) => print!("{content}"),
             Err(e) => println!("(cannot read the screen: {e})"),
         }
@@ -620,7 +619,7 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
 }
 
 /// `stop <id>`
-pub fn stoppen(args: &[String]) -> Result<(), String> {
+pub fn stop(args: &[String]) -> Result<(), String> {
     let Some(id) = args.first() else {
         return Err("Which run? `ai-brain-harness stop <id>` (list: `agents`)".to_string());
     };
@@ -646,7 +645,7 @@ mod tests {
     /// `XDG_STATE_HOME` and Rust runs tests concurrently. Separate tests would
     /// pull the variable away from each other.
     #[test]
-    fn register_keeps_state_and_detects_vanished_runs() {
+    fn runs_keep_state_and_detect_vanished_runs() {
         let backup = std::env::var_os("XDG_STATE_HOME");
         let sandbox =
             std::env::temp_dir().join(format!("ai-brain-harness-register-{}", std::process::id()));
@@ -654,81 +653,81 @@ mod tests {
         std::env::set_var("XDG_STATE_HOME", &sandbox);
 
         // An empty register is not an error.
-        assert!(liste().unwrap().is_empty());
+        assert!(list().unwrap().is_empty());
 
-        let run = anlegen(NeuerLauf {
-            modell: "claude".to_string(),
-            verzeichnis: "/tmp".to_string(),
-            projekt: Some("ai-brain".to_string()),
+        let run = create(NewRun {
+            model: "claude".to_string(),
+            directory: "/tmp".to_string(),
+            project: Some("ai-brain".to_string()),
             task: Some(7665),
             pid: Some(std::process::id()),
             ..Default::default()
         })
         .unwrap();
 
-        assert_eq!(run.zustand, Zustand::Laeuft);
-        assert_eq!(liste().unwrap().len(), 1);
+        assert_eq!(run.state, RunState::Running);
+        assert_eq!(list().unwrap().len(), 1);
 
         // A state change survives writing.
-        set_state(&run.id, Zustand::Wartet).unwrap();
-        assert_eq!(lesen(&run.id).unwrap().zustand, Zustand::Wartet);
+        set_state(&run.id, RunState::Waiting).unwrap();
+        assert_eq!(read(&run.id).unwrap().state, RunState::Waiting);
 
         // A run without a sign of life counts as vanished — and the list
         // writes that into the file instead of only showing it.
-        let mut stale = lesen(&run.id).unwrap();
-        stale.zuletzt_gesehen = jetzt() - (HEARTBEAT_TOLERANCE + 10);
-        schreiben(&stale).unwrap();
+        let mut stale = read(&run.id).unwrap();
+        stale.last_seen = now() - (HEARTBEAT_TOLERANCE + 10);
+        write(&stale).unwrap();
 
-        let after_list = &liste().unwrap()[0];
-        assert_eq!(after_list.zustand, Zustand::Fehler);
+        let after_list = &list().unwrap()[0];
+        assert_eq!(after_list.state, RunState::Failed);
         assert!(after_list
-            .grund
+            .reason
             .as_deref()
             .unwrap()
             .contains("Supervisor gone"));
         assert_eq!(
-            lesen(&run.id).unwrap().zustand,
-            Zustand::Fehler,
+            read(&run.id).unwrap().state,
+            RunState::Failed,
             "the result must be in the file, not only in the display"
         );
 
         // A heartbeat does not bring a run back — finished stays finished,
         // otherwise a zombie would show up as "laeuft" again.
-        herzschlag(&run.id).unwrap();
-        assert_eq!(lesen(&run.id).unwrap().zustand, Zustand::Fehler);
+        heartbeat(&run.id).unwrap();
+        assert_eq!(read(&run.id).unwrap().state, RunState::Failed);
 
         // Finishing with exit code 0 means done, anything else failed.
-        let second = anlegen(NeuerLauf {
-            modell: "codex".to_string(),
-            verzeichnis: "/tmp".to_string(),
+        let second = create(NewRun {
+            model: "codex".to_string(),
+            directory: "/tmp".to_string(),
             ..Default::default()
         })
         .unwrap();
-        abschliessen(&second.id, Some(0), None).unwrap();
-        assert_eq!(lesen(&second.id).unwrap().zustand, Zustand::Fertig);
+        finish(&second.id, Some(0), None).unwrap();
+        assert_eq!(read(&second.id).unwrap().state, RunState::Done);
 
-        let third = anlegen(NeuerLauf {
-            modell: "codex".to_string(),
-            verzeichnis: "/tmp".to_string(),
+        let third = create(NewRun {
+            model: "codex".to_string(),
+            directory: "/tmp".to_string(),
             ..Default::default()
         })
         .unwrap();
-        abschliessen(&third.id, Some(2), Some("Zeitgrenze".to_string())).unwrap();
-        assert_eq!(lesen(&third.id).unwrap().zustand, Zustand::Fehler);
+        finish(&third.id, Some(2), Some("Zeitgrenze".to_string())).unwrap();
+        assert_eq!(read(&third.id).unwrap().state, RunState::Failed);
 
         // Finished runs that are too old disappear, running ones NEVER.
-        let mut ancient = lesen(&second.id).unwrap();
-        ancient.beendet = Some(jetzt() - (RETENTION_DAYS * 86_400 + 60));
-        schreiben(&ancient).unwrap();
+        let mut ancient = read(&second.id).unwrap();
+        ancient.ended = Some(now() - (RETENTION_DAYS * 86_400 + 60));
+        write(&ancient).unwrap();
 
-        let mut ancient_but_running = lesen(&third.id).unwrap();
-        ancient_but_running.zustand = Zustand::Laeuft;
-        ancient_but_running.beendet = None;
-        ancient_but_running.gestartet = jetzt() - (RETENTION_DAYS * 86_400 + 60);
-        ancient_but_running.zuletzt_gesehen = jetzt();
-        schreiben(&ancient_but_running).unwrap();
+        let mut ancient_but_running = read(&third.id).unwrap();
+        ancient_but_running.state = RunState::Running;
+        ancient_but_running.ended = None;
+        ancient_but_running.started = now() - (RETENTION_DAYS * 86_400 + 60);
+        ancient_but_running.last_seen = now();
+        write(&ancient_but_running).unwrap();
 
-        let ids: Vec<String> = liste().unwrap().into_iter().map(|l| l.id).collect();
+        let ids: Vec<String> = list().unwrap().into_iter().map(|l| l.id).collect();
         assert!(
             !ids.contains(&second.id),
             "an old finished run must be gone"
@@ -742,60 +741,57 @@ mod tests {
         // ids. Otherwise the second overwrites the first — which showed up
         // because the test above creates three runs in a row and the oldest
         // did not disappear.
-        let a = anlegen(NeuerLauf {
-            modell: "claude".to_string(),
-            verzeichnis: "/tmp".to_string(),
+        let a = create(NewRun {
+            model: "claude".to_string(),
+            directory: "/tmp".to_string(),
             ..Default::default()
         })
         .unwrap();
-        let b = anlegen(NeuerLauf {
-            modell: "claude".to_string(),
-            verzeichnis: "/tmp".to_string(),
+        let b = create(NewRun {
+            model: "claude".to_string(),
+            directory: "/tmp".to_string(),
             ..Default::default()
         })
         .unwrap();
 
         assert_ne!(a.id, b.id, "two runs in one second need two ids");
-        assert!(
-            lesen(&a.id).is_ok(),
-            "the first run must not be overwritten"
-        );
-        assert!(lesen(&b.id).is_ok());
+        assert!(read(&a.id).is_ok(), "the first run must not be overwritten");
+        assert!(read(&b.id).is_ok());
 
         // The rule for pane runs: `ruht` only means done if there was work
         // before. Otherwise the pane hung on a dialog and the register
         // reported a success that never happened.
-        use crate::imkr::PaneZustand;
+        use crate::imkr::PaneState;
 
         assert_eq!(
-            from_pane_state(PaneZustand::Ruht, true, "s/1").0,
-            Zustand::Fertig
+            from_pane_state(PaneState::Idle, true, "s/1").0,
+            RunState::Done
         );
 
-        let (state, reason) = from_pane_state(PaneZustand::Ruht, false, "s/1");
+        let (state, reason) = from_pane_state(PaneState::Idle, false, "s/1");
         assert_eq!(
             state,
-            Zustand::Wartet,
+            RunState::Waiting,
             "without prior work `ruht` must not count as done"
         );
         assert!(reason.unwrap().contains("never worked"));
 
         assert_eq!(
-            from_pane_state(PaneZustand::Arbeitet, false, "s/1").0,
-            Zustand::Laeuft
+            from_pane_state(PaneState::Working, false, "s/1").0,
+            RunState::Running
         );
         assert_eq!(
-            from_pane_state(PaneZustand::Wartet, true, "s/1").0,
-            Zustand::Wartet
+            from_pane_state(PaneState::Waiting, true, "s/1").0,
+            RunState::Waiting
         );
 
-        let (state, reason) = from_pane_state(PaneZustand::Weg, true, "s/1");
-        assert_eq!(state, Zustand::Fehler);
+        let (state, reason) = from_pane_state(PaneState::Gone, true, "s/1");
+        assert_eq!(state, RunState::Failed);
         assert!(reason.unwrap().contains("no longer exists"));
 
         // Path injection through the id must fail, not read.
-        assert!(lesen("../../etc/passwd").is_err());
-        assert!(lesen("").is_err());
+        assert!(read("../../etc/passwd").is_err());
+        assert!(read("").is_err());
 
         let _ = fs::remove_dir_all(&sandbox);
         match backup {

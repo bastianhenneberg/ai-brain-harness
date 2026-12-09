@@ -4,17 +4,17 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use super::eingabe::InputOrder;
-use super::geraet::{ask_grant, GRANT_POLL_INTERVAL};
+use super::control::Control;
+use super::device::{ask_grant, GRANT_POLL_INTERVAL};
 use super::http::{request, HttpError};
-use super::prozess::{running_pid, Abort, PidGuard};
-use super::schalter::{set_auto, state_now, store_path, switch_is_on, SwitchState};
-use super::steuerung::Control;
-use super::zuschauer::{heartbeat, send_page_if_new, HEARTBEAT_INTERVAL};
-use super::zustand::{set_relay_grants, set_relay_status, STATE_FILE};
+use super::input::InputOrder;
+use super::process::{running_pid, Abort, PidGuard};
+use super::state::{set_relay_grants, set_relay_status, STATE_FILE};
+use super::switch::{set_auto, state_now, store_path, switch_is_on, SwitchState};
+use super::viewer::{heartbeat, send_page_if_new, HEARTBEAT_INTERVAL};
 use super::{clock_time, log};
 use crate::config::{self, Connection};
-use crate::pusher::{self, Verbindung};
+use crate::pusher::{self, PusherConnection};
 
 /// The service's autostart entry.
 ///
@@ -22,17 +22,18 @@ use crate::pusher::{self, Verbindung};
 /// in its place. Both may live on one machine: the tray needs a desktop
 /// session, the service does not, and a machine without a bar should still
 /// hold its relay.
-pub(super) const SERVICE_AUTOSTART: ai_brain_plattform::Eintrag = ai_brain_plattform::Eintrag {
-    label: "de.peppermint.ai-brain-leitung",
-    datei: "ai-brain-leitung",
-    name: "AI Brain — Relay",
-    kommentar: "Keeps the relay to AI Brain open while a channel has granted this machine",
-    run_wert: "ai-brain-leitung",
-    args: &["leitung", "dienst"],
-};
+pub(super) const SERVICE_AUTOSTART: ai_brain_plattform::AutostartEntry =
+    ai_brain_plattform::AutostartEntry {
+        label: "de.peppermint.ai-brain-leitung",
+        file: "ai-brain-leitung",
+        name: "AI Brain — Relay",
+        comment: "Keeps the relay to AI Brain open while a channel has granted this machine",
+        run_value: "ai-brain-leitung",
+        args: &["leitung", "dienst"],
+    };
 
-pub fn autostart_ein() -> Result<(), String> {
-    ai_brain_plattform::autostart::ein(&SERVICE_AUTOSTART)?;
+pub fn enable_autostart() -> Result<(), String> {
+    ai_brain_plattform::autostart::enable(&SERVICE_AUTOSTART)?;
 
     println!("The service starts from the next login on. To start it right now:");
     println!("  ai-brain-harness relay service &");
@@ -45,7 +46,7 @@ pub fn autostart_ein() -> Result<(), String> {
 }
 
 pub(super) fn autostart_off() -> Result<(), String> {
-    ai_brain_plattform::autostart::aus(&SERVICE_AUTOSTART)
+    ai_brain_plattform::autostart::disable(&SERVICE_AUTOSTART)
 }
 
 /// One word about the switch, for the setup assistant.
@@ -54,7 +55,7 @@ pub(super) fn autostart_off() -> Result<(), String> {
 /// about the one line in a summary, and it should name the reason, not just
 /// on/off: "off" reads like "back in a moment", and after a veto it does not
 /// come back.
-pub fn stand_wort() -> String {
+pub fn status_word() -> String {
     match state_now() {
         SwitchState::Manual(until) => format!("on by hand, until {} UTC", clock_time(until)),
         SwitchState::Automatic => "on (automatically, a channel has granted this machine)".into(),
@@ -295,12 +296,12 @@ pub(super) fn run_session(c: &Connection, st: &mut Control, pause: &mut u64) -> 
 
 /// Asks Brain for the channel, opens the socket and subscribes to the input
 /// channel with Brain's signature.
-fn connect(c: &Connection) -> Result<(Verbindung, ChannelInfo), Abort> {
+fn connect(c: &Connection) -> Result<(PusherConnection, ChannelInfo), Abort> {
     let raw = request(c, "GET", "geraete/kanal", None).map_err(HttpError::into_abort)?;
     let channel: ChannelInfo = serde_json::from_str(&raw)
         .map_err(|e| Abort::Retry(format!("Cannot read the channel info: {e}")))?;
 
-    let mut conn = Verbindung::oeffnen(&pusher::url(
+    let mut conn = PusherConnection::open(&pusher::url(
         &channel.scheme,
         &channel.host,
         channel.port,
@@ -327,7 +328,7 @@ fn connect(c: &Connection) -> Result<(Verbindung, ChannelInfo), Abort> {
         .and_then(|v| v.get("auth").and_then(|a| a.as_str()).map(str::to_string))
         .ok_or_else(|| Abort::Retry("Signature answer without auth.".to_string()))?;
 
-    conn.abonnieren(&channel.input_channel, &auth)
+    conn.subscribe(&channel.input_channel, &auth)
         .map_err(Abort::Retry)?;
 
     Ok((conn, channel))
@@ -338,7 +339,7 @@ fn connect(c: &Connection) -> Result<(Verbindung, ChannelInfo), Abort> {
 fn listen(
     c: &Connection,
     st: &mut Control,
-    mut conn: Verbindung,
+    mut conn: PusherConnection,
     input_channel: &str,
 ) -> Result<(), Abort> {
     // New per connection: after a reconnect the other side may count on
@@ -349,7 +350,7 @@ fn listen(
     loop {
         if !switch_is_on() {
             st.end_all();
-            conn.schliessen();
+            conn.close();
             return Ok(());
         }
 
@@ -359,7 +360,7 @@ fn listen(
 
         if let Some(reason) = st.fatal.lock().ok().and_then(|mut g| g.take()) {
             st.end_all();
-            conn.schliessen();
+            conn.close();
             return Err(Abort::Fatal(reason));
         }
 
@@ -367,12 +368,12 @@ fn listen(
             st.process(&data);
         }
 
-        match conn.naechster() {
+        match conn.next_frame() {
             Ok(Some(frame))
-                if frame.ereignis == "geraet.eingabe"
-                    && frame.kanal.as_deref() == Some(input_channel) =>
+                if frame.event == "geraet.eingabe"
+                    && frame.channel.as_deref() == Some(input_channel) =>
             {
-                for data in order.arrive(frame.daten, Instant::now()) {
+                for data in order.arrive(frame.data, Instant::now()) {
                     st.process(&data);
                 }
             }
@@ -381,8 +382,8 @@ fn listen(
             // never came.
             Ok(Some(frame)) => log(&format!(
                 "unexpected event “{}” on {} — ignored",
-                frame.ereignis,
-                frame.kanal.as_deref().unwrap_or("(no channel)")
+                frame.event,
+                frame.channel.as_deref().unwrap_or("(no channel)")
             )),
             Ok(None) => {}
             Err(reason) => return Err(Abort::Retry(reason)),

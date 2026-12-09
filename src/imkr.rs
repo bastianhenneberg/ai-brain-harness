@@ -24,7 +24,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 /// Can imkr be called on this machine?
-pub fn verfuegbar() -> bool {
+pub fn available() -> bool {
     Command::new("imkr")
         .arg("version")
         .stdout(Stdio::null())
@@ -49,7 +49,7 @@ fn session() -> Option<String> {
 /// `imkr new` prints the pane number. We read the last line that is only a
 /// number, not the whole output blindly, so a future notice before it breaks
 /// nothing.
-pub fn pane_starten(dir: &Path, program: &str, args: &[String]) -> Result<String, String> {
+pub fn start_pane(dir: &Path, program: &str, args: &[String]) -> Result<String, String> {
     let session = session().ok_or_else(|| {
         "`--imkr` only works from inside an imkr session (IMKR_SESSION is not set).\n\
          `imkr new` does not start a session, it needs a running one.\n\
@@ -99,24 +99,24 @@ fn pane_from_output(output: &str) -> Option<u32> {
 
 /// A pane's state as imkr sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PaneZustand {
-    Arbeitet,
-    Wartet,
-    Ruht,
-    Weg,
+pub enum PaneState {
+    Working,
+    Waiting,
+    Idle,
+    Gone,
 }
 
 /// Translates imkr's state words.
 ///
-/// `idle` and `done` become `Ruht`: for a job, "the agent no longer works"
+/// `idle` and `done` become `Idle`: for a job, "the agent no longer works"
 /// means exactly that its turn is over. The pane lives on; the human can keep
 /// talking there, and that is the point of this mode.
-fn state_from_word(word: &str) -> PaneZustand {
+fn state_from_word(word: &str) -> PaneState {
     match word {
-        "working" => PaneZustand::Arbeitet,
-        "blocked" => PaneZustand::Wartet,
-        "idle" | "done" | "clear" => PaneZustand::Ruht,
-        _ => PaneZustand::Weg,
+        "working" => PaneState::Working,
+        "blocked" => PaneState::Waiting,
+        "idle" | "done" | "clear" => PaneState::Idle,
+        _ => PaneState::Gone,
     }
 }
 
@@ -125,9 +125,9 @@ fn state_from_word(word: &str) -> PaneZustand {
 /// A pure function so it can be tested without a running imkr, and because
 /// the real source of mistakes sits here: addresses look like
 /// `machine:session/pane`, while `session/pane` is what is stored.
-fn state_from_json(json: &str, address: &str) -> PaneZustand {
+fn state_from_json(json: &str, address: &str) -> PaneState {
     let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(json) else {
-        return PaneZustand::Weg;
+        return PaneState::Gone;
     };
 
     for entry in list {
@@ -147,11 +147,11 @@ fn state_from_json(json: &str, address: &str) -> PaneZustand {
             return entry
                 .get("state")
                 .and_then(|s| s.as_str())
-                .map_or(PaneZustand::Weg, state_from_word);
+                .map_or(PaneState::Gone, state_from_word);
         }
     }
 
-    PaneZustand::Weg
+    PaneState::Gone
 }
 
 /// Asks imkr for a pane's state.
@@ -161,20 +161,20 @@ fn state_from_json(json: &str, address: &str) -> PaneZustand {
 /// the list held other machines too, a pane of the same name there could
 /// supply the state. Whoever adds `--all` here must store the full address
 /// first; a test pins this limit.
-pub fn zustand(address: &str) -> PaneZustand {
+pub fn state(address: &str) -> PaneState {
     let Ok(output) = Command::new("imkr").args(["agents", "--json"]).output() else {
-        return PaneZustand::Weg;
+        return PaneState::Gone;
     };
 
     if !output.status.success() {
-        return PaneZustand::Weg;
+        return PaneState::Gone;
     }
 
     state_from_json(&String::from_utf8_lossy(&output.stdout), address)
 }
 
 /// What is on a pane's screen.
-pub fn schirm(address: &str, lines: usize) -> Result<String, String> {
+pub fn screen(address: &str, lines: usize) -> Result<String, String> {
     let output = Command::new("imkr")
         .args(["read", address, "--lines", &lines.to_string()])
         .output()
@@ -214,42 +214,42 @@ mod tests {
             {"address":"other:cli-tool/9","state":"idle"}
         ]"#;
 
-        assert_eq!(state_from_json(json, "cli-tool/2"), PaneZustand::Wartet);
-        assert_eq!(state_from_json(json, "ai-brain/0"), PaneZustand::Arbeitet);
+        assert_eq!(state_from_json(json, "cli-tool/2"), PaneState::Waiting);
+        assert_eq!(state_from_json(json, "ai-brain/0"), PaneState::Working);
 
         // Pinned because it is a limit: a stored address without a machine name
         // also matches a pane of the same name on ANOTHER machine. That is
-        // harmless only because `zustand()` asks `imkr agents` WITHOUT `--all`,
+        // harmless only because `state()` asks `imkr agents` WITHOUT `--all`,
         // so the list holds only this machine. Whoever adds `--all` must store
         // the full address first.
         assert_eq!(
             state_from_json(json, "cli-tool/9"),
-            PaneZustand::Ruht,
+            PaneState::Idle,
             "suffix match also hits other machines; only valid without --all"
         );
 
         // A full address works too.
         assert_eq!(
             state_from_json(json, "agent-host:cli-tool/2"),
-            PaneZustand::Wartet
+            PaneState::Waiting
         );
 
         // The trap: a fragment must not match. `tool/2` is not `cli-tool/2`;
         // otherwise a run would show another pane's state.
-        assert_eq!(state_from_json(json, "tool/2"), PaneZustand::Weg);
+        assert_eq!(state_from_json(json, "tool/2"), PaneState::Gone);
 
         // Unknown and garbage: gone, not guessed.
-        assert_eq!(state_from_json(json, "does-not-exist/0"), PaneZustand::Weg);
-        assert_eq!(state_from_json("not json", "cli-tool/2"), PaneZustand::Weg);
-        assert_eq!(state_from_json("[]", "cli-tool/2"), PaneZustand::Weg);
+        assert_eq!(state_from_json(json, "does-not-exist/0"), PaneState::Gone);
+        assert_eq!(state_from_json("not json", "cli-tool/2"), PaneState::Gone);
+        assert_eq!(state_from_json("[]", "cli-tool/2"), PaneState::Gone);
     }
 
     #[test]
     fn state_words() {
-        assert_eq!(state_from_word("working"), PaneZustand::Arbeitet);
-        assert_eq!(state_from_word("blocked"), PaneZustand::Wartet);
-        assert_eq!(state_from_word("idle"), PaneZustand::Ruht);
-        assert_eq!(state_from_word("done"), PaneZustand::Ruht);
-        assert_eq!(state_from_word("something-new"), PaneZustand::Weg);
+        assert_eq!(state_from_word("working"), PaneState::Working);
+        assert_eq!(state_from_word("blocked"), PaneState::Waiting);
+        assert_eq!(state_from_word("idle"), PaneState::Idle);
+        assert_eq!(state_from_word("done"), PaneState::Idle);
+        assert_eq!(state_from_word("something-new"), PaneState::Gone);
     }
 }

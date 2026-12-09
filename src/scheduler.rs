@@ -102,7 +102,7 @@ fn dispatch_units(program: &str, interval: &str) -> (String, String) {
 }
 
 /// `taktgeber [--einrichten|--entfernen|--zustand]`
-pub fn verwalten(args: &[String]) -> Result<(), String> {
+pub fn manage(args: &[String]) -> Result<(), String> {
     let has = |n: &str| args.iter().any(|a| a == n);
 
     if has("--entfernen") {
@@ -270,13 +270,14 @@ fn show_state() -> Result<(), String> {
 
 /// What `status` includes about the timer in its answer.
 #[derive(serde::Serialize)]
-pub struct TaktgeberKurz {
+pub struct SchedulerSummary {
     /// Are the unit files in place?
-    pub eingerichtet: bool,
+    #[serde(rename = "eingerichtet")]
+    pub installed: bool,
     /// What `systemctl --user is-active` says — `active`, `inactive`, or
     /// `None` if systemd does not answer.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub aktiv: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", rename = "aktiv")]
+    pub active: Option<String>,
 }
 
 /// The state of both timers in one word.
@@ -284,19 +285,19 @@ pub struct TaktgeberKurz {
 /// Only the routine timer is asked. Asking both would be two `systemctl` calls
 /// in a view that is read every 30 seconds — and the installer always sets
 /// them together. Whoever needs them separately runs `taktgeber`.
-pub fn kurzstand() -> TaktgeberKurz {
+pub fn summary() -> SchedulerSummary {
     let installed = unit_dir().is_ok_and(|v| v.join(TIMER).exists());
 
     if !installed {
-        return TaktgeberKurz {
-            eingerichtet: false,
-            aktiv: None,
+        return SchedulerSummary {
+            installed: false,
+            active: None,
         };
     }
 
-    TaktgeberKurz {
-        eingerichtet: true,
-        aktiv: output(&["is-active", TIMER])
+    SchedulerSummary {
+        installed: true,
+        active: output(&["is-active", TIMER])
             .map(|w| w.trim().to_string())
             .filter(|w| !w.is_empty()),
     }

@@ -13,14 +13,14 @@
 use std::sync::mpsc;
 use std::sync::Mutex;
 
-use crate::ansicht::{ansicht, Ansicht, Wissen};
 use crate::harness;
+use crate::view::{view, Knowledge, View};
 
 /// How often the state is read.
-pub const TAKT: std::time::Duration = std::time::Duration::from_secs(2);
+pub const TICK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The durations in the menu. 8 h is the harness's maximum.
-pub const DAUERN: [(&str, &str); 3] = [("30 min", "30m"), ("2 h", "2h"), ("8 h", "8h")];
+pub const DURATIONS: [(&str, &str); 3] = [("30 min", "30m"), ("2 h", "2h"), ("8 h", "8h")];
 
 /// What a click turns on when the relay is off: the same default as
 /// `leitung an` without `--dauer`.
@@ -29,7 +29,7 @@ const CLICK_DURATION: &str = "30m";
 /// What a click on the relay triggers.
 ///
 /// The enum exists so the decision can be tested without a running harness:
-/// `step` decides, `Kern::umschalten` carries it out.
+/// `step` decides, `Control::toggle` carries it out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     /// `leitung an --dauer <duration>`
@@ -43,14 +43,14 @@ enum Step {
 /// One place for both: the left click switches, and the checkbox in the menu
 /// does the same. Two places would be two chances to decide differently.
 ///
-/// `None` means: do not switch. That holds for `Wissen::Unbekannt`: a click
+/// `None` means: do not switch. That holds for `Knowledge::Unknown`: a click
 /// that does the opposite of what was wanted for lack of an answer would be
 /// the next complaint.
-fn step(wissen: &Wissen) -> Option<Step> {
-    match wissen {
-        Wissen::Unbekannt => None,
-        Wissen::Da(s) if s.an => Some(Step::Off),
-        // `Wissen::Da` with the relay off, and `Wissen::Fehler`. Treating an
+fn step(knowledge: &Knowledge) -> Option<Step> {
+    match knowledge {
+        Knowledge::Unknown => None,
+        Knowledge::Known(s) if s.on => Some(Step::Off),
+        // `Knowledge::Known` with the relay off, and `Knowledge::Error`. Treating an
         // unreadable harness status like "off" is the checkbox's existing
         // behaviour and was deliberately not changed together with the click;
         // it is a decision of its own.
@@ -65,46 +65,46 @@ static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 pub enum Signal {
     /// An action is done: read again right away instead of waiting for the
     /// next tick.
-    Wecken,
+    Wake,
     /// "Quit tray" was clicked.
-    Ende,
+    End,
     /// An item was chosen in our own menu window.
     ///
     /// The window is a separate process; it writes the action to `stdout`
     /// and exits. A thread in the tray waits for it and sends it here, **not**
-    /// to the D-Bus thread, because nobody holds the `Kern` there any more
+    /// to the D-Bus thread, because nobody holds the `Control` there any more
     /// when the click arrives.
-    Gewaehlt(crate::menue::Aktion),
+    Selected(crate::menu::Action),
 }
 
-pub struct Kern {
-    pub wissen: Wissen,
+pub struct Control {
+    pub knowledge: Knowledge,
     /// What the last action reported, if it failed.
-    pub letzter_fehler: Option<String>,
+    pub last_error: Option<String>,
     signal: mpsc::Sender<Signal>,
 }
 
-impl Kern {
-    pub fn neu(signal: mpsc::Sender<Signal>) -> Self {
+impl Control {
+    pub fn new(signal: mpsc::Sender<Signal>) -> Self {
         Self {
-            wissen: Wissen::Unbekannt,
-            letzter_fehler: None,
+            knowledge: Knowledge::Unknown,
+            last_error: None,
             signal,
         }
     }
 
-    pub fn ansicht(&self) -> Ansicht {
-        ansicht(&self.wissen, now())
+    pub fn view(&self) -> View {
+        view(&self.knowledge, now())
     }
 
     /// Is the relay running right now?
-    pub fn an(&self) -> bool {
-        matches!(&self.wissen, Wissen::Da(s) if s.an)
+    pub fn on(&self) -> bool {
+        matches!(&self.knowledge, Knowledge::Known(s) if s.on)
     }
 
     /// Do we have an answer at all?
-    pub fn weiss_etwas(&self) -> bool {
-        !matches!(self.wissen, Wissen::Unbekannt)
+    pub fn knows_something(&self) -> bool {
+        !matches!(self.knowledge, Knowledge::Unknown)
     }
 
     /// The fault case: the switch is off, but a process is still running.
@@ -114,22 +114,22 @@ impl Kern {
     /// for it: the harness accepts the call while idle, lets the relay hang
     /// up by itself and only kills the process if it does not react within
     /// eight seconds.
-    pub fn aufraeumen_noetig(&self) -> bool {
-        matches!(&self.wissen, Wissen::Da(s) if !s.an && s.prozess.is_some())
+    pub fn needs_cleanup(&self) -> bool {
+        matches!(&self.knowledge, Knowledge::Known(s) if !s.on && s.process.is_some())
     }
 
-    pub fn protokoll(&self) -> Option<String> {
-        match &self.wissen {
-            Wissen::Da(s) => s.protokoll.clone(),
+    pub fn log(&self) -> Option<String> {
+        match &self.knowledge {
+            Knowledge::Known(s) => s.log.clone(),
             _ => None,
         }
     }
 
-    pub fn einschalten(&mut self, duration: &str) {
+    pub fn switch_on(&mut self, duration: &str) {
         self.run(&["leitung", "an", "--dauer", duration]);
     }
 
-    pub fn ausschalten(&mut self) {
+    pub fn switch_off(&mut self) {
         self.run(&["leitung", "aus"]);
     }
 
@@ -146,17 +146,17 @@ impl Kern {
     ///
     /// Without an answer nothing is switched; the decision is in `step` so
     /// click and checkbox share it.
-    pub fn umschalten(&mut self) {
-        match step(&self.wissen) {
-            Some(Step::Off) => self.ausschalten(),
-            Some(Step::On(duration)) => self.einschalten(duration),
+    pub fn toggle(&mut self) {
+        match step(&self.knowledge) {
+            Some(Step::Off) => self.switch_off(),
+            Some(Step::On(duration)) => self.switch_on(duration),
             None => {}
         }
     }
 
     fn open_log(&self) {
-        if let Some(path) = self.protokoll() {
-            harness::oeffnen(&path);
+        if let Some(path) = self.log() {
+            harness::open(&path);
         }
     }
 
@@ -165,9 +165,9 @@ impl Kern {
     /// `None` means: not connected, or a harness that does not send the field
     /// yet (older version). Both are the same case for us: we do not know the
     /// address and do not make one up.
-    pub fn instanz_adresse(&self) -> Option<String> {
-        match &self.wissen {
-            Wissen::Da(s) => s.verbindung.clone().flatten().and_then(|v| v.basis),
+    pub fn instance_address(&self) -> Option<String> {
+        match &self.knowledge {
+            Knowledge::Known(s) => s.connection.clone().flatten().and_then(|v| v.basis),
             _ => None,
         }
     }
@@ -181,13 +181,13 @@ impl Kern {
     /// Without a known address nothing happens and the item is greyed out: a
     /// made-up URL would be worse than a click that does nothing.
     fn open_brain(&self) {
-        if let Some(address) = self.instanz_adresse() {
-            harness::oeffnen(&address);
+        if let Some(address) = self.instance_address() {
+            harness::open(&address);
         }
     }
 
-    pub fn beenden(&self) {
-        let _ = self.signal.send(Signal::Ende);
+    pub fn end(&self) {
+        let _ = self.signal.send(Signal::End);
     }
 
     /// Carry out an action from the menu, whichever menu sent it.
@@ -196,45 +196,45 @@ impl Kern {
     /// items: our window on the left click and the bar's on the right click.
     /// A second place deciding what "Open AI Brain" means would be the place
     /// where they drift apart.
-    pub fn tun(&mut self, action: &crate::menue::Aktion) {
-        use crate::menue::Aktion;
+    pub fn perform(&mut self, action: &crate::menu::Action) {
+        use crate::menu::Action;
 
         match action {
-            Aktion::Umschalten => self.umschalten(),
-            Aktion::An(duration) => self.einschalten(duration),
-            Aktion::Aus => self.ausschalten(),
-            Aktion::Brain => self.open_brain(),
-            Aktion::Protokoll => self.open_log(),
-            Aktion::Beenden => self.beenden(),
+            Action::Toggle => self.toggle(),
+            Action::On(duration) => self.switch_on(duration),
+            Action::Off => self.switch_off(),
+            Action::Brain => self.open_brain(),
+            Action::Log => self.open_log(),
+            Action::Quit => self.end(),
         }
     }
 
     /// A second end of the signal channel, for the thread that waits for the
     /// menu window.
-    pub fn signalweg(&self) -> mpsc::Sender<Signal> {
+    pub fn signal_sender(&self) -> mpsc::Sender<Signal> {
         self.signal.clone()
     }
 
     /// Calls the harness in the background: `leitung aus` waits up to 8 s for
     /// the hang-up, and the menu must not hang that long.
     fn run(&mut self, args: &[&str]) {
-        self.letzter_fehler = None;
+        self.last_error = None;
 
         let args: Vec<String> = args.iter().map(std::string::ToString::to_string).collect();
         let signal = self.signal.clone();
 
         std::thread::spawn(move || {
-            if let Err(reason) = harness::rufen(&args) {
+            if let Err(reason) = harness::call(&args) {
                 LAST_ERROR.lock().map(|mut f| *f = Some(reason)).ok();
             }
 
-            let _ = signal.send(Signal::Wecken);
+            let _ = signal.send(Signal::Wake);
         });
     }
 }
 
 /// Fetch the last action's error (and take it away).
-pub fn fehler_abholen() -> Option<String> {
+pub fn take_error() -> Option<String> {
     LAST_ERROR.lock().ok().and_then(|mut f| f.take())
 }
 
@@ -245,7 +245,7 @@ pub fn fehler_abholen() -> Option<String> {
 /// silently does nothing is exactly the complaint this started with. This way
 /// the reason shows in the menu at the next tick, in the bar's menu, which
 /// still works in that case.
-pub fn fehler_melden(reason: String) {
+pub fn report_error(reason: String) {
     LAST_ERROR.lock().map(|mut f| *f = Some(reason)).ok();
 }
 
@@ -258,12 +258,12 @@ fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ansicht::Status;
+    use crate::view::Status;
 
-    fn kern(wissen: Wissen) -> (Kern, mpsc::Receiver<Signal>) {
+    fn control(knowledge: Knowledge) -> (Control, mpsc::Receiver<Signal>) {
         let (tx, rx) = mpsc::channel();
-        let mut k = Kern::neu(tx);
-        k.wissen = wissen;
+        let mut k = Control::new(tx);
+        k.knowledge = knowledge;
         (k, rx)
     }
 
@@ -274,77 +274,77 @@ mod tests {
     /// opens some URL out of ignorance would be worse than a greyed-out one.
     #[test]
     fn the_ai_brain_address_is_not_made_up() {
-        use crate::ansicht::Verbindung;
+        use crate::view::Connection;
 
         // Harness too old: the field is missing.
-        let (k, _rx) = kern(Wissen::Da(Status::default()));
-        assert_eq!(k.instanz_adresse(), None);
+        let (k, _rx) = control(Knowledge::Known(Status::default()));
+        assert_eq!(k.instance_address(), None);
 
         // The harness knows the field and says: no credentials stored.
-        let (k, _rx) = kern(Wissen::Da(Status {
-            verbindung: Some(None),
+        let (k, _rx) = control(Knowledge::Known(Status {
+            connection: Some(None),
             ..Status::default()
         }));
-        assert_eq!(k.instanz_adresse(), None);
+        assert_eq!(k.instance_address(), None);
 
         // Connected, but without `basis` (older harness).
-        let (k, _rx) = kern(Wissen::Da(Status {
-            verbindung: Some(Some(Verbindung {
-                instanz: "AI Brain".into(),
-                geraet: "laptop".into(),
+        let (k, _rx) = control(Knowledge::Known(Status {
+            connection: Some(Some(Connection {
+                instance: "AI Brain".into(),
+                device: "laptop".into(),
                 basis: None,
             })),
             ..Status::default()
         }));
-        assert_eq!(k.instanz_adresse(), None);
+        assert_eq!(k.instance_address(), None);
 
         // And the normal case.
-        let (k, _rx) = kern(Wissen::Da(Status {
-            verbindung: Some(Some(Verbindung {
-                instanz: "AI Brain".into(),
-                geraet: "laptop".into(),
+        let (k, _rx) = control(Knowledge::Known(Status {
+            connection: Some(Some(Connection {
+                instance: "AI Brain".into(),
+                device: "laptop".into(),
                 basis: Some("https://brain.example.com".into()),
             })),
             ..Status::default()
         }));
         assert_eq!(
-            k.instanz_adresse().as_deref(),
+            k.instance_address().as_deref(),
             Some("https://brain.example.com")
         );
 
         // Without an answer nothing at all: the click stays silent.
-        let (k, _rx) = kern(Wissen::Unbekannt);
-        assert_eq!(k.instanz_adresse(), None);
+        let (k, _rx) = control(Knowledge::Unknown);
+        assert_eq!(k.instance_address(), None);
     }
 
     #[test]
     fn without_an_answer_nothing_is_switched() {
-        let (mut k, _rx) = kern(Wissen::Unbekannt);
-        k.umschalten();
+        let (mut k, _rx) = control(Knowledge::Unknown);
+        k.toggle();
 
         // No call, so no error and no wake-up either; checked through the
         // state that `run` touches first.
-        assert!(k.letzter_fehler.is_none());
-        assert!(!k.weiss_etwas());
+        assert!(k.last_error.is_none());
+        assert!(!k.knows_something());
     }
 
     #[test]
     fn an_recognises_the_switch() {
-        let (k, _rx) = kern(Wissen::Da(Status {
-            an: true,
+        let (k, _rx) = control(Knowledge::Known(Status {
+            on: true,
             ..Default::default()
         }));
 
-        assert!(k.an());
-        assert!(k.weiss_etwas());
+        assert!(k.on());
+        assert!(k.knows_something());
     }
 
     #[test]
     fn quitting_sends_the_end() {
-        let (k, rx) = kern(Wissen::Unbekannt);
-        k.beenden();
+        let (k, rx) = control(Knowledge::Unknown);
+        k.end();
 
-        assert!(matches!(rx.try_recv(), Ok(Signal::Ende)));
+        assert!(matches!(rx.try_recv(), Ok(Signal::End)));
     }
 
     // ## The click logic, four probes
@@ -352,7 +352,7 @@ mod tests {
     // The left click on the icon is the main way to switch, and on a running
     // machine it can only be checked by hand, because someone has to click an
     // icon in a bar. So the decision is a pure function next to it and is
-    // tested here, in all four states `Wissen` knows.
+    // tested here, in all four states `Knowledge` knows.
 
     /// Without an answer the click does not switch.
     ///
@@ -361,52 +361,52 @@ mod tests {
     /// of what was wanted.
     #[test]
     fn without_an_answer_the_click_decides_nothing() {
-        assert_eq!(step(&Wissen::Unbekannt), None);
+        assert_eq!(step(&Knowledge::Unknown), None);
     }
 
     /// Relay off → on, for 30 minutes.
     #[test]
     fn off_becomes_on_for_thirty_minutes() {
-        let wissen = Wissen::Da(Status {
-            an: false,
+        let knowledge = Knowledge::Known(Status {
+            on: false,
             ..Status::default()
         });
 
-        assert_eq!(step(&wissen), Some(Step::On("30m")));
+        assert_eq!(step(&knowledge), Some(Step::On("30m")));
     }
 
     /// Relay on → off.
     #[test]
     fn on_becomes_off() {
-        let wissen = Wissen::Da(Status {
-            an: true,
+        let knowledge = Knowledge::Known(Status {
+            on: true,
             ..Status::default()
         });
 
-        assert_eq!(step(&wissen), Some(Step::Off));
+        assert_eq!(step(&knowledge), Some(Step::Off));
     }
 
     /// An unreadable status counts as "off": recorded, not intended.
     ///
-    /// `Wissen::Fehler` means the harness did not answer or answered
+    /// `Knowledge::Error` means the harness did not answer or answered
     /// unreadably. So we do NOT know whether the relay runs, and still the
     /// click switches on. That is the checkbox's existing behaviour
-    /// (`weiss_etwas()` is true for `Fehler`), kept unchanged: a rework of the
+    /// (`knows_something()` is true for `Error`), kept unchanged: a rework of the
     /// click is not the place to change a second decision on the side.
     ///
     /// This probe is here so the spot is named and nobody runs into it later
     /// as an accident. Reported as a bug.
     #[test]
     fn an_unreadable_status_counts_as_off() {
-        let wissen = Wissen::Fehler("Harness silent".into());
+        let knowledge = Knowledge::Error("Harness silent".into());
 
-        assert_eq!(step(&wissen), Some(Step::On("30m")));
+        assert_eq!(step(&knowledge), Some(Step::On("30m")));
 
         // And it is the same state in which the checkbox is clickable: the
         // two provably decide alike.
-        let (k, _rx) = kern(Wissen::Fehler("Harness silent".into()));
-        assert!(k.weiss_etwas());
-        assert!(!k.an());
+        let (k, _rx) = control(Knowledge::Error("Harness silent".into()));
+        assert!(k.knows_something());
+        assert!(!k.on());
     }
 
     /// The fault case switches on, it does not clean up; that is what the
@@ -418,19 +418,19 @@ mod tests {
     /// click, and it cannot mean both.
     #[test]
     fn in_the_fault_case_the_click_switches_on_and_does_not_clean_up() {
-        let wissen = Wissen::Da(Status {
-            an: false,
-            prozess: Some(4711),
+        let knowledge = Knowledge::Known(Status {
+            on: false,
+            process: Some(4711),
             ..Status::default()
         });
 
-        assert_eq!(step(&wissen), Some(Step::On("30m")));
+        assert_eq!(step(&knowledge), Some(Step::On("30m")));
 
-        let (k, _rx) = kern(Wissen::Da(Status {
-            an: false,
-            prozess: Some(4711),
+        let (k, _rx) = control(Knowledge::Known(Status {
+            on: false,
+            process: Some(4711),
             ..Status::default()
         }));
-        assert!(k.aufraeumen_noetig());
+        assert!(k.needs_cleanup());
     }
 }

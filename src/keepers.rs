@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config;
 use crate::mcp;
-use crate::nachricht::flagge;
+use crate::message::flag;
 
 /// Largest file that is mirrored. AI Brain has the same limit
 /// (`ImkerDatei::GRENZE_BYTES`); it is here only to skip and name a file that
@@ -56,7 +56,7 @@ struct RemoteFile {
 }
 
 /// `imker <abgleichen|holen|beendet> …`
-pub fn fuehren(args: &[String]) -> Result<(), String> {
+pub fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("abgleichen") => sync(&args[1..]),
         Some("holen") => fetch(&args[1..]),
@@ -76,13 +76,13 @@ fn address(
     args: &[String],
     with_folder: bool,
 ) -> Result<(String, String, Option<PathBuf>), String> {
-    let machine = flagge(args, "--rechner")
+    let machine = flag(args, "--rechner")
         .map(|(w, _)| w)
         .ok_or("`--machine` is missing.")?;
-    let name = flagge(args, "--name")
+    let name = flag(args, "--name")
         .map(|(w, _)| w)
         .ok_or("`--name` is missing.")?;
-    let folder = flagge(args, "--ordner").map(|(w, _)| PathBuf::from(w));
+    let folder = flag(args, "--ordner").map(|(w, _)| PathBuf::from(w));
 
     if with_folder && folder.is_none() {
         return Err("`--folder` is missing.".to_string());

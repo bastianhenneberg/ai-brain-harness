@@ -31,7 +31,7 @@
 //! comparison runs against its own value — never across the language border.
 
 use crate::config::{self, Connection};
-use crate::mcp_eintraege::{self, Lage};
+use crate::mcp_entries::{self, Situation};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -153,7 +153,7 @@ struct SyncedItem {
 /// An MCP server and how it stands in each place.
 struct McpPlan {
     item: ManifestItem,
-    definition: mcp_eintraege::Definition,
+    definition: mcp_entries::Definition,
     places: Vec<McpPlace>,
 }
 
@@ -164,7 +164,7 @@ struct McpPlace {
     path: Option<PathBuf>,
     present: Option<serde_json::Value>,
     wanted: serde_json::Value,
-    situation: Lage,
+    situation: Situation,
 }
 
 /// What to do with an entry.
@@ -273,10 +273,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     if !options.prune
         && (!surplus.is_empty() || mcp_removable > 0)
-        && crate::frage::darf_fragen(options.consented)
+        && crate::prompt::may_ask(options.consented)
     {
         println!();
-        options.prune = crate::frage::ja_nein(
+        options.prune = crate::prompt::yes_no(
             &format!(
                 "Remove {} entries that are no longer chosen?",
                 surplus.len() + mcp_removable
@@ -514,8 +514,8 @@ fn plan_mcp(
     let mcp_known = state.items.keys().any(|k| k.starts_with("mcp/"));
     let mcp_in_manifest = manifest.items.iter().any(|i| i.kind == "mcp");
 
-    let chosen: Option<crate::select::Auswahl> = if mcp_known || mcp_in_manifest {
-        match crate::select::ausdruecklich_gewaehlt(connection, token) {
+    let chosen: Option<crate::select::Selection> = if mcp_known || mcp_in_manifest {
+        match crate::select::explicitly_chosen(connection, token) {
             Ok(list) => Some(list),
             Err(err) => {
                 eprintln!("Cannot fetch this machine's choice — MCP servers stay untouched: {err}");
@@ -523,17 +523,17 @@ fn plan_mcp(
             }
         }
     } else {
-        Some(crate::select::Auswahl::leer())
+        Some(crate::select::Selection::empty())
     };
 
-    let browser = mcp_eintraege::browser_finden();
-    let claude_configs = mcp_eintraege::claude_konfigurationen(
-        &crate::config::heimat()?,
+    let browser = mcp_entries::browser_finden();
+    let claude_configs = mcp_entries::claude_configs(
+        &crate::config::home_dir()?,
         std::env::var_os("CLAUDE_CONFIG_DIR")
             .map(PathBuf::from)
             .as_deref(),
     );
-    let codex_present = mcp_eintraege::codex_vorhanden();
+    let codex_present = mcp_entries::codex_present();
 
     let mut plan: Vec<McpPlan> = Vec::new();
     let mut not_chosen: Vec<ManifestItem> = Vec::new();
@@ -543,7 +543,7 @@ fn plan_mcp(
         // Exact kind: a skill with the same name does not choose the server.
         let explicit = chosen
             .as_ref()
-            .is_some_and(|g| g.enthaelt("mcp", &item.slug));
+            .is_some_and(|g| g.contains("mcp", &item.slug));
 
         if !explicit {
             not_chosen.push(item.clone());
@@ -552,7 +552,7 @@ fn plan_mcp(
 
         let definition =
             match fetch_bundle_raw(connection, token, &item.kind, &item.slug).and_then(|b| {
-                mcp_eintraege::definition_lesen(&b).map_err(|e| format!("mcp/{}: {e}", item.slug))
+                mcp_entries::read_definition(&b).map_err(|e| format!("mcp/{}: {e}", item.slug))
             }) {
                 Ok(d) => d,
                 Err(err) => {
@@ -586,7 +586,7 @@ fn plan_mcp(
         for place in plan
             .places
             .iter()
-            .filter(|o| o.situation == Lage::Uebernommen)
+            .filter(|o| o.situation == Situation::Adopted)
         {
             if let Some(present) = &place.present {
                 record_state(state, &plan.item, &place.key, present);
@@ -616,7 +616,7 @@ fn plan_mcp(
 /// How one chosen MCP server stands in every Claude config and in Codex.
 fn mcp_places(
     item: &ManifestItem,
-    definition: &mcp_eintraege::Definition,
+    definition: &mcp_entries::Definition,
     state: &SyncState,
     claude_configs: &[PathBuf],
     codex_present: bool,
@@ -628,13 +628,13 @@ fn mcp_places(
 
     let mut places: Vec<McpPlace> = Vec::new();
 
-    if definition.fuer_claude() {
-        let wanted = definition.claude_eintrag(browser);
+    if definition.for_claude() {
+        let wanted = definition.claude_entry(browser);
 
         for path in claude_configs {
             let place = path.to_string_lossy().to_string();
-            let present = mcp_eintraege::claude_lesen(path, &item.slug)?;
-            let situation = mcp_eintraege::urteilen(
+            let present = mcp_entries::claude_read(path, &item.slug)?;
+            let situation = mcp_entries::judge(
                 present.as_ref(),
                 &wanted,
                 known.and_then(|b| b.places.get(&place)).map(String::as_str),
@@ -651,20 +651,20 @@ fn mcp_places(
         }
     }
 
-    if definition.fuer_codex() && codex_present {
-        let wanted = definition.codex_eintrag(browser);
-        let present = mcp_eintraege::codex_lesen(&item.slug)?;
-        let situation = mcp_eintraege::urteilen(
+    if definition.for_codex() && codex_present {
+        let wanted = definition.codex_entry(browser);
+        let present = mcp_entries::codex_read(&item.slug)?;
+        let situation = mcp_entries::judge(
             present.as_ref(),
             &wanted,
             known
-                .and_then(|b| b.places.get(mcp_eintraege::CODEX))
+                .and_then(|b| b.places.get(mcp_entries::CODEX))
                 .map(String::as_str),
             remote_same,
         );
 
         places.push(McpPlace {
-            key: mcp_eintraege::CODEX.to_string(),
+            key: mcp_entries::CODEX.to_string(),
             path: None,
             present,
             wanted,
@@ -681,7 +681,7 @@ fn mcp_places(
 fn plan_surplus_mcp(
     manifest: &Manifest,
     state: &SyncState,
-    chosen: &crate::select::Auswahl,
+    chosen: &crate::select::Selection,
     codex_present: bool,
 ) -> Result<Vec<(String, McpPlaces)>, String> {
     let mut surplus: Vec<(String, McpPlaces)> = Vec::new();
@@ -689,7 +689,7 @@ fn plan_surplus_mcp(
     let active: BTreeSet<String> = manifest
         .items
         .iter()
-        .filter(|i| i.kind == "mcp" && chosen.enthaelt("mcp", &i.slug))
+        .filter(|i| i.kind == "mcp" && chosen.contains("mcp", &i.slug))
         .map(|i| format!("mcp/{}", i.slug))
         .collect();
 
@@ -702,21 +702,21 @@ fn plan_surplus_mcp(
         let mut removable: McpPlaces = Vec::new();
 
         for (place, hash) in &known.places {
-            let (present, path) = if place == mcp_eintraege::CODEX {
+            let (present, path) = if place == mcp_entries::CODEX {
                 if !codex_present {
                     continue;
                 }
-                (mcp_eintraege::codex_lesen(slug)?, None)
+                (mcp_entries::codex_read(slug)?, None)
             } else {
                 let path = PathBuf::from(place);
-                (mcp_eintraege::claude_lesen(&path, slug)?, Some(path))
+                (mcp_entries::claude_read(&path, slug)?, Some(path))
             };
 
             if present.is_none() {
                 continue;
             }
 
-            if mcp_eintraege::entfernbar(present.as_ref(), hash) {
+            if mcp_entries::removable(present.as_ref(), hash) {
                 removable.push((place.clone(), path));
             } else {
                 println!();
@@ -818,7 +818,7 @@ fn confirm_apply(
     surplus: &[(String, PathBuf)],
     mcp: &McpRun,
 ) -> Result<bool, String> {
-    if !options.apply && crate::frage::darf_fragen(options.consented) {
+    if !options.apply && crate::prompt::may_ask(options.consented) {
         let has_work = plan.iter().any(|(_, v, _)| {
             matches!(
                 v,
@@ -830,14 +830,17 @@ fn confirm_apply(
                 p.places.iter().any(|o| {
                     matches!(
                         o.situation,
-                        Lage::Neu | Lage::Aktualisiert | Lage::Konflikt | Lage::Fremd
+                        Situation::New
+                            | Situation::Updated
+                            | Situation::Conflict
+                            | Situation::Foreign
                     )
                 })
             });
 
         if has_work {
             println!();
-            options.apply = crate::frage::ja_nein("Apply?", false)?;
+            options.apply = crate::prompt::yes_no("Apply?", false)?;
         }
     }
 
@@ -863,7 +866,7 @@ fn apply_files(
 
         // Disputed, no --force, and nobody to ask: leave it. When in doubt,
         // touch nothing — that default does no harm.
-        if disputed && !options.force && !crate::frage::darf_fragen(options.consented) {
+        if disputed && !options.force && !crate::prompt::may_ask(options.consented) {
             tally.skipped += 1;
             continue;
         }
@@ -935,14 +938,14 @@ fn apply_mcp(
         let disputed: Vec<&McpPlace> = plan
             .places
             .iter()
-            .filter(|o| matches!(o.situation, Lage::Konflikt | Lage::Fremd))
+            .filter(|o| matches!(o.situation, Situation::Conflict | Situation::Foreign))
             .collect();
 
         let write_disputed = if disputed.is_empty() {
             false
         } else if options.force {
             true
-        } else if !crate::frage::darf_fragen(options.consented) {
+        } else if !crate::prompt::may_ask(options.consented) {
             false
         } else {
             decide_mcp(plan, &disputed)?
@@ -950,36 +953,27 @@ fn apply_mcp(
 
         for place in &plan.places {
             let write = match place.situation {
-                Lage::Neu | Lage::Aktualisiert => true,
-                Lage::Konflikt | Lage::Fremd => write_disputed,
+                Situation::New | Situation::Updated => true,
+                Situation::Conflict | Situation::Foreign => write_disputed,
                 _ => false,
             };
 
             if !write {
-                if matches!(place.situation, Lage::Konflikt | Lage::Fremd) {
+                if matches!(place.situation, Situation::Conflict | Situation::Foreign) {
                     tally.skipped += 1;
                 }
                 continue;
             }
 
             let result = if let Some(path) = &place.path {
-                mcp_eintraege::claude_schreiben(
-                    path,
-                    &plan.item.slug,
-                    Some(&place.wanted),
-                    backed_up,
-                )
+                mcp_entries::claude_write(path, &plan.item.slug, Some(&place.wanted), backed_up)
             } else {
                 // Codex has no file we could back up — so the old entry is
                 // stored next to the backups.
                 if let Some(old) = &place.present {
                     backup_codex_entry(&plan.item.slug, old)?;
                 }
-                mcp_eintraege::codex_schreiben(
-                    &plan.item.slug,
-                    &plan.definition,
-                    mcp.browser.as_deref(),
-                )
+                mcp_entries::codex_write(&plan.item.slug, &plan.definition, mcp.browser.as_deref())
             };
 
             match result {
@@ -988,8 +982,8 @@ fn apply_mcp(
                     // itself, and only what is really there is a valid
                     // reference value.
                     let actual = match &place.path {
-                        Some(path) => mcp_eintraege::claude_lesen(path, &plan.item.slug)?,
-                        None => mcp_eintraege::codex_lesen(&plan.item.slug)?,
+                        Some(path) => mcp_entries::claude_read(path, &plan.item.slug)?,
+                        None => mcp_entries::codex_read(&plan.item.slug)?,
                     };
 
                     record_state(
@@ -1041,8 +1035,8 @@ fn prune_mcp(
 
         for (place, path) in removable {
             let result = match path {
-                Some(path) => mcp_eintraege::claude_schreiben(path, slug, None, backed_up),
-                None => mcp_eintraege::codex_entfernen(slug),
+                Some(path) => mcp_entries::claude_write(path, slug, None, backed_up),
+                None => mcp_entries::codex_remove(slug),
             };
 
             match result {
@@ -1114,7 +1108,7 @@ fn decide(
     println!("{} {} — {situation}", item.kind, item.slug);
 
     loop {
-        match crate::frage::auswahl(
+        match crate::prompt::choice(
             "What to do with it?",
             &[
                 ('k', "keep — the local version stays"),
@@ -1263,7 +1257,7 @@ fn record_state(
     entry.remote_checksum.clone_from(&item.checksum);
     entry
         .places
-        .insert(place.to_string(), mcp_eintraege::eintrag_hash(value));
+        .insert(place.to_string(), mcp_entries::entry_hash(value));
 }
 
 /// Puts a Codex entry that is about to be replaced into the backups.
@@ -1292,7 +1286,7 @@ fn decide_mcp(plan: &McpPlan, disputed: &[&McpPlace]) -> Result<bool, String> {
     );
 
     loop {
-        match crate::frage::auswahl(
+        match crate::prompt::choice(
             "What to do with it?",
             &[
                 ('k', "keep — the local entries stay"),
@@ -1331,18 +1325,18 @@ fn report_mcp(plan: &[McpPlan], not_chosen: &[ManifestItem]) {
         .flat_map(|p| {
             p.places
                 .iter()
-                .filter(|o| o.situation != Lage::Unveraendert)
+                .filter(|o| o.situation != Situation::Unchanged)
                 .map(move |o| {
                     let situation = match o.situation {
-                        Lage::Neu => "new",
-                        Lage::Aktualisiert => "updated",
-                        Lage::LokalGeaendert => "changed here — stays",
-                        Lage::Konflikt => "conflict — not touched without --force",
-                        Lage::Fremd => {
+                        Situation::New => "new",
+                        Situation::Updated => "updated",
+                        Situation::ChangedLocally => "changed here — stays",
+                        Situation::Conflict => "conflict — not touched without --force",
+                        Situation::Foreign => {
                             "foreign entry with the same name — not touched without --force"
                         }
-                        Lage::Uebernommen => "was right already",
-                        Lage::Unveraendert => "unchanged",
+                        Situation::Adopted => "was right already",
+                        Situation::Unchanged => "unchanged",
                     };
                     (format!("{} in {}", p.item.slug, o.key), situation)
                 })
@@ -1363,7 +1357,7 @@ fn report_mcp(plan: &[McpPlan], not_chosen: &[ManifestItem]) {
         .map(|p| {
             p.places
                 .iter()
-                .filter(|o| o.situation == Lage::Unveraendert)
+                .filter(|o| o.situation == Situation::Unchanged)
                 .count()
         })
         .sum();
@@ -1624,8 +1618,8 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> R
 
 fn claude_dir() -> Result<PathBuf, String> {
     // Claude Code puts its `.claude` in the home directory on Windows too —
-    // not in %APPDATA%. Hence `heimat()` here and not `config_dir()`.
-    Ok(crate::config::heimat()?.join(".claude"))
+    // not in %APPDATA%. Hence `home_dir()` here and not `config_dir()`.
+    Ok(crate::config::home_dir()?.join(".claude"))
 }
 
 /// Where overwritten local versions go.

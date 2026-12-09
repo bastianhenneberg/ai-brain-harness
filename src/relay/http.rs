@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::prozess::Abort;
+use super::process::Abort;
 use super::HTTP_TIMEOUT;
 use crate::config::Connection;
 use crate::mcp;
@@ -110,7 +110,7 @@ pub(super) fn request_with_timeout(
         return match answer {
             Ok(a) => Ok(a.into_string().unwrap_or_default()),
             Err(ureq::Error::Status(401, _)) if attempt == 0 => {
-                mcp::token_verwerfen();
+                mcp::discard_token();
                 continue;
             }
             Err(ureq::Error::Status(403, a)) => Err(HttpError::Forbidden(reason(a))),

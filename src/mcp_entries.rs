@@ -67,11 +67,11 @@ fn all_targets() -> Vec<String> {
 }
 
 impl Definition {
-    pub fn fuer_claude(&self) -> bool {
+    pub fn for_claude(&self) -> bool {
         self.targets.iter().any(|t| t == "claude")
     }
 
-    pub fn fuer_codex(&self) -> bool {
+    pub fn for_codex(&self) -> bool {
         self.targets.iter().any(|t| t == "codex")
     }
 
@@ -90,7 +90,7 @@ impl Definition {
     }
 
     /// The entry for `mcpServers.<slug>` in a Claude configuration.
-    pub fn claude_eintrag(&self, browser: Option<&Path>) -> serde_json::Value {
+    pub fn claude_entry(&self, browser: Option<&Path>) -> serde_json::Value {
         serde_json::json!({
             "type": "stdio",
             "command": self.command,
@@ -101,7 +101,7 @@ impl Definition {
 
     /// The same in the shape `codex mcp get --json` returns it — only the
     /// parts the harness sets itself.
-    pub fn codex_eintrag(&self, browser: Option<&Path>) -> serde_json::Value {
+    pub fn codex_entry(&self, browser: Option<&Path>) -> serde_json::Value {
         serde_json::json!({
             "command": self.command,
             "args": self.args_for(browser),
@@ -117,7 +117,7 @@ impl Definition {
 /// are not rebuilt here. Only when it is missing (older instance) is the file
 /// `mcp.json` read from `files`. Without `command` it is no server, and
 /// nothing is registered.
-pub fn definition_lesen(bundle: &serde_json::Value) -> Result<Definition, String> {
+pub fn read_definition(bundle: &serde_json::Value) -> Result<Definition, String> {
     let raw =
         find_content(bundle).ok_or_else(|| "the entry holds no server definition".to_string())?;
 
@@ -239,7 +239,7 @@ fn fixed_browser_locations() -> Vec<PathBuf> {
 /// The one in the home directory always belongs — even if it does not exist
 /// yet, since `configure` creates it too. The others only if they exist
 /// already: an account that does not exist gets no invented configuration.
-pub fn claude_konfigurationen(home: &Path, config_dir: Option<&Path>) -> Vec<PathBuf> {
+pub fn claude_configs(home: &Path, config_dir: Option<&Path>) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = vec![home.join(".claude.json")];
 
     if let Some(dir) = config_dir {
@@ -277,7 +277,7 @@ pub fn claude_konfigurationen(home: &Path, config_dir: Option<&Path>) -> Vec<Pat
 }
 
 /// The entry `mcpServers.<name>` of a configuration, if there is one.
-pub fn claude_lesen(path: &Path, name: &str) -> Result<Option<serde_json::Value>, String> {
+pub fn claude_read(path: &Path, name: &str) -> Result<Option<serde_json::Value>, String> {
     if !path.exists() {
         return Ok(None);
     }
@@ -293,7 +293,7 @@ pub fn claude_lesen(path: &Path, name: &str) -> Result<Option<serde_json::Value>
 /// entries. Hence: one backup next to it per run, touch only the one key,
 /// write through a temporary file. A half-written JSON there costs the user
 /// their whole configuration.
-pub fn claude_schreiben(
+pub fn claude_write(
     path: &Path,
     name: &str,
     entry: Option<&serde_json::Value>,
@@ -386,7 +386,7 @@ fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
 
 // ------------------------------------------------------------------ Codex ----
 
-pub fn codex_vorhanden() -> bool {
+pub fn codex_present() -> bool {
     let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
@@ -394,11 +394,11 @@ pub fn codex_vorhanden() -> bool {
     std::env::split_paths(&path).any(|v| v.join("codex").is_file() || v.join("codex.exe").is_file())
 }
 
-/// The Codex entry in the shape of [`Definition::codex_eintrag`].
+/// The Codex entry in the shape of [`Definition::codex_entry`].
 ///
 /// `None` if there is none. An error only if Codex cannot be called — an
 /// unknown name is the normal case.
-pub fn codex_lesen(name: &str) -> Result<Option<serde_json::Value>, String> {
+pub fn codex_read(name: &str) -> Result<Option<serde_json::Value>, String> {
     let output = std::process::Command::new("codex")
         .args(["mcp", "get", name, "--json"])
         .output()
@@ -408,7 +408,7 @@ pub fn codex_lesen(name: &str) -> Result<Option<serde_json::Value>, String> {
         return Ok(None);
     }
 
-    let value = json_ab_erster_klammer(&output.stdout)
+    let value = json_from_first_brace(&output.stdout)
         .map_err(|e| format!("codex mcp get {name} returned no JSON: {e}"))?;
 
     Ok(Some(normalize_codex(&value)))
@@ -427,9 +427,7 @@ pub fn codex_lesen(name: &str) -> Result<Option<serde_json::Value>, String> {
 /// read-back stumble over the same mise line and report "written, but not
 /// found again" although the entry was right. A version that knows only half
 /// the shape reads like one that covers the case.
-pub(crate) fn json_ab_erster_klammer(
-    stdout: &[u8],
-) -> Result<serde_json::Value, serde_json::Error> {
+pub(crate) fn json_from_first_brace(stdout: &[u8]) -> Result<serde_json::Value, serde_json::Error> {
     let text = String::from_utf8_lossy(stdout);
     let mut start = 0;
 
@@ -463,7 +461,7 @@ pub fn normalize_codex(value: &serde_json::Value) -> serde_json::Value {
     })
 }
 
-pub fn codex_schreiben(
+pub fn codex_write(
     name: &str,
     definition: &Definition,
     browser: Option<&Path>,
@@ -498,7 +496,7 @@ pub fn codex_schreiben(
     Ok(())
 }
 
-pub fn codex_entfernen(name: &str) -> Result<(), String> {
+pub fn codex_remove(name: &str) -> Result<(), String> {
     let result = std::process::Command::new("codex")
         .args(["mcp", "remove", name])
         .output()
@@ -520,7 +518,7 @@ pub fn codex_entfernen(name: &str) -> Result<(), String> {
 ///
 /// `serde_json` sorts object keys (without `preserve_order`) — so the same
 /// entry always gives the same text, whatever order it had in the file.
-pub fn eintrag_hash(value: &serde_json::Value) -> String {
+pub fn entry_hash(value: &serde_json::Value) -> String {
     let text = serde_json::to_string(value).unwrap_or_default();
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
@@ -529,21 +527,21 @@ pub fn eintrag_hash(value: &serde_json::Value) -> String {
 
 /// How a server stands at ONE place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Lage {
+pub enum Situation {
     /// Not there yet.
-    Neu,
+    New,
     /// The instance has a newer version, nothing was touched here.
-    Aktualisiert,
+    Updated,
     /// Changed here, instance unchanged — stays.
-    LokalGeaendert,
+    ChangedLocally,
     /// Both sides have moved.
-    Konflikt,
+    Conflict,
     /// There, not written by the harness, and different.
-    Fremd,
+    Foreign,
     /// There, not written by the harness — but exactly what is wanted.
-    Uebernommen,
+    Adopted,
     /// The same.
-    Unveraendert,
+    Unchanged,
 }
 
 /// The verdict for one place.
@@ -552,34 +550,34 @@ pub enum Lage {
 /// * `wanted` — what the harness would write today
 /// * `known` — own hash from the last write, if there was one
 /// * `remote_same` — has the instance NOT moved since the last write?
-pub fn urteilen(
+pub fn judge(
     present: Option<&serde_json::Value>,
     wanted: &serde_json::Value,
     known: Option<&str>,
     remote_same: bool,
-) -> Lage {
+) -> Situation {
     let Some(present) = present else {
-        return Lage::Neu;
+        return Situation::New;
     };
 
     let exactly = present == wanted;
 
     match known {
-        None if exactly => Lage::Uebernommen,
-        None => Lage::Fremd,
+        None if exactly => Situation::Adopted,
+        None => Situation::Foreign,
         Some(hash) => {
-            let local_same = eintrag_hash(present) == hash;
+            let local_same = entry_hash(present) == hash;
 
             match (remote_same, local_same) {
-                (true, true) => Lage::Unveraendert,
+                (true, true) => Situation::Unchanged,
                 // Whatever moved, if the result is exactly what is wanted,
                 // only the state is caught up — otherwise every run compares
                 // again. Even without the instance moving, what is wanted can
                 // change here, say because the browser was only now installed.
-                _ if exactly => Lage::Uebernommen,
-                (true, false) => Lage::LokalGeaendert,
-                (false, true) => Lage::Aktualisiert,
-                (false, false) => Lage::Konflikt,
+                _ if exactly => Situation::Adopted,
+                (true, false) => Situation::ChangedLocally,
+                (false, true) => Situation::Updated,
+                (false, false) => Situation::Conflict,
             }
         }
     }
@@ -588,8 +586,8 @@ pub fn urteilen(
 /// May an entry that is no longer chosen go away at this place?
 ///
 /// Only if it still stands exactly as the harness wrote it.
-pub fn entfernbar(present: Option<&serde_json::Value>, known: &str) -> bool {
-    present.is_some_and(|v| eintrag_hash(v) == known)
+pub fn removable(present: Option<&serde_json::Value>, known: &str) -> bool {
+    present.is_some_and(|v| entry_hash(v) == known)
 }
 
 #[cfg(test)]
@@ -598,13 +596,13 @@ mod tests {
     fn codex_json_after_mise_line() {
         let stdout =
             b"mise ~/.config/mise/config.toml tools: codex@0.160.1\n{\n  \"name\": \"x\"\n}\n";
-        let value = json_ab_erster_klammer(stdout).unwrap();
+        let value = json_from_first_brace(stdout).unwrap();
         assert_eq!(value["name"], "x");
     }
 
     #[test]
     fn codex_json_without_preamble() {
-        let value = json_ab_erster_klammer(b"{\"name\": \"y\"}").unwrap();
+        let value = json_from_first_brace(b"{\"name\": \"y\"}").unwrap();
         assert_eq!(value["name"], "y");
     }
 
@@ -613,14 +611,14 @@ mod tests {
     #[test]
     fn codex_array_after_mise_line() {
         let stdout = b"mise ~/.config/mise/config.toml tools: codex@0.160.1\n[\n  {\"name\": \"ai-brain\"}\n]\n";
-        let value = json_ab_erster_klammer(stdout).unwrap();
+        let value = json_from_first_brace(stdout).unwrap();
 
         assert_eq!(value[0]["name"], "ai-brain");
     }
 
     #[test]
     fn codex_array_without_preamble() {
-        let value = json_ab_erster_klammer(b"[{\"name\": \"z\"}]").unwrap();
+        let value = json_from_first_brace(b"[{\"name\": \"z\"}]").unwrap();
 
         assert_eq!(value[0]["name"], "z");
     }
@@ -723,36 +721,36 @@ mod tests {
                 "browser_flag": "--executablePath",
             },
         });
-        let d = definition_lesen(&bundle).unwrap();
+        let d = read_definition(&bundle).unwrap();
         assert_eq!(d.command, "npx", "the key `mcp` wins over the file");
         assert_eq!(d.browser_flag.as_deref(), Some("--executablePath"));
 
         // browser_flag: null from the instance means: no browser.
         let without = serde_json::json!({ "mcp": { "command": "npx", "args": [], "env": {}, "targets": ["claude"], "browser_flag": null } });
-        assert_eq!(definition_lesen(&without).unwrap().browser_flag, None);
+        assert_eq!(read_definition(&without).unwrap().browser_flag, None);
 
         // Older instance without `mcp`: the file, defaults applied here.
         let file_only = serde_json::json!({
             "files": [{ "path": "mcp.json", "content": "{\"command\":\"npx\"}" }],
         });
-        let d = definition_lesen(&file_only).unwrap();
+        let d = read_definition(&file_only).unwrap();
         assert_eq!(d.targets, all_targets(), "without a value both apply");
 
         let as_file = serde_json::json!({
             "checksum": "x",
             "files": [{ "path": "server.json", "content": "{\"command\":\"npx\",\"targets\":[\"claude\"]}" }],
         });
-        let d = definition_lesen(&as_file).unwrap();
-        assert!(d.fuer_claude());
-        assert!(!d.fuer_codex());
+        let d = read_definition(&as_file).unwrap();
+        assert!(d.for_claude());
+        assert!(!d.for_codex());
 
         // No command, no server.
-        assert!(definition_lesen(&serde_json::json!({ "mcp": { "args": [] } })).is_err());
-        assert!(definition_lesen(
+        assert!(read_definition(&serde_json::json!({ "mcp": { "args": [] } })).is_err());
+        assert!(read_definition(
             &serde_json::json!({ "files": [{ "path": "mcp.json", "content": "not json" }] })
         )
         .is_err());
-        assert!(definition_lesen(&serde_json::json!({ "files": [] })).is_err());
+        assert!(read_definition(&serde_json::json!({ "files": [] })).is_err());
     }
 
     #[test]
@@ -767,7 +765,7 @@ mod tests {
         fs::write(accounts.join("team/.claude.json"), "{}").unwrap();
 
         // $CLAUDE_CONFIG_DIR points at an account — must not count twice.
-        let paths = claude_konfigurationen(&home, Some(&accounts.join("alice")));
+        let paths = claude_configs(&home, Some(&accounts.join("alice")));
 
         // Home first (even while it is missing), then $CLAUDE_CONFIG_DIR,
         // then the other accounts. The empty account gets nothing invented.
@@ -797,11 +795,11 @@ mod tests {
         fs::write(&a, serde_json::to_string_pretty(&foreign_a).unwrap()).unwrap();
         fs::write(&b, "{\"oauthAccount\":{\"emailAddress\":\"x@y\"}}").unwrap();
 
-        let entry = playwright().claude_eintrag(Some(Path::new("/usr/bin/chromium")));
+        let entry = playwright().claude_entry(Some(Path::new("/usr/bin/chromium")));
         let mut backed_up = BTreeSet::new();
 
         for path in [&a, &b] {
-            claude_schreiben(path, "playwright", Some(&entry), &mut backed_up).unwrap();
+            claude_write(path, "playwright", Some(&entry), &mut backed_up).unwrap();
         }
 
         let after_a: serde_json::Value =
@@ -825,16 +823,16 @@ mod tests {
         assert_eq!(backup, foreign_a);
 
         // A second write in the same run does not overwrite the backup.
-        claude_schreiben(&a, "zweiter", Some(&entry), &mut backed_up).unwrap();
+        claude_write(&a, "zweiter", Some(&entry), &mut backed_up).unwrap();
         let backup: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(backup_path(&a)).unwrap()).unwrap();
         assert_eq!(backup, foreign_a);
 
         // Removing takes exactly the one key.
-        claude_schreiben(&a, "playwright", None, &mut backed_up).unwrap();
-        assert_eq!(claude_lesen(&a, "playwright").unwrap(), None);
+        claude_write(&a, "playwright", None, &mut backed_up).unwrap();
+        assert_eq!(claude_read(&a, "playwright").unwrap(), None);
         assert_eq!(
-            claude_lesen(&a, "hermes").unwrap(),
+            claude_read(&a, "hermes").unwrap(),
             Some(foreign_a["mcpServers"]["hermes"].clone())
         );
 
@@ -843,56 +841,59 @@ mod tests {
 
     #[test]
     fn never_overwrites_a_foreign_server_of_the_same_name() {
-        let wanted = playwright().claude_eintrag(None);
+        let wanted = playwright().claude_entry(None);
         let foreign = serde_json::json!({ "type": "stdio", "command": "npx", "args": ["-y", "@playwright/mcp", "--headless"] });
 
         // Never written by us, different: foreign — not replaced silently.
-        assert_eq!(urteilen(Some(&foreign), &wanted, None, true), Lage::Fremd);
+        assert_eq!(
+            judge(Some(&foreign), &wanted, None, true),
+            Situation::Foreign
+        );
 
         // Never written by us, but exactly what is wanted: adopt.
         assert_eq!(
-            urteilen(Some(&wanted), &wanted, None, true),
-            Lage::Uebernommen
+            judge(Some(&wanted), &wanted, None, true),
+            Situation::Adopted
         );
 
         // Written by us, changed here, instance still: stays.
-        let own = eintrag_hash(&wanted);
+        let own = entry_hash(&wanted);
         assert_eq!(
-            urteilen(Some(&foreign), &wanted, Some(&own), true),
-            Lage::LokalGeaendert
+            judge(Some(&foreign), &wanted, Some(&own), true),
+            Situation::ChangedLocally
         );
 
         // Written by us, changed here, instance moved: conflict.
-        let newer = playwright().claude_eintrag(Some(Path::new("/usr/bin/chromium")));
+        let newer = playwright().claude_entry(Some(Path::new("/usr/bin/chromium")));
         assert_eq!(
-            urteilen(Some(&foreign), &newer, Some(&own), false),
-            Lage::Konflikt
+            judge(Some(&foreign), &newer, Some(&own), false),
+            Situation::Conflict
         );
 
         // Written by us, unchanged, instance moved: update.
         assert_eq!(
-            urteilen(Some(&wanted), &newer, Some(&own), false),
-            Lage::Aktualisiert
+            judge(Some(&wanted), &newer, Some(&own), false),
+            Situation::Updated
         );
 
-        assert_eq!(urteilen(None, &wanted, Some(&own), true), Lage::Neu);
+        assert_eq!(judge(None, &wanted, Some(&own), true), Situation::New);
         assert_eq!(
-            urteilen(Some(&wanted), &wanted, Some(&own), true),
-            Lage::Unveraendert
+            judge(Some(&wanted), &wanted, Some(&own), true),
+            Situation::Unchanged
         );
     }
 
     #[test]
     fn removes_only_own_unchanged_entries() {
-        let own = playwright().claude_eintrag(None);
-        let hash = eintrag_hash(&own);
+        let own = playwright().claude_entry(None);
+        let hash = entry_hash(&own);
 
-        assert!(entfernbar(Some(&own), &hash));
+        assert!(removable(Some(&own), &hash));
 
         let changed =
             serde_json::json!({ "type": "stdio", "command": "npx", "args": ["--headless"] });
-        assert!(!entfernbar(Some(&changed), &hash), "changed here — stays");
-        assert!(!entfernbar(None, &hash), "gone already — nothing to do");
+        assert!(!removable(Some(&changed), &hash), "changed here — stays");
+        assert!(!removable(None, &hash), "gone already — nothing to do");
     }
 
     #[test]
@@ -909,6 +910,6 @@ mod tests {
             },
         });
 
-        assert_eq!(normalize_codex(&codex), playwright().codex_eintrag(None));
+        assert_eq!(normalize_codex(&codex), playwright().codex_entry(None));
     }
 }

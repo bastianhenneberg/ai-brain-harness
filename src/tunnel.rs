@@ -157,7 +157,7 @@ fn user_id() -> u32 {
 /// (user name, key, port) hang on the **name** in `~/.ssh/config` — so the name
 /// is looked up instead of using the IP.
 fn ssh_name_for(address: &str) -> String {
-    let Ok(home) = config::heimat() else {
+    let Ok(home) = config::home_dir() else {
         return address.to_string();
     };
 
@@ -252,7 +252,7 @@ fn operator(request: &Request) -> Result<(String, String), String> {
 /// So first the name this machine registered under in imkr; that is the name
 /// the others use. Only then the hostname.
 fn own_name() -> String {
-    if let Ok(home) = config::heimat() {
+    if let Ok(home) = config::home_dir() {
         let path = std::env::var("IMKR_CONFIG")
             .map_or_else(|_| home.join(".config/imkr/config.toml"), PathBuf::from);
 
@@ -347,7 +347,7 @@ fn parse_imkr(raw: &str) -> Option<(String, Option<String>)> {
 // ---------------------------------------------------------------------------
 
 fn cache() -> Result<PathBuf, String> {
-    let path = config::heimat()?.join(".cache");
+    let path = config::home_dir()?.join(".cache");
 
     std::fs::create_dir_all(&path).map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
 
@@ -399,13 +399,14 @@ fn is_running(port: u16, what: &str) -> bool {
 
 /// What `status` includes about the tunnel in its answer.
 #[derive(serde::Serialize)]
-pub struct TunnelKurz {
+pub struct TunnelSummary {
     pub port: u16,
     pub browser: bool,
     pub ssh: bool,
     /// `laeuft` (running), `halb` (only one half up) or `aus` (off). The
     /// status view compares these words.
-    pub grund: &'static str,
+    #[serde(rename = "grund")]
+    pub state: &'static str,
 }
 
 /// The tunnel's state — from the markers, without knocking on the port.
@@ -415,16 +416,16 @@ pub struct TunnelKurz {
 /// costs a connection with a two-second timeout — in a view that is read every
 /// 30 seconds. Whoever wants to know exactly calls `tunnel status`; it shows
 /// both side by side.
-pub fn kurzstand() -> TunnelKurz {
+pub fn summary() -> TunnelSummary {
     let port = DEFAULT_PORT;
     let browser = is_running(port, "browser");
     let ssh = is_running(port, "ssh");
 
-    TunnelKurz {
+    TunnelSummary {
         port,
         browser,
         ssh,
-        grund: match (browser, ssh) {
+        state: match (browser, ssh) {
             (true, true) => "laeuft",
             (false, false) => "aus",
             _ => "halb",
@@ -1054,7 +1055,7 @@ fn parse_args(args: &[String]) -> Result<Request, String> {
     Ok(request)
 }
 
-pub fn verwalten(args: &[String]) -> Result<(), String> {
+pub fn manage(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print!("{HELP}");
         return Ok(());
@@ -1133,7 +1134,7 @@ fn target_from(
 /// `rechner.rs` does not fit here: it separates reading from changing, but
 /// opening your own browser on your own machine is no privilege escalation —
 /// it is exactly what the human is asking for.
-pub fn werkzeuge() -> Vec<serde_json::Value> {
+pub fn tools() -> Vec<serde_json::Value> {
     let from = serde_json::json!({
         "type": "string",
         "description": "Which machine the human sits at (e.g. laptop, desktop). \
@@ -1187,7 +1188,7 @@ pub fn werkzeuge() -> Vec<serde_json::Value> {
 }
 
 /// Serve a tool call — `None` when it is not ours.
-pub fn fuer_mcp(name: &str, args: &serde_json::Value) -> Option<Result<String, String>> {
+pub fn for_mcp(name: &str, args: &serde_json::Value) -> Option<Result<String, String>> {
     let action = match name {
         "tunnel-start" => Action::Start,
         "tunnel-status" => Action::Status,
@@ -1440,13 +1441,13 @@ mod tests {
         assert!(rule.contains("--cdp 9222 --pin-tab tab new"));
         assert!(rule.contains("Never close --all"));
 
-        let start = werkzeuge()[0]["description"].as_str().unwrap().to_string();
+        let start = tools()[0]["description"].as_str().unwrap().to_string();
         assert!(start.contains("tab you opened yourself"));
     }
 
     #[test]
     fn the_three_tools_exist_and_are_marked_correctly() {
-        let tools = werkzeuge();
+        let tools = tools();
         let names: Vec<&str> = tools.iter().map(|x| x["name"].as_str().unwrap()).collect();
 
         assert_eq!(names, vec!["tunnel-start", "tunnel-status", "tunnel-stop"]);
@@ -1460,7 +1461,7 @@ mod tests {
 
     #[test]
     fn every_tool_has_a_schema() {
-        for x in werkzeuge() {
+        for x in tools() {
             assert_eq!(x["inputSchema"]["type"], "object", "{}", x["name"]);
             assert!(
                 x["description"].as_str().unwrap().len() > 40,
@@ -1474,9 +1475,9 @@ mod tests {
     fn foreign_tool_names_are_not_ours() {
         // The proxy asks us on EVERY tools/call. Claiming too much here would
         // swallow the instance's tools.
-        assert!(fuer_mcp("list-tasks-tool", &serde_json::json!({})).is_none());
-        assert!(fuer_mcp("tunnel", &serde_json::json!({})).is_none());
-        assert!(fuer_mcp("", &serde_json::json!({})).is_none());
+        assert!(for_mcp("list-tasks-tool", &serde_json::json!({})).is_none());
+        assert!(for_mcp("tunnel", &serde_json::json!({})).is_none());
+        assert!(for_mcp("", &serde_json::json!({})).is_none());
     }
 
     #[test]

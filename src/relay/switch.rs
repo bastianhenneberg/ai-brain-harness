@@ -258,16 +258,16 @@ mod tests {
     fn row_1_veto_beats_everything() {
         let now = 1_000_000;
 
-        for datei in [
+        for file in [
             r#"{"bis":0,"auto":false,"veto":true}"#,
             r#"{"bis":1001800,"auto":false,"veto":true}"#,
             r#"{"bis":0,"auto":true,"veto":true}"#,
             r#"{"bis":1001800,"auto":true,"veto":true}"#,
         ] {
-            let state = switch_state(Some(datei), now);
+            let state = switch_state(Some(file), now);
 
-            assert_eq!(state, SwitchState::Veto, "{datei}");
-            assert!(!state.is_on(), "{datei}");
+            assert_eq!(state, SwitchState::Veto, "{file}");
+            assert!(!state.is_on(), "{file}");
         }
     }
 

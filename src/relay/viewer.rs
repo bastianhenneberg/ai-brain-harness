@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::eingabe::SendRequest;
 use super::http::{request, HttpError};
+use super::input::SendRequest;
 use super::log;
-use super::schalter::{set_auto, state_now, store_path, switch_is_on, SwitchState};
-use super::zustand::{set_relay_grants, RELAY_STATE};
+use super::state::{set_relay_grants, RELAY_STATE};
+use super::switch::{set_auto, state_now, store_path, switch_is_on, SwitchState};
 use crate::config::Connection;
 
 // The AI Brain side's contract.

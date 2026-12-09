@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::ansicht::{Status, Wissen};
+use crate::view::{Knowledge, Status};
 
 #[cfg(windows)]
 pub const BIN_NAME: &str = "ai-brain-harness.exe";
@@ -91,7 +91,7 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 /// Calls the harness and returns its output.
-pub fn rufen(args: &[String]) -> Result<String, String> {
+pub fn call(args: &[String]) -> Result<String, String> {
     let path = found();
 
     let output = Command::new(&path)
@@ -114,13 +114,15 @@ pub fn rufen(args: &[String]) -> Result<String, String> {
 }
 
 /// Read the state.
-pub fn abfragen() -> Wissen {
-    match rufen(&["leitung".into(), "status".into(), "--json".into()]) {
+pub fn query() -> Knowledge {
+    match call(&["leitung".into(), "status".into(), "--json".into()]) {
         Ok(text) => match serde_json::from_str::<Status>(text.trim()) {
-            Ok(s) => Wissen::Da(s),
-            Err(_) => Wissen::Fehler("Harness too old: does not know `relay status --json`".into()),
+            Ok(s) => Knowledge::Known(s),
+            Err(_) => {
+                Knowledge::Error("Harness too old: does not know `relay status --json`".into())
+            }
         },
-        Err(reason) => Wissen::Fehler(reason),
+        Err(reason) => Knowledge::Error(reason),
     }
 }
 
@@ -129,8 +131,8 @@ pub fn abfragen() -> Wissen {
 /// The platform switch lives in `ai-brain-plattform`, shared with the
 /// harness. What stays here is that a failed call does not matter to the
 /// tray: a log that does not open is annoying and nothing more.
-pub fn oeffnen(path: &str) {
-    let _ = ai_brain_plattform::oeffnen::jetzt(path);
+pub fn open(path: &str) {
+    let _ = ai_brain_plattform::open::now(path);
 }
 
 #[cfg(test)]

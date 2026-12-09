@@ -23,43 +23,43 @@
 //! that renews tokens, the connection would be dead after an hour. That is
 //! why the harness is more than a setup program.
 
+mod account;
 mod agent;
-mod anbieter;
-mod anzeige;
-mod aufgaben;
-mod auftrag;
+mod agent_loop;
 mod chat;
+mod chat_screen;
 mod cli_names;
+mod computer;
 mod config;
-mod dauerauftrag;
 mod devstack;
 mod discovery;
-mod einrichten;
-mod erinnerungen;
-mod frage;
-mod freigabe;
-mod imker;
+mod display;
+mod grant;
 mod imkr;
-mod konto;
-mod leitung;
-mod maske;
+mod job;
+mod keepers;
 mod mcp;
-mod mcp_eintraege;
-mod meldung;
-mod nachricht;
-mod neustart;
+mod mcp_entries;
+mod memories;
+mod message;
+mod notice;
 mod pairing;
+mod prompt;
+mod provider;
 mod pusher;
-mod rechner;
-mod register;
-mod schleife;
+mod relay;
+mod restart;
+mod routine;
+mod runs;
+mod scheduler;
 mod select;
-mod sitzung;
-mod stand;
+mod session;
+mod setup;
+mod status;
 mod sync;
-mod taktgeber;
+mod tasks;
 mod tunnel;
-mod verbrauch;
+mod usage;
 
 use std::process::ExitCode;
 
@@ -197,7 +197,7 @@ fn configure_tools() -> Result<(), String> {
     // Unlike in the setup wizard, the build-directory guard aborts here:
     // writing entries IS the whole point of this command. Carrying on and
     // doing nothing would be the worse answer.
-    config::riegel_bauverzeichnis()?;
+    config::guard_build_dir()?;
 
     // Check first that a connection exists at all: otherwise we would write
     // an MCP entry that fails right at startup.
@@ -207,7 +207,7 @@ fn configure_tools() -> Result<(), String> {
     println!("Device   : {}", connection.device_name);
     println!();
 
-    let (path, removed) = config::write_claude_config_mit_bericht()?;
+    let (path, removed) = config::write_claude_config_with_report()?;
     println!("Claude Code : {}", path.display());
 
     // What was removed must be said. An entry that disappears without a word
@@ -219,19 +219,19 @@ fn configure_tools() -> Result<(), String> {
     // Read back instead of assumed: both tools replace an existing entry
     // silently, so "created" was simply wrong on the second run.
     match config::write_codex_config()? {
-        Some(state) => println!("Codex       : {}", state.wort()),
+        Some(state) => println!("Codex       : {}", state.word()),
         None => println!("Codex       : not installed, skipped"),
     }
 
     match config::write_pi_config()? {
-        Some(state) => println!("pi          : {}", state.wort()),
+        Some(state) => println!("pi          : {}", state.word()),
         None => println!("pi          : not installed, skipped"),
     }
 
     // Last, and not by taste: `imkr account sync` copies the mcpServers FROM
     // `~/.claude.json` into the accounts. Called before writing, it would
     // copy the old state.
-    match config::imkr_konten_versorgen()? {
+    match config::provision_imkr_accounts()? {
         Some(_) => println!("imkr accounts: supplied via \"imkr account sync\""),
         None => println!("imkr accounts: imkr not installed, skipped"),
     }
@@ -248,46 +248,46 @@ fn main() -> ExitCode {
     // Before anything else: move over the store of the old name. It sits
     // here and not in `config_dir()` because that is a pure path function —
     // a side effect there would fire in every test.
-    config::uebernimm_alte_ablage();
+    config::adopt_old_store();
 
     let result = match args.first().map(String::as_str) {
         Some("connect") => pairing::connect(&args[1..]),
-        Some("einrichten") => einrichten::verwalten(&args[1..]),
+        Some("einrichten") => setup::manage(&args[1..]),
         Some("mcp") => mcp::serve(),
-        Some("rechner-mcp") => rechner::serve(),
+        Some("rechner-mcp") => computer::serve(),
         Some("sync") => sync::run(&args[1..]),
         Some("select") => select::run(&args[1..]),
         Some("publish") => sync::publish(&args[1..]),
-        Some("agent") => agent::starten(&args[1..]),
-        Some("freigabe") => freigabe::verwalten(&args[1..]),
+        Some("agent") => agent::start(&args[1..]),
+        Some("freigabe") => grant::manage(&args[1..]),
         // The own screen is the default; `--durchreichen` hands the terminal
         // straight to the tool, as it used to.
         Some("chat" | "maske") => {
             if args[1..].iter().any(|a| a == "--durchreichen") {
-                chat::starten(&args[1..])
+                chat::start(&args[1..])
             } else {
-                maske::starten(&args[1..])
+                chat_screen::start(&args[1..])
             }
         }
-        Some("agents") => register::anzeigen(&args[1..]),
-        Some("aufgaben") => aufgaben::anzeigen(&args[1..]),
-        Some("daueraufgaben") => dauerauftrag::anzeigen(&args[1..]),
-        Some("taktgeber") => taktgeber::verwalten(&args[1..]),
-        Some("schleife") => schleife::verwalten(&args[1..]),
-        Some("verbrauch") => verbrauch::verwalten(&args[1..]),
-        Some("tunnel") => tunnel::verwalten(&args[1..]),
-        Some("devstack") => devstack::verwalten(&args[1..]),
-        Some("leitung") => leitung::verwalten(&args[1..]),
-        Some("erinnerungen") => erinnerungen::abgleichen(&args[1..]),
-        Some("auftraege") => auftrag::anzeigen(&args[1..]),
-        Some("auftrag") => auftrag::annehmen(&args[1..]),
-        Some("auftrag-melden") => auftrag::nachmelden(&args[1..]),
-        Some("nachricht") => nachricht::fuehren(&args[1..]),
-        Some("meldung") => meldung::fuehren(&args[1..]),
-        Some("imker") => imker::fuehren(&args[1..]),
-        Some("logs") => register::protokoll_zeigen(&args[1..]),
-        Some("stop") => register::stoppen(&args[1..]),
-        Some("status") => stand::zeigen(&args[1..]),
+        Some("agents") => runs::show(&args[1..]),
+        Some("aufgaben") => tasks::show(&args[1..]),
+        Some("daueraufgaben") => routine::show(&args[1..]),
+        Some("taktgeber") => scheduler::manage(&args[1..]),
+        Some("schleife") => agent_loop::manage(&args[1..]),
+        Some("verbrauch") => usage::manage(&args[1..]),
+        Some("tunnel") => tunnel::manage(&args[1..]),
+        Some("devstack") => devstack::manage(&args[1..]),
+        Some("leitung") => relay::manage(&args[1..]),
+        Some("erinnerungen") => memories::reconcile(&args[1..]),
+        Some("auftraege") => job::show(&args[1..]),
+        Some("auftrag") => job::accept(&args[1..]),
+        Some("auftrag-melden") => job::report_result(&args[1..]),
+        Some("nachricht") => message::run(&args[1..]),
+        Some("meldung") => notice::run(&args[1..]),
+        Some("imker") => keepers::run(&args[1..]),
+        Some("logs") => runs::show_log(&args[1..]),
+        Some("stop") => runs::stop(&args[1..]),
+        Some("status") => status::show(&args[1..]),
         Some("configure" | "configure-claude") => configure_tools(),
         Some("disconnect") => config::disconnect(),
         Some("--help" | "-h" | "help") | None => {

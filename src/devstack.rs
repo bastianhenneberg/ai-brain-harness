@@ -37,7 +37,7 @@ Log in to the stack afterwards without a password (on the instance's machine):
 ";
 
 /// `devstack status|start|stop|list [project]`
-pub fn verwalten(args: &[String]) -> Result<(), String> {
+pub fn manage(args: &[String]) -> Result<(), String> {
     let command = match args.first().map(String::as_str) {
         Some("--help" | "-h" | "help") | None => {
             print!("{HELP}");
@@ -85,7 +85,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::verwalten;
+    use super::manage;
 
     fn w(parts: &[&str]) -> Vec<String> {
         parts.iter().map(ToString::to_string).collect()
@@ -95,12 +95,12 @@ mod tests {
     fn no_command_prints_help_not_an_error() {
         // A bare call must not end as a failure: it is the question "what
         // can this do?".
-        assert!(verwalten(&[]).is_ok());
+        assert!(manage(&[]).is_ok());
     }
 
     #[test]
     fn unknown_command_shows_help() {
-        let err = verwalten(&w(&["neustarten"])).unwrap_err();
+        let err = manage(&w(&["neustarten"])).unwrap_err();
 
         assert!(err.contains("Unknown: devstack neustarten"), "{err}");
         assert!(err.contains("list"), "the help belongs with it: {err}");
@@ -110,7 +110,7 @@ mod tests {
     fn start_without_project_asks_instead_of_starting() {
         // More important than the message: NO call goes out here. `start`
         // without a project must not guess.
-        let err = verwalten(&w(&["start"])).unwrap_err();
+        let err = manage(&w(&["start"])).unwrap_err();
 
         assert!(err.contains("needs a project"), "{err}");
         assert!(err.contains("example-project"), "{err}");
@@ -120,7 +120,7 @@ mod tests {
     fn an_option_is_not_taken_as_project() {
         // Otherwise it would say "no codebase --jso found", an answer to the
         // wrong question.
-        let err = verwalten(&w(&["status", "--json"])).unwrap_err();
+        let err = manage(&w(&["status", "--json"])).unwrap_err();
 
         assert!(err.contains("needs a project"), "{err}");
     }

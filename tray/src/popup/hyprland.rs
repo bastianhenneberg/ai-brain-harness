@@ -6,7 +6,7 @@
 //! | [`zeigerstelle`] | where the pointer is, output-local |
 //! | [`rundung`] | `decoration:rounding` — Omarchy's `Style.cornerRadius` |
 //! | [`aussenluft`] | `general:gaps_out` halved — Omarchy's `Style.gapsOut` |
-//! | the bar | the layer surface whose icon was clicked ([`Stelle::leiste`]) |
+//! | the bar | the layer surface whose icon was clicked ([`Spot::bar`]) |
 //!
 //! The last three make the menu look like Omarchy's own flyouts and hang in
 //! the same place: below the bar, with the same radius and the same gap.
@@ -26,7 +26,7 @@
 //! setup even on the wrong screen.
 //!
 //! So we ask Hyprland itself. That is compositor-specific and therefore stays
-//! **optional**: without the answer, `flaeche::zeigen` keeps waiting for the
+//! **optional**: without the answer, `surface::show` keeps waiting for the
 //! `enter` and finally falls back to the corner. No path relies on this
 //! alone.
 //!
@@ -43,14 +43,14 @@ use std::os::unix::net::UnixStream;
 /// Where the pointer is: output name, the position **on that output**
 /// (logical) — and the bar it is in, if it is in one.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Stelle {
-    pub ausgabe: String,
+pub struct Spot {
+    pub output: String,
     pub x: f64,
     pub y: f64,
     /// The layer surface under the pointer, **output-local** — for a click on
     /// the tray icon, the bar. `None` if there is none (then the call did not
     /// come from a click in the bar, e.g. from a manual test run).
-    pub leiste: Option<Flaeche>,
+    pub bar: Option<LayerArea>,
 }
 
 /// Asks Hyprland where the pointer is — and what lies there.
@@ -65,7 +65,7 @@ pub struct Stelle {
 /// coordinates, but `set_margin` of a layer surface counts from the edge of
 /// its output. Doing both conversions with the same origin in the same place
 /// is the difference between "always right" and "right on the first screen".
-pub fn zeigerstelle() -> Option<Stelle> {
+pub fn pointer_spot() -> Option<Spot> {
     let cursor = query("cursorpos")?;
     let (x, y) = parse_cursorpos(&cursor)?;
 
@@ -76,18 +76,18 @@ pub fn zeigerstelle() -> Option<Stelle> {
     // If this fails the position stays usable — only the alignment to the
     // bar is lost.
     let bar = query("j/layers")
-        .and_then(|json| flaeche_finden(&json, &output, x, y, ow, oh))
-        .map(|f| Flaeche {
+        .and_then(|json| find_layer(&json, &output, x, y, ow, oh))
+        .map(|f| LayerArea {
             x: f.x - mx,
             y: f.y - my,
             ..f
         });
 
-    Some(Stelle {
-        ausgabe: output,
+    Some(Spot {
+        output,
         x: x - mx,
         y: y - my,
-        leiste: bar,
+        bar,
     })
 }
 
@@ -97,16 +97,16 @@ pub fn zeigerstelle() -> Option<Stelle> {
 /// its icon, and `target.height` is the bar height. This is the only way we
 /// know it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Flaeche {
+pub struct LayerArea {
     pub x: f64,
     pub y: f64,
-    pub breite: f64,
-    pub hoehe: f64,
+    pub width: f64,
+    pub height: f64,
 }
 
-impl Flaeche {
+impl LayerArea {
     fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && x < self.x + self.breite && y >= self.y && y < self.y + self.hoehe
+        x >= self.x && x < self.x + self.width && y >= self.y && y < self.y + self.height
     }
 }
 
@@ -116,7 +116,7 @@ impl Flaeche {
 /// That this value **can be 0** is the point: on the test machine it is 0,
 /// so Omarchy's flyouts have square corners. A default of our own like 10 is
 /// then not "nice too" but visibly foreign.
-pub fn rundung() -> Option<f32> {
+pub fn rounding() -> Option<f32> {
     number_from_option(&query("j/getoption decoration:rounding")?, "int")
 }
 
@@ -129,7 +129,7 @@ pub fn rundung() -> Option<f32> {
 ///
 /// `gaps_out` answers as a CSS four-value list ("10 10 10 10"); the first
 /// number counts, as in `applyGapsOutJson`.
-pub fn aussenluft() -> Option<f32> {
+pub fn gaps_out() -> Option<f32> {
     parse_gaps_out(&query("j/getoption general:gaps_out")?)
 }
 
@@ -225,14 +225,14 @@ fn narrow(value: f64) -> f32 {
 /// `j/layers` is keyed by output and below that by level (`levels`), where
 /// the key is a **string** ("0", "2"). The sizes are logical — the same units
 /// `set_margin` counts in.
-fn flaeche_finden(
+fn find_layer(
     json: &str,
     output: &str,
     x: f64,
     y: f64,
     output_width: f64,
     output_height: f64,
-) -> Option<Flaeche> {
+) -> Option<LayerArea> {
     let root: serde_json::Value = serde_json::from_str(json).ok()?;
     let levels = root.get(output)?.get("levels")?.as_object()?;
 
@@ -245,23 +245,23 @@ fn flaeche_finden(
     sorted.sort_by_key(|(level, _)| std::cmp::Reverse(*level));
 
     for (_, list) in sorted {
-        let mut best: Option<Flaeche> = None;
+        let mut best: Option<LayerArea> = None;
 
         for f in list.as_array()? {
             let namespace = f.get("namespace").and_then(serde_json::Value::as_str);
 
-            if namespace.is_some_and(|n| n.starts_with(EIGENER_NAMENSRAUM)) {
+            if namespace.is_some_and(|n| n.starts_with(OWN_NAMESPACE)) {
                 continue;
             }
 
-            let candidate = Flaeche {
+            let candidate = LayerArea {
                 x: f.get("x")?.as_f64()?,
                 y: f.get("y")?.as_f64()?,
-                breite: f.get("w")?.as_f64()?,
-                hoehe: f.get("h")?.as_f64()?,
+                width: f.get("w")?.as_f64()?,
+                height: f.get("h")?.as_f64()?,
             };
 
-            if candidate.breite <= 0.0 || candidate.hoehe <= 0.0 || !candidate.contains(x, y) {
+            if candidate.width <= 0.0 || candidate.height <= 0.0 || !candidate.contains(x, y) {
                 continue;
             }
 
@@ -271,9 +271,9 @@ fn flaeche_finden(
 
             // The smallest match: if two bars overlap within a level, the
             // narrower one is meant.
-            let area = candidate.breite * candidate.hoehe;
+            let area = candidate.width * candidate.height;
 
-            if best.is_none_or(|b| area < b.breite * b.hoehe) {
+            if best.is_none_or(|b| area < b.width * b.height) {
                 best = Some(candidate);
             }
         }
@@ -291,19 +291,19 @@ fn flaeche_finden(
 /// Lives here and not in `flaeche` so this module does not depend on it; the
 /// two constants there (`NAMENSRAUM_KASTEN`, `NAMENSRAUM_FAENGER`) both start
 /// with it, and a test in `flaeche` pins that down.
-pub const EIGENER_NAMENSRAUM: &str = "ai-brain-tray-menue";
+pub const OWN_NAMESPACE: &str = "ai-brain-tray-menue";
 
 /// Is this surface thin enough to be a bar?
 ///
 /// The reasoning is at [`flaeche_finden`]. Here only the number: at most half
 /// the output in **one** of the two directions. Without a known output size
 /// we don't guess but accept — then the level order is the best we have.
-fn is_bar(f: &Flaeche, output_width: f64, output_height: f64) -> bool {
+fn is_bar(f: &LayerArea, output_width: f64, output_height: f64) -> bool {
     if output_width <= 0.0 || output_height <= 0.0 {
         return true;
     }
 
-    f.breite <= output_width / 2.0 || f.hoehe <= output_height / 2.0
+    f.width <= output_width / 2.0 || f.height <= output_height / 2.0
 }
 
 /// One request to the Hyprland socket.
@@ -507,8 +507,8 @@ mod tests {
     /// The logical size of HDMI-A-1 — 3840×2560 at scale 1.25.
     const OUTPUT: (f64, f64) = (3072.0, 2048.0);
 
-    fn search(output: &str, x: f64, y: f64) -> Option<Flaeche> {
-        flaeche_finden(LAYERS, output, x, y, OUTPUT.0, OUTPUT.1)
+    fn search(output: &str, x: f64, y: f64) -> Option<LayerArea> {
+        find_layer(LAYERS, output, x, y, OUTPUT.0, OUTPUT.1)
     }
 
     /// A click in the bar finds the bar.
@@ -516,11 +516,11 @@ mod tests {
     fn a_click_in_the_bar_finds_the_bar() {
         assert_eq!(
             search("HDMI-A-1", 2400.0, 13.0),
-            Some(Flaeche {
+            Some(LayerArea {
                 x: 0.0,
                 y: 0.0,
-                breite: 3072.0,
-                hoehe: 26.0
+                width: 3072.0,
+                height: 26.0
             })
         );
 
@@ -528,11 +528,11 @@ mod tests {
         // converts, not this function.
         assert_eq!(
             search("HEADLESS-1", 3500.0, 10.0),
-            Some(Flaeche {
+            Some(LayerArea {
                 x: 3072.0,
                 y: 0.0,
-                breite: 1536.0,
-                hoehe: 26.0
+                width: 1536.0,
+                height: 26.0
             })
         );
 
@@ -540,13 +540,10 @@ mod tests {
         assert_eq!(search("DP-9", 10.0, 10.0), None);
         assert_eq!(search("HEADLESS-1", 10.0, 10.0), None);
         assert_eq!(
-            flaeche_finden("not json", "HDMI-A-1", 0.0, 0.0, 3072.0, 2048.0),
+            find_layer("not json", "HDMI-A-1", 0.0, 0.0, 3072.0, 2048.0),
             None
         );
-        assert_eq!(
-            flaeche_finden("{}", "HDMI-A-1", 0.0, 0.0, 3072.0, 2048.0),
-            None
-        );
+        assert_eq!(find_layer("{}", "HDMI-A-1", 0.0, 0.0, 3072.0, 2048.0), None);
     }
 
     /// **The measured bug.** A click in the MIDDLE of the screen finds no bar
@@ -577,7 +574,7 @@ mod tests {
           {"x":0,"y":0,"w":3000,"h":26,"namespace":"ai-brain-tray-menue-auffaenger"}
         ]}}}"#;
 
-        assert_eq!(flaeche_finden(json, "M", 100.0, 10.0, 3000.0, 2000.0), None);
+        assert_eq!(find_layer(json, "M", 100.0, 10.0, 3000.0, 2000.0), None);
     }
 
     /// If two bars overlap within one level, the narrower one wins.
@@ -588,9 +585,9 @@ mod tests {
           {"x":0,"y":0,"w":3000,"h":26,"namespace":"bar"}
         ]}}}"#;
 
-        let f = flaeche_finden(json, "M", 100.0, 10.0, 3000.0, 2000.0).expect("match");
+        let f = find_layer(json, "M", 100.0, 10.0, 3000.0, 2000.0).expect("match");
 
-        assert_eq!(f.hoehe, 26.0);
+        assert_eq!(f.height, 26.0);
     }
 
     /// A vertical bar is thin in width.
@@ -600,9 +597,9 @@ mod tests {
           {"x":0,"y":0,"w":28,"h":2000,"namespace":"omarchy-bar"}
         ]}}}"#;
 
-        let f = flaeche_finden(json, "M", 14.0, 1000.0, 3000.0, 2000.0).expect("match");
+        let f = find_layer(json, "M", 14.0, 1000.0, 3000.0, 2000.0).expect("match");
 
-        assert_eq!(f.breite, 28.0);
+        assert_eq!(f.width, 28.0);
     }
 
     /// The logical size of an output is `width/scale`, not `width`.

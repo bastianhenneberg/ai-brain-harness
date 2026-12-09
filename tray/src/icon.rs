@@ -26,15 +26,15 @@
 //! Two statements in one icon, without text. Which colour means what is also
 //! in the menu: the icon is the shortcut, not the only source.
 
-use crate::ansicht::Farbe;
+use crate::view::Color;
 
 /// A drawn icon, RGBA, 8 bits per channel, not premultiplied.
-pub struct Bild {
-    pub kante: u32,
+pub struct Image {
+    pub edge: u32,
     pub rgba: Vec<u8>,
 }
 
-impl Bild {
+impl Image {
     /// The same image as ARGB32 in network byte order, as
     /// `StatusNotifierItem` wants it.
     pub fn argb(&self) -> Vec<u8> {
@@ -68,15 +68,15 @@ const R_HOLE: f32 = 0.26;
     clippy::cast_sign_loss,
     reason = "every channel is clamped to 0..=255 right before the cast"
 )]
-pub fn zeichnen(farbe: Farbe, gefuellt: bool, kante: u32) -> Bild {
-    let (fr, fg, fb) = farbe.rgb();
-    let centre = kante as f32 / 2.0;
-    let k = kante as f32;
+pub fn draw(color: Color, filled: bool, edge: u32) -> Image {
+    let (fr, fg, fb) = color.rgb();
+    let centre = edge as f32 / 2.0;
+    let k = edge as f32;
 
-    let mut rgba = Vec::with_capacity((kante * kante * 4) as usize);
+    let mut rgba = Vec::with_capacity((edge * edge * 4) as usize);
 
-    for y in 0..kante {
-        for x in 0..kante {
+    for y in 0..edge {
+        for x in 0..edge {
             // Sum premultiplied, otherwise an edge with alpha 0 pulls its
             // colour (black) into the mix.
             let mut sum = [0.0f32; 3];
@@ -88,7 +88,7 @@ pub fn zeichnen(farbe: Farbe, gefuellt: bool, kante: u32) -> Bild {
                     let fy = y as f32 + (py as f32 + 0.5) / SAMPLES as f32;
                     let r = ((fx - centre).powi(2) + (fy - centre).powi(2)).sqrt() / k;
 
-                    let (pr, pg, pb, pa) = layer(r, (fr, fg, fb), gefuellt);
+                    let (pr, pg, pb, pa) = layer(r, (fr, fg, fb), filled);
 
                     sum[0] += f32::from(pr) * pa;
                     sum[1] += f32::from(pg) * pa;
@@ -113,7 +113,7 @@ pub fn zeichnen(farbe: Farbe, gefuellt: bool, kante: u32) -> Bild {
         }
     }
 
-    Bild { kante, rgba }
+    Image { edge, rgba }
 }
 
 /// Which colour lies at this distance (fraction of the edge)?
@@ -147,14 +147,14 @@ fn layer(r: f32, colour: (u8, u8, u8), filled: bool) -> (u8, u8, u8, f32) {
 mod tests {
     use super::*;
 
-    fn pixel(b: &Bild, x: u32, y: u32) -> (u8, u8, u8, u8) {
-        let i = ((y * b.kante + x) * 4) as usize;
+    fn pixel(b: &Image, x: u32, y: u32) -> (u8, u8, u8, u8) {
+        let i = ((y * b.edge + x) * 4) as usize;
         (b.rgba[i], b.rgba[i + 1], b.rgba[i + 2], b.rgba[i + 3])
     }
 
     #[test]
     fn size_fits() {
-        let b = zeichnen(Farbe::Blau, false, 22);
+        let b = draw(Color::Blue, false, 22);
         assert_eq!(b.rgba.len(), 22 * 22 * 4);
         assert_eq!(b.argb().len(), 22 * 22 * 4);
     }
@@ -162,8 +162,8 @@ mod tests {
     /// The centre tells on from off: that is all the fill does.
     #[test]
     fn hollow_has_a_hole_filled_does_not() {
-        let hollow = zeichnen(Farbe::Blau, false, 22);
-        let full = zeichnen(Farbe::Gruen, true, 22);
+        let hollow = draw(Color::Blue, false, 22);
+        let full = draw(Color::Green, true, 22);
 
         assert_eq!(pixel(&hollow, 11, 11).3, 0);
         assert_eq!(pixel(&full, 11, 11).3, 255);
@@ -172,7 +172,7 @@ mod tests {
     /// The state colour has to really reach the ring.
     #[test]
     fn the_ring_carries_the_colour() {
-        let b = zeichnen(Farbe::Rot, false, 22);
+        let b = draw(Color::Red, false, 22);
         let (r, g, _, a) = pixel(&b, 11, 4); // distance ≈ 0.32 of the edge
 
         assert_eq!(a, 255);
@@ -188,7 +188,7 @@ mod tests {
     /// fails at the next shift of a radius without anything being broken.
     #[test]
     fn white_rim_and_dark_edge() {
-        let b = zeichnen(Farbe::Blau, true, 44);
+        let b = draw(Color::Blue, true, 44);
         let mut rim = false;
         let mut edge = false;
 
@@ -212,15 +212,15 @@ mod tests {
     /// looks wrong in every bar.
     #[test]
     fn the_corners_stay_empty() {
-        let b = zeichnen(Farbe::Gruen, true, 22);
+        let b = draw(Color::Green, true, 22);
         assert_eq!(pixel(&b, 0, 0).3, 0);
         assert_eq!(pixel(&b, 21, 21).3, 0);
     }
 
     #[test]
     fn argb_reorders_the_channels_correctly() {
-        let b = Bild {
-            kante: 1,
+        let b = Image {
+            edge: 1,
             rgba: vec![1, 2, 3, 4],
         };
 

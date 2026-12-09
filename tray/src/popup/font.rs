@@ -37,7 +37,7 @@ struct Glyph {
     advance: f32,
 }
 
-pub struct Schrift {
+pub struct Typeface {
     font: fontdue::Font,
     /// Font size in **device** pixels, not logical ones.
     size: f32,
@@ -50,9 +50,9 @@ pub struct Schrift {
     descent: f32,
 }
 
-impl Schrift {
+impl Typeface {
     /// Loads the bar's font at `size` (device pixels).
-    pub fn laden(size: f32) -> Result<Self, String> {
+    pub fn load(size: f32) -> Result<Self, String> {
         let path = find_font().ok_or("No font found (fontconfig?).")?;
 
         let bytes = std::fs::read(&path)
@@ -134,7 +134,7 @@ impl Schrift {
     /// check mark. Exactly wrong, and silently wrong.
     ///
     /// So we ask instead of hoping: if the font has the glyph, Omarchy's check
-    /// mark is used; if not, `malen::draw_check` draws two strokes.
+    /// mark is used; if not, `paint::draw_check` draws two strokes.
     /// `lookup_glyph_index` returns 0 for an unassigned character — in every
     /// TrueType font that is the `.notdef` glyph, so also the index you do
     /// NOT want.
@@ -266,8 +266,8 @@ mod tests {
 
     /// On a system without a single font these tests do not run — they say
     /// nothing instead of failing. That is the state of a headless CI runner.
-    fn font() -> Option<Schrift> {
-        Schrift::laden(16.0).ok()
+    fn font() -> Option<Typeface> {
+        Typeface::load(16.0).ok()
     }
 
     #[test]

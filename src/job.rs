@@ -89,17 +89,17 @@ fn fetch(connection: &Connection, take: bool) -> Result<Vec<Dispatch>, String> {
 /// counter would be a second truth, and it drifts as soon as a run aborts
 /// before it could count.
 fn runs_today() -> usize {
-    let Ok(runs) = crate::register::liste() else {
+    let Ok(runs) = crate::runs::list() else {
         return 0;
     };
 
     // Midnight as a Unix second, without a time zone library: a day has 86400
     // seconds, and we need no calendar, only a boundary that resets daily.
-    let day_start = (crate::register::jetzt() / 86_400) * 86_400;
+    let day_start = (crate::runs::now() / 86_400) * 86_400;
 
     runs.iter()
-        .filter(|l| l.gestartet >= day_start)
-        .filter(|l| l.auftrag.as_deref().is_some_and(|a| a.starts_with(MARK)))
+        .filter(|l| l.started >= day_start)
+        .filter(|l| l.job.as_deref().is_some_and(|a| a.starts_with(MARK)))
         .count()
 }
 
@@ -129,7 +129,7 @@ const LIMIT_PER_DAY: usize = 20;
 const _: () = assert!(LIMIT_PER_DAY > 0 && LIMIT_PER_DAY <= 50);
 
 /// `auftraege` — what is waiting?
-pub fn anzeigen(args: &[String]) -> Result<(), String> {
+pub fn show(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--fahren") {
         return run_all(args);
     }
@@ -189,7 +189,7 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
 ///
 /// The job is claimed **before** the start. The other way round, a second run
 /// could claim it in between, and two agents would work on the same task.
-pub fn annehmen(args: &[String]) -> Result<(), String> {
+pub fn accept(args: &[String]) -> Result<(), String> {
     let Some(raw) = args.first() else {
         return Err("Which job? `ai-brain-harness job <number>` (list: `jobs`)".to_string());
     };
@@ -239,7 +239,7 @@ pub fn annehmen(args: &[String]) -> Result<(), String> {
 
     agent_args.extend(args[1..].iter().cloned());
 
-    let outcome = crate::agent::starten(&agent_args);
+    let outcome = crate::agent::start(&agent_args);
 
     // Report back, or the job stays "taken" forever and nobody sees whether
     // it came to anything. Reporting must not swallow the run's outcome: it
@@ -279,7 +279,7 @@ fn report(connection: &Connection, dispatch: u64, status: &str, text: &str) -> R
 /// Exists because reporting can fail after a long run (network gone, token
 /// expired). Without it the job would stay "taken" and the task would hang in
 /// `in_progress`, invisible to every filter.
-pub fn nachmelden(args: &[String]) -> Result<(), String> {
+pub fn report_result(args: &[String]) -> Result<(), String> {
     let (Some(raw), Some(status)) = (args.first(), args.get(1)) else {
         return Err("`ai-brain-harness job-report <number> <completed|failed> [text]`".to_string());
     };
@@ -382,7 +382,7 @@ fn run_all(args: &[String]) -> Result<(), String> {
                 .cloned(),
         );
 
-        match annehmen(&own) {
+        match accept(&own) {
             Ok(()) => ran += 1,
             Err(e) => {
                 failed += 1;

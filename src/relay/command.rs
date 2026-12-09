@@ -4,12 +4,12 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use super::eingabe::{PaneCommand, ReadRequest, SessionsRequest};
 use super::http::{request, HttpError};
-use super::prozess::terminate;
+use super::input::{PaneCommand, ReadRequest, SessionsRequest};
+use super::process::terminate;
 use super::{log, RESULT_LIMIT};
 use crate::config::Connection;
-use crate::imkr::{self, PaneZustand};
+use crate::imkr::{self, PaneState};
 
 /// Cuts to at most `limit` bytes and keeps the END: for a command, that is
 /// where it says what went wrong.
@@ -400,7 +400,7 @@ pub fn sh_quote(text: &str) -> String {
 }
 
 pub(super) fn run_command(command: &PaneCommand) -> (Option<i32>, Vec<u8>, bool) {
-    let is_agent = imkr::zustand(&command.pane) != PaneZustand::Weg;
+    let is_agent = imkr::state(&command.pane) != PaneState::Gone;
     let start = Instant::now();
 
     // imkr run has its own timeout; ours is the bolt behind it, and
@@ -499,8 +499,8 @@ pub(super) fn imkr_with_timeout(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::leitung::eingabe::{parse_input, refused_job, Input, READ_LINES_DEFAULT};
-    use crate::leitung::COMMAND_TIMEOUT_DEFAULT;
+    use crate::relay::input::{parse_input, refused_job, Input, READ_LINES_DEFAULT};
+    use crate::relay::COMMAND_TIMEOUT_DEFAULT;
 
     fn json(s: &str) -> serde_json::Value {
         serde_json::from_str(s).unwrap()

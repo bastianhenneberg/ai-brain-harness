@@ -37,23 +37,23 @@
 //! * **One pane per device.** An event for another pane ends the old one. The
 //!   browser would see two simultaneous taps mixed up.
 
-mod befehl;
-mod buendler;
-mod dienst;
-mod eingabe;
-mod geraet;
+mod admin;
+mod bundler;
+mod command;
+mod control;
+mod device;
 mod http;
-mod prozess;
-mod schalter;
-mod steuerung;
-mod verwaltung;
-mod zuschauer;
-mod zustand;
+mod input;
+mod process;
+mod service;
+mod state;
+mod switch;
+mod viewer;
 
 use std::time::Duration;
 
-pub use dienst::{autostart_ein, stand_wort};
-pub use verwaltung::{reachability, summary, verwalten, Reachability};
+pub use admin::{manage, reachability, summary, Reachability};
+pub use service::{enable_autostart, status_word};
 
 /// The most a whole output payload may weigh (`BLOCK_GRENZE_BYTES` in Brain).
 /// Above that Brain answers 422.

@@ -2,24 +2,24 @@
 //! `ai-brain-plattform`; only WHAT gets started stays here. See there for why
 //! the harness and the tray share them instead of keeping copies.
 
-use ai_brain_plattform::Eintrag;
+use ai_brain_plattform::AutostartEntry;
 
 /// The tray starts itself, without arguments.
-const TRAY: Eintrag = Eintrag {
+const TRAY: AutostartEntry = AutostartEntry {
     label: "de.peppermint.ai-brain-tray",
-    datei: "ai-brain-tray",
+    file: "ai-brain-tray",
     name: "AI Brain",
-    kommentar: "Live relay of the AI Brain Harness",
-    run_wert: "ai-brain-tray",
+    comment: "Live relay of the AI Brain Harness",
+    run_value: "ai-brain-tray",
     args: &[],
 };
 
-pub fn ein() -> Result<(), String> {
-    ai_brain_plattform::autostart::ein(&TRAY)
+pub fn enable() -> Result<(), String> {
+    ai_brain_plattform::autostart::enable(&TRAY)
 }
 
-pub fn aus() -> Result<(), String> {
-    ai_brain_plattform::autostart::aus(&TRAY)
+pub fn disable() -> Result<(), String> {
+    ai_brain_plattform::autostart::disable(&TRAY)
 }
 
 #[cfg(test)]
@@ -31,8 +31,8 @@ mod tests {
     #[test]
     fn the_tray_keeps_its_existing_label() {
         assert_eq!(TRAY.label, "de.peppermint.ai-brain-tray");
-        assert_eq!(TRAY.datei, "ai-brain-tray");
-        assert_eq!(TRAY.run_wert, "ai-brain-tray");
+        assert_eq!(TRAY.file, "ai-brain-tray");
+        assert_eq!(TRAY.run_value, "ai-brain-tray");
         // And no arguments: the tray starts itself.
         assert_eq!(TRAY.args, &[] as &[&str]);
     }

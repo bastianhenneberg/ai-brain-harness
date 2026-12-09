@@ -81,20 +81,20 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
     zwlr_layer_surface_v1::{self, Anchor, KeyboardInteractivity, ZwlrLayerSurfaceV1},
 };
 
-use crate::menue::{Aktion, Eintrag};
+use crate::menu::{Action, Entry};
 
-use super::farben::Stil;
+use super::colors::Style;
+use super::font::Typeface;
 use super::hyprland;
-use super::malen::{Anker, Aufbau};
-use super::schrift::Schrift;
+use super::paint::{Layout, PopupAnchor};
 
 /// The names under which the surfaces show up in `hyprctl layers`.
 ///
 /// Not decoration: this is how it can be proven from the outside THAT the
 /// menu is open — without interpreting a screenshot. The check against a real
 /// Hyprland reads exactly these names.
-pub const NAMENSRAUM_KASTEN: &str = "ai-brain-tray-menue";
-pub const NAMENSRAUM_FAENGER: &str = "ai-brain-tray-menue-auffaenger";
+pub const NAMESPACE_PANEL: &str = "ai-brain-tray-menue";
+pub const NAMESPACE_CATCHER: &str = "ai-brain-tray-menue-auffaenger";
 
 /// How long to wait for `wl_pointer.enter` before the panel opens without a
 /// pointer position.
@@ -197,7 +197,7 @@ struct Panel {
     surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
     viewport: Option<WpViewport>,
-    layout: Aufbau,
+    layout: Layout,
     file: File,
     _pool: WlShmPool,
     buffer: WlBuffer,
@@ -227,16 +227,16 @@ struct State {
     catchers: Vec<Catcher>,
     panel: Option<Panel>,
 
-    entries: Vec<Eintrag>,
-    style: Stil,
-    font: Option<Schrift>,
+    entries: Vec<Entry>,
+    style: Style,
+    font: Option<Typeface>,
 
     /// Which surface is the pointer on, and where on it (logical)?
     pointer: Option<(Role, f64, f64)>,
     /// Which entry is highlighted?
     highlight: Option<usize>,
 
-    chosen: Option<Aktion>,
+    chosen: Option<Action>,
     done: bool,
     error: Option<String>,
 }
@@ -247,7 +247,7 @@ struct State {
 /// back — i.e. "no item chosen". For the tray that is the normal case and no
 /// error: a closed menu is exactly what the user wants to see on the second
 /// click.
-pub fn zeigen(entries: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
+pub fn show(entries: Vec<Entry>) -> Result<Option<Action>, String> {
     let conn = Connection::connect_to_env().map_err(|e| format!("No Wayland connection: {e}"))?;
 
     let mut queue = conn.new_event_queue();
@@ -266,7 +266,7 @@ pub fn zeigen(entries: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
         catchers: Vec::new(),
         panel: None,
         entries,
-        style: Stil::aus_theme(),
+        style: Style::from_theme(),
         font: None,
         pointer: None,
         highlight: None,
@@ -305,10 +305,10 @@ pub fn zeigen(entries: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
     // tray icon it does stand still, it is already there. Way 2 would run
     // into its timeout on every click and then answer wrongly. Whoever has
     // the information should use it.
-    if let Some(spot) = hyprland::zeigerstelle() {
+    if let Some(spot) = hyprland::pointer_spot() {
         trace!(
             "Hyprland: pointer on {} at {},{}",
-            spot.ausgabe,
+            spot.output,
             spot.x,
             spot.y
         );
@@ -326,13 +326,13 @@ pub fn zeigen(entries: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
         let i = state
             .catchers
             .iter()
-            .position(|c| c.name.as_deref() == Some(spot.ausgabe.as_str()));
+            .position(|c| c.name.as_deref() == Some(spot.output.as_str()));
 
         if let Some(i) = i {
-            let anchor = Anker {
-                maus_x: spot.x,
-                maus_y: spot.y,
-                leiste: spot.leiste,
+            let anchor = PopupAnchor {
+                mouse_x: spot.x,
+                mouse_y: spot.y,
+                bar: spot.bar,
             };
 
             if let Err(reason) = state.create_panel(&qh, i, anchor) {
@@ -340,7 +340,7 @@ pub fn zeigen(entries: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
                 return Err(reason);
             }
         } else {
-            trace!("Output {} is not ours — going on with enter", spot.ausgabe);
+            trace!("Output {} is not ours — going on with enter", spot.output);
         }
     }
 
@@ -375,10 +375,10 @@ pub fn zeigen(entries: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
 
         trace!("no pointer found, box into the corner");
 
-        let anchor = Anker {
-            maus_x: f64::from(w - 24),
-            maus_y: 14.0_f64.min(f64::from(h)),
-            leiste: None,
+        let anchor = PopupAnchor {
+            mouse_x: f64::from(w - 24),
+            mouse_y: 14.0_f64.min(f64::from(h)),
+            bar: None,
         };
 
         if let Err(reason) = state.create_panel(&qh, 0, anchor) {
@@ -416,7 +416,7 @@ pub fn zeigen(entries: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
 ///
 /// The attempt itself is the check; a list of desktops that can do it would
 /// be a list that ages.
-pub fn moeglich() -> bool {
+pub fn is_supported() -> bool {
     let Ok(conn) = Connection::connect_to_env() else {
         return false;
     };
@@ -479,10 +479,10 @@ enum Click {
 ///
 /// Without the second case the menu would stay open on every click
 /// elsewhere — which is literally the bug originally reported.
-fn decide(pointer: Option<(Role, f64, f64)>, panel: Option<&Aufbau>) -> Click {
+fn decide(pointer: Option<(Role, f64, f64)>, panel: Option<&Layout>) -> Click {
     match (pointer, panel) {
         // On the panel, and really on it.
-        (Some((Role::Panel, x, y)), Some(layout)) if layout.im_kasten(x, y) => Click::Choose,
+        (Some((Role::Panel, x, y)), Some(layout)) if layout.in_rect(x, y) => Click::Choose,
         // Everything else is elsewhere: a catcher, a foreign surface, no
         // pointer — or a redirected click outside the panel.
         _ => Click::Close,
@@ -513,7 +513,7 @@ impl State {
                 // misses the click on the bar, and that is case 3 of the
                 // requirement.
                 Layer::Overlay,
-                NAMENSRAUM_FAENGER.to_string(),
+                NAMESPACE_CATCHER.to_string(),
                 qh,
                 Role::Catcher(i),
             );
@@ -654,7 +654,7 @@ impl State {
         &mut self,
         qh: &QueueHandle<Self>,
         i: usize,
-        anchor: Anker,
+        anchor: PopupAnchor,
     ) -> Result<(), String> {
         if self.panel.is_some() {
             return Ok(());
@@ -673,9 +673,9 @@ impl State {
         // The font is loaded in DEVICE pixels — once, and then the same one
         // for measuring and for painting. Two loads in two sizes would give
         // two widths for the same text, and the panel would fit neither.
-        let mut font = Schrift::laden(self.style.schriftgrad * scale)?;
+        let mut font = Typeface::load(self.style.font_size * scale)?;
 
-        let layout = Aufbau::rechnen(
+        let layout = Layout::compute(
             &self.entries,
             &self.style,
             &mut font,
@@ -693,9 +693,9 @@ impl State {
         let pool = shm.create_pool(file.as_fd(), pool_size, qh, ());
         let buffer = pool.create_buffer(
             0,
-            layout.kasten.breite,
-            layout.kasten.hoehe,
-            layout.kasten.breite * 4,
+            layout.rect.width,
+            layout.rect.height,
+            layout.rect.width * 4,
             Format::Argb8888,
             qh,
             (),
@@ -708,12 +708,12 @@ impl State {
             &surface,
             output.as_ref(),
             Layer::Overlay,
-            NAMENSRAUM_KASTEN.to_string(),
+            NAMESPACE_PANEL.to_string(),
             qh,
             Role::Panel,
         );
 
-        let (left, top, width, height) = layout.logisch();
+        let (left, top, width, height) = layout.logical();
 
         layer.set_anchor(Anchor::Top | Anchor::Left);
         // The layout gives a size of at least one pixel.
@@ -761,7 +761,7 @@ impl State {
         let mut image = vec![0u32; panel.layout.pixel()];
         panel
             .layout
-            .malen(&mut image, &self.entries, font, self.highlight);
+            .paint(&mut image, &self.entries, font, self.highlight);
 
         // From `Vec<u32>` into the file the compositor reads. `u32` to bytes
         // in THIS machine's byte order: `wl_shm` defines `ARGB8888` as a
@@ -781,7 +781,7 @@ impl State {
         panel.surface.attach(Some(&panel.buffer), 0, 0);
         panel
             .surface
-            .damage_buffer(0, 0, panel.layout.kasten.breite, panel.layout.kasten.hoehe);
+            .damage_buffer(0, 0, panel.layout.rect.width, panel.layout.rect.height);
         panel.surface.commit();
     }
 
@@ -801,7 +801,7 @@ impl State {
             return;
         };
 
-        if let Some(action) = self.entries.get(i).and_then(Eintrag::aktion) {
+        if let Some(action) = self.entries.get(i).and_then(Entry::action) {
             self.chosen = Some(action.clone());
             self.done = true;
         }
@@ -819,10 +819,10 @@ impl State {
                     // No bar: this path only applies when Hyprland gave no
                     // answer — then there is no bar geometry either, and the
                     // pointer is all we have.
-                    let anchor = Anker {
-                        maus_x: x,
-                        maus_y: y,
-                        leiste: None,
+                    let anchor = PopupAnchor {
+                        mouse_x: x,
+                        mouse_y: y,
+                        bar: None,
                     };
 
                     if let Err(reason) = self.create_panel(qh, i, anchor) {
@@ -838,7 +838,7 @@ impl State {
                 let hit = self
                     .panel
                     .as_ref()
-                    .and_then(|p| p.layout.treffer(&self.entries, x, y));
+                    .and_then(|p| p.layout.hit(&self.entries, x, y));
 
                 self.set_highlight(hit);
             }
@@ -1254,11 +1254,11 @@ impl Dispatch<WlKeyboard, ()> for State {
             key::ESC => state.done = true,
             key::ENTER | key::KP_ENTER => state.choose(),
             key::DOWN => {
-                let next = Aufbau::naechster_klickbarer(&state.entries, state.highlight, false);
+                let next = Layout::next_clickable(&state.entries, state.highlight, false);
                 state.set_highlight(next);
             }
             key::UP => {
-                let next = Aufbau::naechster_klickbarer(&state.entries, state.highlight, true);
+                let next = Layout::next_clickable(&state.entries, state.highlight, true);
                 state.set_highlight(next);
             }
             _ => {}
@@ -1281,60 +1281,57 @@ delegate_noop!(State: ignore WpFractionalScaleManagerV1);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::menue::Aktion;
+    use crate::menu::Action;
 
-    use super::super::farben::Stil;
-    use super::super::schrift::Schrift;
+    use super::super::colors::Style;
+    use super::super::font::Typeface;
 
-    fn entries() -> Vec<Eintrag> {
+    fn entries() -> Vec<Entry> {
         vec![
-            Eintrag::Zeile("Connected to AI Brain".into()),
-            Eintrag::Trenner,
-            Eintrag::Haken {
+            Entry::Line("Connected to AI Brain".into()),
+            Entry::Separator,
+            Entry::Check {
                 text: "Live relay".into(),
-                gesetzt: false,
-                aktiv: true,
-                aktion: Aktion::Umschalten,
+                checked: false,
+                enabled: true,
+                action: Action::Toggle,
             },
-            Eintrag::Punkt {
+            Entry::Item {
                 text: "Quit tray".into(),
-                aktiv: true,
-                aktion: Aktion::Beenden,
+                enabled: true,
+                action: Action::Quit,
             },
         ]
     }
 
-    fn layout() -> Option<Aufbau> {
+    fn layout() -> Option<Layout> {
         let list = entries();
-        let style = Stil::default();
-        let mut font = Schrift::laden(style.schriftgrad).ok()?;
+        let style = Style::default();
+        let mut font = Typeface::load(style.font_size).ok()?;
 
-        let anchor = Anker {
-            maus_x: 900.0,
-            maus_y: 20.0,
-            leiste: None,
+        let anchor = PopupAnchor {
+            mouse_x: 900.0,
+            mouse_y: 20.0,
+            bar: None,
         };
 
-        Some(Aufbau::rechnen(
+        Some(Layout::compute(
             &list, &style, &mut font, 1.0, anchor, 1920, 1080,
         ))
     }
 
     /// Our namespaces start with the prefix by which
-    /// `hyprland::flaeche_finden` skips our own surfaces.
+    /// `hyprland::find_layer` skips our own surfaces.
     ///
     /// Without this check, the link between the two constants here and the
     /// one there is an agreement that breaks silently on the next rename —
     /// and then the menu aligns itself to its own catcher.
     #[test]
     fn our_namespaces_carry_the_prefix() {
-        let prefix = hyprland::EIGENER_NAMENSRAUM;
+        let prefix = hyprland::OWN_NAMESPACE;
 
-        assert!(NAMENSRAUM_KASTEN.starts_with(prefix), "{NAMENSRAUM_KASTEN}");
-        assert!(
-            NAMENSRAUM_FAENGER.starts_with(prefix),
-            "{NAMENSRAUM_FAENGER}"
-        );
+        assert!(NAMESPACE_PANEL.starts_with(prefix), "{NAMESPACE_PANEL}");
+        assert!(NAMESPACE_CATCHER.starts_with(prefix), "{NAMESPACE_CATCHER}");
     }
 
     /// A click on the menu chooses, every other click closes.
@@ -1349,10 +1346,7 @@ mod tests {
             return;
         };
 
-        let middle = (
-            f64::from(a.kasten.breite / 2),
-            f64::from(a.kasten.hoehe / 2),
-        );
+        let middle = (f64::from(a.rect.width / 2), f64::from(a.rect.height / 2));
 
         // On the panel: choose.
         assert_eq!(
@@ -1377,8 +1371,8 @@ mod tests {
             (-2818.0, -6.0),
             (-1.0, 10.0),
             (10.0, -1.0),
-            (f64::from(a.kasten.breite), 10.0),
-            (10.0, f64::from(a.kasten.hoehe)),
+            (f64::from(a.rect.width), 10.0),
+            (10.0, f64::from(a.rect.height)),
             (99_999.0, 99_999.0),
         ] {
             assert_eq!(
@@ -1403,7 +1397,7 @@ mod tests {
             return;
         };
 
-        let (w, h) = (f64::from(a.kasten.breite), f64::from(a.kasten.hoehe));
+        let (w, h) = (f64::from(a.rect.width), f64::from(a.rect.height));
 
         for (x, y) in [
             (0.0, 0.0),

@@ -49,7 +49,7 @@ fn priority_mark(priority: Option<&str>) -> &'static str {
 }
 
 /// `aufgaben [--projekt SLUG] [--json]`
-pub fn anzeigen(args: &[String]) -> Result<(), String> {
+pub fn show(args: &[String]) -> Result<(), String> {
     let project = args
         .iter()
         .position(|a| a == "--projekt" || a == "--project")

@@ -36,33 +36,33 @@ const PONG_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// A frame, as far as it matters here.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Rahmen {
-    pub ereignis: String,
-    pub kanal: Option<String>,
+pub struct Frame {
+    pub event: String,
+    pub channel: Option<String>,
     /// The payload as JSON text, whether it came as a string or as an
     /// object.
-    pub daten: String,
+    pub data: String,
 }
 
 /// Reads a Pusher frame. `None` for anything that is not a frame.
-pub fn read_frame(text: &str) -> Option<Rahmen> {
+pub fn read_frame(text: &str) -> Option<Frame> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    let ereignis = value.get("event")?.as_str()?.to_string();
-    let kanal = value
+    let event = value.get("event")?.as_str()?.to_string();
+    let channel = value
         .get("channel")
         .and_then(|k| k.as_str())
         .map(str::to_string);
 
-    let daten = match value.get("data") {
+    let data = match value.get("data") {
         Some(serde_json::Value::String(s)) => s.clone(),
         Some(serde_json::Value::Null) | None => "{}".to_string(),
         Some(other) => other.to_string(),
     };
 
-    Some(Rahmen {
-        ereignis,
-        kanal,
-        daten,
+    Some(Frame {
+        event,
+        channel,
+        data,
     })
 }
 
@@ -80,7 +80,7 @@ pub fn url(scheme: &str, host: &str, port: u16, app_key: &str) -> String {
 }
 
 /// An open connection.
-pub struct Verbindung {
+pub struct PusherConnection {
     ws: WebSocket<MaybeTlsStream<TcpStream>>,
     pub socket_id: String,
     /// After this much silence the client pings on its own (`activity_timeout`).
@@ -89,13 +89,13 @@ pub struct Verbindung {
     ping_sent: Option<Instant>,
 }
 
-impl Verbindung {
+impl PusherConnection {
     /// Connects and waits for `pusher:connection_established`.
-    pub fn oeffnen(address: &str) -> Result<Self, String> {
+    pub fn open(address: &str) -> Result<Self, String> {
         let (ws, _) = tungstenite::connect(address)
             .map_err(|e| format!("Reverb at {} is not reachable: {e}", without_query(address)))?;
 
-        let mut conn = Verbindung {
+        let mut conn = PusherConnection {
             ws,
             socket_id: String::new(),
             idle: Duration::from_secs(120),
@@ -108,14 +108,14 @@ impl Verbindung {
         conn.set_read_timeout(Duration::from_millis(100))?;
 
         let frame = conn.wait_for(|r| {
-            r.ereignis == "pusher:connection_established" || r.ereignis == "pusher:error"
+            r.event == "pusher:connection_established" || r.event == "pusher:error"
         })?;
 
-        if frame.ereignis == "pusher:error" {
-            return Err(format!("Reverb refuses the connection: {}", frame.daten));
+        if frame.event == "pusher:error" {
+            return Err(format!("Reverb refuses the connection: {}", frame.data));
         }
 
-        let data: serde_json::Value = serde_json::from_str(&frame.daten)
+        let data: serde_json::Value = serde_json::from_str(&frame.data)
             .map_err(|e| format!("Cannot read connection_established: {e}"))?;
 
         conn.socket_id = data
@@ -137,23 +137,20 @@ impl Verbindung {
     }
 
     /// Subscribes to a private channel with a ready-made signature.
-    pub fn abonnieren(&mut self, channel: &str, auth: &str) -> Result<(), String> {
+    pub fn subscribe(&mut self, channel: &str, auth: &str) -> Result<(), String> {
         self.send(serde_json::json!({
             "event": "pusher:subscribe",
             "data": { "channel": channel, "auth": auth },
         }))?;
 
         let frame = self.wait_for(|r| {
-            r.ereignis == "pusher_internal:subscription_succeeded"
-                || r.ereignis == "pusher:subscription_error"
-                || r.ereignis == "pusher:error"
+            r.event == "pusher_internal:subscription_succeeded"
+                || r.event == "pusher:subscription_error"
+                || r.event == "pusher:error"
         })?;
 
-        if frame.ereignis != "pusher_internal:subscription_succeeded" {
-            return Err(format!(
-                "Subscription to {channel} refused: {}",
-                frame.daten
-            ));
+        if frame.event != "pusher_internal:subscription_succeeded" {
+            return Err(format!("Subscription to {channel} refused: {}", frame.data));
         }
 
         Ok(())
@@ -164,7 +161,7 @@ impl Verbindung {
     ///
     /// Ping and pong are handled here. An `Err` means: this connection is
     /// dead, build a new one.
-    pub fn naechster(&mut self) -> Result<Option<Rahmen>, String> {
+    pub fn next_frame(&mut self) -> Result<Option<Frame>, String> {
         if let Some(since) = self.ping_sent {
             if since.elapsed() > PONG_TIMEOUT {
                 return Err("Reverb no longer answers ping.".to_string());
@@ -178,7 +175,7 @@ impl Verbindung {
             return Ok(None);
         };
 
-        match frame.ereignis.as_str() {
+        match frame.event.as_str() {
             "pusher:ping" => {
                 self.send(serde_json::json!({ "event": "pusher:pong", "data": {} }))?;
                 Ok(None)
@@ -187,14 +184,14 @@ impl Verbindung {
             "pusher:error" => {
                 // 4000–4099: do not retry; anything else: reconnect. Both are
                 // the same for the line — the connection is gone.
-                Err(format!("Reverb reports an error: {}", frame.daten))
+                Err(format!("Reverb reports an error: {}", frame.data))
             }
             _ => Ok(Some(frame)),
         }
     }
 
     /// Hang up cleanly. Errors do not matter — this is the end anyway.
-    pub fn schliessen(mut self) {
+    pub fn close(mut self) {
         let _ = self.ws.close(None);
         let _ = self.ws.flush();
     }
@@ -217,7 +214,7 @@ impl Verbindung {
     }
 
     /// A frame, or `None` once the read timeout has passed.
-    fn read(&mut self) -> Result<Option<Rahmen>, String> {
+    fn read(&mut self) -> Result<Option<Frame>, String> {
         match self.ws.read() {
             Ok(Message::Text(text)) => {
                 self.last_seen = Instant::now();
@@ -243,7 +240,7 @@ impl Verbindung {
         }
     }
 
-    fn wait_for(&mut self, matches: impl Fn(&Rahmen) -> bool) -> Result<Rahmen, String> {
+    fn wait_for(&mut self, matches: impl Fn(&Frame) -> bool) -> Result<Frame, String> {
         let start = Instant::now();
 
         while start.elapsed() < SETUP_TIMEOUT {
@@ -277,16 +274,16 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(r.ereignis, "geraet.eingabe");
-        assert_eq!(r.kanal.as_deref(), Some("private-geraet.7.eingabe"));
-        assert_eq!(r.daten, r#"{"art":"erstbild"}"#);
+        assert_eq!(r.event, "geraet.eingabe");
+        assert_eq!(r.channel.as_deref(), Some("private-geraet.7.eingabe"));
+        assert_eq!(r.data, r#"{"art":"erstbild"}"#);
     }
 
     #[test]
     fn data_as_object_works_too() {
         let r = read_frame(r#"{"event":"pusher:ping","data":{}}"#).unwrap();
-        assert_eq!(r.daten, "{}");
-        assert_eq!(r.kanal, None);
+        assert_eq!(r.data, "{}");
+        assert_eq!(r.channel, None);
     }
 
     #[test]

@@ -6,13 +6,13 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::befehl::{report_read, report_refusal, report_sessions, run_and_report_command};
-use super::buendler::{parse_tap_line, Block, Bundler, TapLine};
-use super::eingabe::{parse_input, refused_job, send_job, Input};
+use super::bundler::{parse_tap_line, Block, Bundler, TapLine};
+use super::command::{report_read, report_refusal, report_sessions, run_and_report_command};
 use super::http::{request, HttpError};
-use super::prozess::terminate;
-use super::zuschauer::{push_page, report_send_result, send_and_report, Viewer};
-use super::zustand::set_relay_pane;
+use super::input::{parse_input, refused_job, send_job, Input};
+use super::process::terminate;
+use super::state::set_relay_pane;
+use super::viewer::{push_page, report_send_result, send_and_report, Viewer};
 use super::{log, TAP_MAX};
 use crate::config::Connection;
 

@@ -22,7 +22,7 @@
 //! **`gelesen --json` is a machine contract.** imkr parses the answer, so it
 //! is **passed through unchanged**, not rebuilt here: a second place that
 //! describes the same shape is a second place that can drift from it. Same
-//! decision as in [`crate::nachricht`].
+//! decision as in [`crate::message`].
 
 use std::io::Read;
 
@@ -30,7 +30,7 @@ use serde::Deserialize;
 
 use crate::config;
 use crate::mcp;
-use crate::nachricht::flagge;
+use crate::message::flag;
 
 /// The kinds AI Brain accepts. Only here to refuse early and clearly — the
 /// binding list lives there.
@@ -61,7 +61,7 @@ struct ReadBack {
 }
 
 /// `meldung <senden|gelesen|bestaetigen> …`
-pub fn fuehren(args: &[String]) -> Result<(), String> {
+pub fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("senden") => send(&args[1..]),
         Some("gelesen") => fetch_read(&args[1..]),
@@ -83,7 +83,7 @@ fn flags<'a>(args: &[String], names: &[&'a str]) -> (Vec<(&'a str, String)>, Str
     let mut taken: Vec<usize> = Vec::new();
 
     for name in names {
-        if let Some((value, pos)) = flagge(args, name) {
+        if let Some((value, pos)) = flag(args, name) {
             found.push((*name, value));
             taken.push(pos);
             taken.push(pos + 1);

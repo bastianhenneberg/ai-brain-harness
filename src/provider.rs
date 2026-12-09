@@ -23,7 +23,7 @@ pub enum Form {
 }
 
 impl Form {
-    pub fn lesen(text: &str) -> Result<Self, String> {
+    pub fn read(text: &str) -> Result<Self, String> {
         match text {
             "openai" => Ok(Form::OpenAi),
             "anthropic" => Ok(Form::Anthropic),
@@ -43,56 +43,56 @@ impl Form {
 
 /// Whether a model can call tools.
 ///
-/// Three states, not two. `Ungemessen` is not the same as `Nein`: measured on
+/// Three states, not two. `Unmeasured` is not the same as `No`: measured on
 /// the same Ollama, `llama3.1:8b` can call tools and `qwen2.5:14b` cannot.
 /// Tool capability belongs to the **model**, not the provider, and cannot be
 /// derived from the address. Guessing it builds a loop that offers tools the
 /// model ignores, and that looks like a bug in the loop.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Werkzeugfaehig {
-    Ja,
-    Nein,
-    Ungemessen,
+pub enum ToolSupport {
+    Yes,
+    No,
+    Unmeasured,
 }
 
-impl Werkzeugfaehig {
+impl ToolSupport {
     fn from_stored(value: Option<bool>) -> Self {
         match value {
-            Some(true) => Werkzeugfaehig::Ja,
-            Some(false) => Werkzeugfaehig::Nein,
-            None => Werkzeugfaehig::Ungemessen,
+            Some(true) => ToolSupport::Yes,
+            Some(false) => ToolSupport::No,
+            None => ToolSupport::Unmeasured,
         }
     }
 
     fn to_stored(self) -> Option<bool> {
         match self {
-            Werkzeugfaehig::Ja => Some(true),
-            Werkzeugfaehig::Nein => Some(false),
-            Werkzeugfaehig::Ungemessen => None,
+            ToolSupport::Yes => Some(true),
+            ToolSupport::No => Some(false),
+            ToolSupport::Unmeasured => None,
         }
     }
 
-    pub fn zeichen(&self) -> &'static str {
+    pub fn mark(&self) -> &'static str {
         match self {
-            Werkzeugfaehig::Ja => "Tools: yes",
-            Werkzeugfaehig::Nein => "Tools: NO",
-            Werkzeugfaehig::Ungemessen => "Tools: not measured",
+            ToolSupport::Yes => "Tools: yes",
+            ToolSupport::No => "Tools: NO",
+            ToolSupport::Unmeasured => "Tools: not measured",
         }
     }
 }
 
 /// A registered provider.
 #[derive(Clone, Debug)]
-pub struct Anbieter {
+pub struct Provider {
     pub name: String,
     pub form: Form,
     pub basis: String,
-    pub modell: String,
+    pub model: String,
     /// Environment variable the key comes from. The key itself is **not**
     /// kept in the store: a plain-text key in a config file is exactly the
     /// open door the credential proxy avoids.
-    pub schluessel_variable: Option<String>,
-    pub werkzeuge: Werkzeugfaehig,
+    pub key_variable: Option<String>,
+    pub tools: ToolSupport,
     /// The context window the **server** really uses, as measured.
     ///
     /// **Why measured and not read from the model.** `llama3.1:8b` supports
@@ -105,12 +105,12 @@ pub struct Anbieter {
     /// In practice it looked like a dumb model: offered 188 tools, the model
     /// picked something unrelated and passed an **error message as
     /// arguments**. It had only seen half the catalogue.
-    pub kontext: Option<u64>,
+    pub context: Option<u64>,
 }
 
-impl Anbieter {
+impl Provider {
     pub fn key(&self) -> Result<Option<String>, String> {
-        match &self.schluessel_variable {
+        match &self.key_variable {
             None => Ok(None),
             Some(variable) => match std::env::var(variable) {
                 Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
@@ -132,20 +132,20 @@ impl Anbieter {
                 .ok_or_else(|| format!("Provider '{name}': field '{key}' is missing."))
         };
 
-        Ok(Anbieter {
+        Ok(Provider {
             name: name.to_string(),
-            form: Form::lesen(&field("form")?)?,
+            form: Form::read(&field("form")?)?,
             basis: field("basis")?.trim_end_matches('/').to_string(),
-            modell: field("modell")?,
-            schluessel_variable: value
+            model: field("modell")?,
+            key_variable: value
                 .get("schluessel_variable")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            werkzeuge: Werkzeugfaehig::from_stored(
+            tools: ToolSupport::from_stored(
                 value.get("werkzeuge").and_then(serde_json::Value::as_bool),
             ),
-            kontext: value.get("kontext").and_then(serde_json::Value::as_u64),
+            context: value.get("kontext").and_then(serde_json::Value::as_u64),
         })
     }
 
@@ -153,18 +153,18 @@ impl Anbieter {
         let mut entry = serde_json::json!({
             "form": self.form.name(),
             "basis": self.basis,
-            "modell": self.modell,
+            "modell": self.model,
         });
 
-        if let Some(variable) = &self.schluessel_variable {
+        if let Some(variable) = &self.key_variable {
             entry["schluessel_variable"] = serde_json::json!(variable);
         }
 
-        if let Some(value) = self.werkzeuge.to_stored() {
+        if let Some(value) = self.tools.to_stored() {
             entry["werkzeuge"] = serde_json::json!(value);
         }
 
-        if let Some(value) = self.kontext {
+        if let Some(value) = self.context {
             entry["kontext"] = serde_json::json!(value);
         }
 
@@ -174,10 +174,10 @@ impl Anbieter {
 
 /// A tool call the model asks for.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Griff {
+pub struct ToolCall {
     pub id: String,
     pub name: String,
-    pub argumente: serde_json::Value,
+    pub arguments: serde_json::Value,
 }
 
 /// A message in the conversation, provider-neutral.
@@ -186,25 +186,25 @@ pub struct Griff {
 /// keeps the loop itself free of provider knowledge, and a third provider
 /// costs an adapter instead of a rebuild.
 #[derive(Clone, Debug)]
-pub enum Nachricht {
-    Nutzer(String),
-    Modell {
+pub enum Message {
+    User(String),
+    Model {
         text: Option<String>,
-        griffe: Vec<Griff>,
+        tool_calls: Vec<ToolCall>,
     },
-    Ergebnis {
+    ToolResult {
         id: String,
-        inhalt: String,
-        fehler: bool,
+        content: String,
+        is_error: bool,
     },
 }
 
 /// What one model turn returned.
 #[derive(Clone, Debug)]
-pub struct Antwort {
+pub struct Reply {
     pub text: Option<String>,
-    pub griffe: Vec<Griff>,
-    pub marken: Option<(u64, u64)>,
+    pub tool_calls: Vec<ToolCall>,
+    pub tokens: Option<(u64, u64)>,
 }
 
 /// Extracts the arguments of a tool call, in **both** shapes.
@@ -250,7 +250,7 @@ fn read_arguments(value: Option<&serde_json::Value>) -> serde_json::Value {
 /// **The guard against phantom calls:** only a name from the **offered**
 /// list is accepted. Otherwise a model talking about JSON ("you could send
 /// `{"name": "delete"}`") would trigger a call by accident.
-pub fn griff_aus_text(text: &str, known: &[&str]) -> Option<Griff> {
+pub fn tool_call_from_text(text: &str, known: &[&str]) -> Option<ToolCall> {
     let clean = text
         .replace("<tool_call>", " ")
         .replace("</tool_call>", " ");
@@ -276,10 +276,10 @@ pub fn griff_aus_text(text: &str, known: &[&str]) -> Option<Griff> {
             continue;
         }
 
-        return Some(Griff {
+        return Some(ToolCall {
             id: format!("aus_text_{name}"),
             name: name.to_string(),
-            argumente: read_arguments(value.get("arguments").or_else(|| value.get("parameters"))),
+            arguments: read_arguments(value.get("arguments").or_else(|| value.get("parameters"))),
         });
     }
 
@@ -354,26 +354,26 @@ pub fn tools_for(form: Form, tools: &[serde_json::Value]) -> Vec<serde_json::Val
 }
 
 /// Converts the conversation history into the provider's form.
-pub fn history_for(form: Form, history: &[Nachricht]) -> Vec<serde_json::Value> {
+pub fn history_for(form: Form, history: &[Message]) -> Vec<serde_json::Value> {
     match form {
         Form::OpenAi => history_openai(history),
         Form::Anthropic => history_anthropic(history),
     }
 }
 
-fn history_openai(history: &[Nachricht]) -> Vec<serde_json::Value> {
+fn history_openai(history: &[Message]) -> Vec<serde_json::Value> {
     history
         .iter()
         .map(|n| match n {
-            Nachricht::Nutzer(text) => serde_json::json!({ "role": "user", "content": text }),
-            Nachricht::Modell { text, griffe } => {
+            Message::User(text) => serde_json::json!({ "role": "user", "content": text }),
+            Message::Model { text, tool_calls } => {
                 let mut entry = serde_json::json!({
                     "role": "assistant",
                     "content": text.clone().unwrap_or_default(),
                 });
 
-                if !griffe.is_empty() {
-                    entry["tool_calls"] = serde_json::json!(griffe
+                if !tool_calls.is_empty() {
+                    entry["tool_calls"] = serde_json::json!(tool_calls
                         .iter()
                         .map(|g| serde_json::json!({
                             "id": g.id,
@@ -382,7 +382,7 @@ fn history_openai(history: &[Nachricht]) -> Vec<serde_json::Value> {
                                 "name": g.name,
                                 // OpenAI expects the arguments as a string,
                                 // not as an object.
-                                "arguments": g.argumente.to_string(),
+                                "arguments": g.arguments.to_string(),
                             },
                         }))
                         .collect::<Vec<_>>());
@@ -390,51 +390,55 @@ fn history_openai(history: &[Nachricht]) -> Vec<serde_json::Value> {
 
                 entry
             }
-            Nachricht::Ergebnis { id, inhalt, .. } => serde_json::json!({
+            Message::ToolResult { id, content, .. } => serde_json::json!({
                 "role": "tool",
                 "tool_call_id": id,
-                "content": inhalt,
+                "content": content,
             }),
         })
         .collect()
 }
 
-fn history_anthropic(history: &[Nachricht]) -> Vec<serde_json::Value> {
+fn history_anthropic(history: &[Message]) -> Vec<serde_json::Value> {
     let mut output: Vec<serde_json::Value> = Vec::new();
 
     for n in history {
         match n {
-            Nachricht::Nutzer(text) => output.push(serde_json::json!({
+            Message::User(text) => output.push(serde_json::json!({
                 "role": "user",
                 "content": [{ "type": "text", "text": text }],
             })),
-            Nachricht::Modell { text, griffe } => {
+            Message::Model { text, tool_calls } => {
                 let mut content: Vec<serde_json::Value> = Vec::new();
 
                 if let Some(t) = text.as_deref().filter(|t| !t.trim().is_empty()) {
                     content.push(serde_json::json!({ "type": "text", "text": t }));
                 }
 
-                for g in griffe {
+                for g in tool_calls {
                     content.push(serde_json::json!({
                         "type": "tool_use",
                         "id": g.id,
                         "name": g.name,
-                        "input": g.argumente,
+                        "input": g.arguments,
                     }));
                 }
 
                 output.push(serde_json::json!({ "role": "assistant", "content": content }));
             }
-            Nachricht::Ergebnis { id, inhalt, fehler } => {
+            Message::ToolResult {
+                id,
+                content,
+                is_error,
+            } => {
                 // Anthropic expects tool results as a **user** message.
                 // Consecutive results belong in the same message, otherwise
                 // the roles alternate illegally.
                 let block = serde_json::json!({
                     "type": "tool_result",
                     "tool_use_id": id,
-                    "content": inhalt,
-                    "is_error": fehler,
+                    "content": content,
+                    "is_error": is_error,
                 });
 
                 match output.last_mut() {
@@ -467,7 +471,7 @@ fn history_anthropic(history: &[Nachricht]) -> Vec<serde_json::Value> {
 }
 
 /// Reads the provider's answer.
-pub fn antwort_lesen(form: Form, raw: &serde_json::Value) -> Result<Antwort, String> {
+pub fn read_reply(form: Form, raw: &serde_json::Value) -> Result<Reply, String> {
     if let Some(error) = raw.get("error") {
         let reason = error
             .get("message")
@@ -483,7 +487,7 @@ pub fn antwort_lesen(form: Form, raw: &serde_json::Value) -> Result<Antwort, Str
     }
 }
 
-fn answer_openai(raw: &serde_json::Value) -> Result<Antwort, String> {
+fn answer_openai(raw: &serde_json::Value) -> Result<Reply, String> {
     let message = raw
         .pointer("/choices/0/message")
         .ok_or_else(|| "The answer has no message (/choices/0/message is missing).".to_string())?;
@@ -503,33 +507,33 @@ fn answer_openai(raw: &serde_json::Value) -> Result<Antwort, String> {
                 .filter_map(|(nr, g)| {
                     let name = g.pointer("/function/name")?.as_str()?.to_string();
 
-                    Some(Griff {
+                    Some(ToolCall {
                         id: g
                             .get("id")
                             .and_then(|i| i.as_str())
                             .map_or_else(|| format!("griff_{nr}"), str::to_string),
                         name,
-                        argumente: read_arguments(g.pointer("/function/arguments")),
+                        arguments: read_arguments(g.pointer("/function/arguments")),
                     })
                 })
                 .collect()
         });
 
-    Ok(Antwort {
+    Ok(Reply {
         text,
-        griffe: calls,
-        marken: token_counts(raw, "/usage/prompt_tokens", "/usage/completion_tokens"),
+        tool_calls: calls,
+        tokens: token_counts(raw, "/usage/prompt_tokens", "/usage/completion_tokens"),
     })
 }
 
-fn answer_anthropic(raw: &serde_json::Value) -> Result<Antwort, String> {
+fn answer_anthropic(raw: &serde_json::Value) -> Result<Reply, String> {
     let content = raw
         .get("content")
         .and_then(|c| c.as_array())
         .ok_or_else(|| "The answer has no content (content is missing).".to_string())?;
 
     let mut texts: Vec<String> = Vec::new();
-    let mut calls: Vec<Griff> = Vec::new();
+    let mut calls: Vec<ToolCall> = Vec::new();
 
     for block in content {
         match block.get("type").and_then(|t| t.as_str()) {
@@ -543,10 +547,10 @@ fn answer_anthropic(raw: &serde_json::Value) -> Result<Antwort, String> {
                     block.get("id").and_then(|i| i.as_str()),
                     block.get("name").and_then(|n| n.as_str()),
                 ) {
-                    calls.push(Griff {
+                    calls.push(ToolCall {
                         id: id.to_string(),
                         name: name.to_string(),
-                        argumente: block
+                        arguments: block
                             .get("input")
                             .cloned()
                             .unwrap_or_else(|| serde_json::json!({})),
@@ -559,10 +563,10 @@ fn answer_anthropic(raw: &serde_json::Value) -> Result<Antwort, String> {
 
     let joined = texts.join("\n");
 
-    Ok(Antwort {
+    Ok(Reply {
         text: Some(joined).filter(|t| !t.trim().is_empty()),
-        griffe: calls,
-        marken: token_counts(raw, "/usage/input_tokens", "/usage/output_tokens"),
+        tool_calls: calls,
+        tokens: token_counts(raw, "/usage/input_tokens", "/usage/output_tokens"),
     })
 }
 
@@ -574,7 +578,7 @@ fn token_counts(raw: &serde_json::Value, input: &str, output: &str) -> Option<(u
 }
 
 /// The URL the turn is sent to.
-pub fn adresse(provider: &Anbieter) -> String {
+pub fn endpoint(provider: &Provider) -> String {
     match provider.form {
         Form::OpenAi => format!("{}/chat/completions", provider.basis),
         Form::Anthropic => format!("{}/v1/messages", provider.basis),
@@ -582,9 +586,9 @@ pub fn adresse(provider: &Anbieter) -> String {
 }
 
 /// The request body for one turn.
-pub fn nutzlast(
-    provider: &Anbieter,
-    history: &[Nachricht],
+pub fn payload(
+    provider: &Provider,
+    history: &[Message],
     tools: &[serde_json::Value],
     instructions: &str,
 ) -> serde_json::Value {
@@ -599,7 +603,7 @@ pub fn nutzlast(
             all.extend(messages);
 
             let mut payload = serde_json::json!({
-                "model": provider.modell,
+                "model": provider.model,
                 "messages": all,
             });
 
@@ -611,7 +615,7 @@ pub fn nutzlast(
         }
         Form::Anthropic => {
             let mut payload = serde_json::json!({
-                "model": provider.modell,
+                "model": provider.model,
                 "max_tokens": 8192,
                 "system": instructions,
                 "messages": messages,
@@ -627,7 +631,7 @@ pub fn nutzlast(
 }
 
 /// The HTTP headers the provider needs.
-pub fn kopfzeilen(provider: &Anbieter) -> Result<BTreeMap<String, String>, String> {
+pub fn headers(provider: &Provider) -> Result<BTreeMap<String, String>, String> {
     let mut headers = BTreeMap::new();
     headers.insert("Content-Type".to_string(), "application/json".to_string());
 
@@ -655,18 +659,18 @@ fn store_path() -> Result<std::path::PathBuf, String> {
 }
 
 #[derive(Debug, Default)]
-pub struct Ablage {
-    pub anbieter: Vec<Anbieter>,
+pub struct ProviderStore {
+    pub provider: Vec<Provider>,
     pub standard: Option<String>,
 }
 
-impl Ablage {
-    pub fn finden(&self, name: &str) -> Option<&Anbieter> {
-        self.anbieter.iter().find(|a| a.name == name)
+impl ProviderStore {
+    pub fn finden(&self, name: &str) -> Option<&Provider> {
+        self.provider.iter().find(|a| a.name == name)
     }
 
     /// The provider for this run: the named one or the default.
-    pub fn waehlen(&self, wanted: Option<&str>) -> Result<&Anbieter, String> {
+    pub fn choose(&self, wanted: Option<&str>) -> Result<&Provider, String> {
         if let Some(name) = wanted {
             self.finden(name).ok_or_else(|| {
                 format!(
@@ -690,11 +694,11 @@ impl Ablage {
     }
 
     fn names(&self) -> String {
-        if self.anbieter.is_empty() {
+        if self.provider.is_empty() {
             return "none".to_string();
         }
 
-        self.anbieter
+        self.provider
             .iter()
             .map(|a| a.name.as_str())
             .collect::<Vec<_>>()
@@ -702,11 +706,11 @@ impl Ablage {
     }
 }
 
-pub fn laden() -> Result<Ablage, String> {
+pub fn load() -> Result<ProviderStore, String> {
     let path = store_path()?;
 
     if !path.exists() {
-        return Ok(Ablage::default());
+        return Ok(ProviderStore::default());
     }
 
     let text = std::fs::read_to_string(&path)
@@ -719,12 +723,12 @@ pub fn laden() -> Result<Ablage, String> {
 
     if let Some(entries) = raw.get("anbieter").and_then(|a| a.as_object()) {
         for (name, value) in entries {
-            providers.push(Anbieter::from_json(name, value)?);
+            providers.push(Provider::from_json(name, value)?);
         }
     }
 
-    Ok(Ablage {
-        anbieter: providers,
+    Ok(ProviderStore {
+        provider: providers,
         standard: raw
             .get("standard")
             .and_then(|s| s.as_str())
@@ -732,7 +736,7 @@ pub fn laden() -> Result<Ablage, String> {
     })
 }
 
-pub fn sichern(store: &Ablage) -> Result<std::path::PathBuf, String> {
+pub fn save(store: &ProviderStore) -> Result<std::path::PathBuf, String> {
     let path = store_path()?;
 
     if let Some(dir) = path.parent() {
@@ -742,7 +746,7 @@ pub fn sichern(store: &Ablage) -> Result<std::path::PathBuf, String> {
 
     let mut entries = serde_json::Map::new();
 
-    for a in &store.anbieter {
+    for a in &store.provider {
         entries.insert(a.name.clone(), a.to_json());
     }
 
@@ -761,29 +765,29 @@ pub fn sichern(store: &Ablage) -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-pub fn befund_merken(name: &str, capable: bool, context: Option<u64>) -> Result<(), String> {
-    let mut store = laden()?;
+pub fn remember_finding(name: &str, capable: bool, context: Option<u64>) -> Result<(), String> {
+    let mut store = load()?;
 
     let entry = store
-        .anbieter
+        .provider
         .iter_mut()
         .find(|a| a.name == name)
         .ok_or_else(|| format!("Provider '{name}' is not registered."))?;
 
-    entry.werkzeuge = if capable {
-        Werkzeugfaehig::Ja
+    entry.tools = if capable {
+        ToolSupport::Yes
     } else {
-        Werkzeugfaehig::Nein
+        ToolSupport::No
     };
 
     // A context window that was not measured does **not** erase the last
     // measured one. Otherwise a failed measurement run would be worse than
     // none.
     if context.is_some() {
-        entry.kontext = context;
+        entry.context = context;
     }
 
-    sichern(&store)?;
+    save(&store)?;
 
     Ok(())
 }
@@ -794,7 +798,7 @@ pub fn befund_merken(name: &str, capable: bool, context: Option<u64>) -> Result<
 /// enough: the question is not an exact count but "does this fit at all,
 /// roughly". A catalogue that blows the window three times over is caught
 /// by any estimate.
-pub fn marken_schaetzen(payload: &serde_json::Value) -> u64 {
+pub fn estimate_tokens(payload: &serde_json::Value) -> u64 {
     (payload.to_string().len() / 4) as u64
 }
 
@@ -836,18 +840,18 @@ mod tests {
 
     #[test]
     fn call_is_rescued_from_the_real_broken_answer() {
-        let call = griff_aus_text(REAL_BROKEN_ANSWER, &["probe_laufzeit"])
+        let call = tool_call_from_text(REAL_BROKEN_ANSWER, &["probe_laufzeit"])
             .expect("the call is in the text and must be found");
 
         assert_eq!(call.name, "probe_laufzeit");
-        assert_eq!(call.argumente, serde_json::json!({}));
+        assert_eq!(call.arguments, serde_json::json!({}));
     }
 
     #[test]
     fn unknown_name_does_not_become_a_call() {
         // The guard against phantom calls: a model talking about JSON must
         // not trigger anything.
-        assert!(griff_aus_text(
+        assert!(tool_call_from_text(
             "Du koenntest {\"name\": \"alles-loeschen\", \"arguments\": {}} schicken.",
             &["rechner-last"],
         )
@@ -859,25 +863,26 @@ mod tests {
         // The brace in the value must be **unbalanced**, otherwise the test
         // checks nothing: with "echo }{" the two cancel out, and a count
         // without string handling happens to come out right.
-        let call = griff_aus_text(
+        let call = tool_call_from_text(
             "{\"name\": \"rechner-befehl\", \"arguments\": {\"befehl\": \"echo }\"}}",
             &["rechner-befehl"],
         )
         .expect("a brace in the value must not shift the end");
 
-        assert_eq!(call.argumente, serde_json::json!({ "befehl": "echo }" }));
+        assert_eq!(call.arguments, serde_json::json!({ "befehl": "echo }" }));
     }
 
     #[test]
     fn text_without_call_stays_without_call() {
         assert!(
-            griff_aus_text("Der Rechner laeuft seit drei Wochen.", &["rechner-last"]).is_none()
+            tool_call_from_text("Der Rechner laeuft seit drei Wochen.", &["rechner-last"])
+                .is_none()
         );
     }
 
     #[test]
     fn first_object_without_name_does_not_block_the_second() {
-        let call = griff_aus_text(
+        let call = tool_call_from_text(
             "{\"unfug\": 1} dann {\"name\": \"rechner-last\", \"arguments\": {}}",
             &["rechner-last"],
         )
@@ -914,33 +919,33 @@ mod tests {
 
     // -- History --------------------------------------------------------------
 
-    fn history_with_two_results() -> Vec<Nachricht> {
+    fn history_with_two_results() -> Vec<Message> {
         vec![
-            Nachricht::Nutzer("Wie geht es dem Rechner?".to_string()),
-            Nachricht::Modell {
+            Message::User("Wie geht es dem Rechner?".to_string()),
+            Message::Model {
                 text: None,
-                griffe: vec![
-                    Griff {
+                tool_calls: vec![
+                    ToolCall {
                         id: "a".to_string(),
                         name: "rechner-last".to_string(),
-                        argumente: serde_json::json!({}),
+                        arguments: serde_json::json!({}),
                     },
-                    Griff {
+                    ToolCall {
                         id: "b".to_string(),
                         name: "rechner-platte".to_string(),
-                        argumente: serde_json::json!({}),
+                        arguments: serde_json::json!({}),
                     },
                 ],
             },
-            Nachricht::Ergebnis {
+            Message::ToolResult {
                 id: "a".to_string(),
-                inhalt: "up 3 weeks".to_string(),
-                fehler: false,
+                content: "up 3 weeks".to_string(),
+                is_error: false,
             },
-            Nachricht::Ergebnis {
+            Message::ToolResult {
                 id: "b".to_string(),
-                inhalt: "42% belegt".to_string(),
-                fehler: false,
+                content: "42% belegt".to_string(),
+                is_error: false,
             },
         ]
     }
@@ -973,12 +978,12 @@ mod tests {
 
     #[test]
     fn anthropic_arguments_stay_an_object() {
-        let history = vec![Nachricht::Modell {
+        let history = vec![Message::Model {
             text: None,
-            griffe: vec![Griff {
+            tool_calls: vec![ToolCall {
                 id: "a".to_string(),
                 name: "rechner-befehl".to_string(),
-                argumente: serde_json::json!({ "befehl": "uptime" }),
+                arguments: serde_json::json!({ "befehl": "uptime" }),
             }],
         }];
 
@@ -989,7 +994,7 @@ mod tests {
     #[test]
     fn message_after_result_starts_a_new_message() {
         let mut history = history_with_two_results();
-        history.push(Nachricht::Nutzer("Und die Platte?".to_string()));
+        history.push(Message::User("Und die Platte?".to_string()));
 
         let built = history_for(Form::Anthropic, &history);
 
@@ -1013,10 +1018,10 @@ mod tests {
             "usage": { "prompt_tokens": 100, "completion_tokens": 20 },
         });
 
-        let answer = antwort_lesen(Form::OpenAi, &raw).expect("readable");
-        assert_eq!(answer.griffe.len(), 1);
-        assert_eq!(answer.griffe[0].name, "rechner-last");
-        assert_eq!(answer.marken, Some((100, 20)));
+        let answer = read_reply(Form::OpenAi, &raw).expect("readable");
+        assert_eq!(answer.tool_calls.len(), 1);
+        assert_eq!(answer.tool_calls[0].name, "rechner-last");
+        assert_eq!(answer.tokens, Some((100, 20)));
     }
 
     #[test]
@@ -1028,9 +1033,9 @@ mod tests {
             }}],
         });
 
-        let answer = antwort_lesen(Form::OpenAi, &raw).expect("readable");
+        let answer = read_reply(Form::OpenAi, &raw).expect("readable");
         assert!(
-            !answer.griffe[0].id.is_empty(),
+            !answer.tool_calls[0].id.is_empty(),
             "without an id the result cannot be matched to its call"
         );
     }
@@ -1045,16 +1050,16 @@ mod tests {
             "usage": { "input_tokens": 50, "output_tokens": 10 },
         });
 
-        let answer = antwort_lesen(Form::Anthropic, &raw).expect("readable");
+        let answer = read_reply(Form::Anthropic, &raw).expect("readable");
         assert_eq!(answer.text.as_deref(), Some("Ich sehe nach."));
-        assert_eq!(answer.griffe[0].id, "toolu_1");
-        assert_eq!(answer.marken, Some((50, 10)));
+        assert_eq!(answer.tool_calls[0].id, "toolu_1");
+        assert_eq!(answer.tokens, Some((50, 10)));
     }
 
     #[test]
     fn provider_error_becomes_error() {
         let raw = serde_json::json!({ "error": { "message": "model not found" } });
-        let error = antwort_lesen(Form::OpenAi, &raw).expect_err("must fail");
+        let error = read_reply(Form::OpenAi, &raw).expect_err("must fail");
         assert!(error.contains("model not found"), "{error}");
     }
 
@@ -1062,29 +1067,23 @@ mod tests {
 
     #[test]
     fn missing_value_is_unmeasured_not_incapable() {
-        // The difference is the whole point: `Ungemessen` asks for a
-        // measurement, `Nein` claims a result.
-        assert_eq!(
-            Werkzeugfaehig::from_stored(None),
-            Werkzeugfaehig::Ungemessen
-        );
-        assert_eq!(
-            Werkzeugfaehig::from_stored(Some(false)),
-            Werkzeugfaehig::Nein
-        );
-        assert_eq!(Werkzeugfaehig::from_stored(Some(true)), Werkzeugfaehig::Ja);
+        // The difference is the whole point: `Unmeasured` asks for a
+        // measurement, `No` claims a result.
+        assert_eq!(ToolSupport::from_stored(None), ToolSupport::Unmeasured);
+        assert_eq!(ToolSupport::from_stored(Some(false)), ToolSupport::No);
+        assert_eq!(ToolSupport::from_stored(Some(true)), ToolSupport::Yes);
     }
 
     #[test]
     fn unmeasured_is_not_written_to_the_store() {
-        let a = Anbieter {
+        let a = Provider {
             name: "x".to_string(),
             form: Form::OpenAi,
             basis: "http://x".to_string(),
-            modell: "m".to_string(),
-            schluessel_variable: None,
-            werkzeuge: Werkzeugfaehig::Ungemessen,
-            kontext: None,
+            model: "m".to_string(),
+            key_variable: None,
+            tools: ToolSupport::Unmeasured,
+            context: None,
         };
 
         assert!(
@@ -1095,20 +1094,20 @@ mod tests {
 
     #[test]
     fn form_rejects_unknown() {
-        assert!(Form::lesen("ollama").is_err());
-        assert_eq!(Form::lesen("openai").unwrap(), Form::OpenAi);
+        assert!(Form::read("ollama").is_err());
+        assert_eq!(Form::read("openai").unwrap(), Form::OpenAi);
     }
 
     #[test]
     fn missing_key_names_the_variable() {
-        let a = Anbieter {
+        let a = Provider {
             name: "openrouter".to_string(),
             form: Form::OpenAi,
             basis: "http://x".to_string(),
-            modell: "m".to_string(),
-            schluessel_variable: Some("GIBT_ES_NICHT_12345".to_string()),
-            werkzeuge: Werkzeugfaehig::Ja,
-            kontext: None,
+            model: "m".to_string(),
+            key_variable: Some("GIBT_ES_NICHT_12345".to_string()),
+            tools: ToolSupport::Yes,
+            context: None,
         };
 
         let error = a.key().expect_err("must fail");
@@ -1119,17 +1118,17 @@ mod tests {
     fn anthropic_headers_use_x_api_key() {
         std::env::set_var("TEST_SCHLUESSEL_ANBIETER", "sk-test");
 
-        let a = Anbieter {
+        let a = Provider {
             name: "anthropic".to_string(),
             form: Form::Anthropic,
             basis: "https://api.anthropic.com".to_string(),
-            modell: "claude-opus-5".to_string(),
-            schluessel_variable: Some("TEST_SCHLUESSEL_ANBIETER".to_string()),
-            werkzeuge: Werkzeugfaehig::Ja,
-            kontext: None,
+            model: "claude-opus-5".to_string(),
+            key_variable: Some("TEST_SCHLUESSEL_ANBIETER".to_string()),
+            tools: ToolSupport::Yes,
+            context: None,
         };
 
-        let headers = kopfzeilen(&a).expect("key is set");
+        let headers = headers(&a).expect("key is set");
         assert_eq!(
             headers.get("x-api-key").map(String::as_str),
             Some("sk-test")
@@ -1145,38 +1144,33 @@ mod tests {
 
     #[test]
     fn urls_differ_per_form() {
-        let build = |form| Anbieter {
+        let build = |form| Provider {
             name: "x".to_string(),
             form,
             basis: "https://h".to_string(),
-            modell: "m".to_string(),
-            schluessel_variable: None,
-            werkzeuge: Werkzeugfaehig::Ja,
-            kontext: None,
+            model: "m".to_string(),
+            key_variable: None,
+            tools: ToolSupport::Yes,
+            context: None,
         };
 
-        assert_eq!(adresse(&build(Form::OpenAi)), "https://h/chat/completions");
-        assert_eq!(adresse(&build(Form::Anthropic)), "https://h/v1/messages");
+        assert_eq!(endpoint(&build(Form::OpenAi)), "https://h/chat/completions");
+        assert_eq!(endpoint(&build(Form::Anthropic)), "https://h/v1/messages");
     }
 
     #[test]
     fn openai_payload_puts_instructions_first() {
-        let a = Anbieter {
+        let a = Provider {
             name: "x".to_string(),
             form: Form::OpenAi,
             basis: "https://h".to_string(),
-            modell: "m".to_string(),
-            schluessel_variable: None,
-            werkzeuge: Werkzeugfaehig::Ja,
-            kontext: None,
+            model: "m".to_string(),
+            key_variable: None,
+            tools: ToolSupport::Yes,
+            context: None,
         };
 
-        let built = nutzlast(
-            &a,
-            &[Nachricht::Nutzer("hallo".to_string())],
-            &[],
-            "sei knapp",
-        );
+        let built = payload(&a, &[Message::User("hallo".to_string())], &[], "sei knapp");
         assert_eq!(built["messages"][0]["role"], "system");
         assert_eq!(built["messages"][0]["content"], "sei knapp");
         assert!(
@@ -1187,22 +1181,17 @@ mod tests {
 
     #[test]
     fn anthropic_payload_puts_instructions_in_own_field() {
-        let a = Anbieter {
+        let a = Provider {
             name: "x".to_string(),
             form: Form::Anthropic,
             basis: "https://h".to_string(),
-            modell: "m".to_string(),
-            schluessel_variable: None,
-            werkzeuge: Werkzeugfaehig::Ja,
-            kontext: None,
+            model: "m".to_string(),
+            key_variable: None,
+            tools: ToolSupport::Yes,
+            context: None,
         };
 
-        let built = nutzlast(
-            &a,
-            &[Nachricht::Nutzer("hallo".to_string())],
-            &[],
-            "sei knapp",
-        );
+        let built = payload(&a, &[Message::User("hallo".to_string())], &[], "sei knapp");
         assert_eq!(built["system"], "sei knapp");
         assert_eq!(built["messages"][0]["role"], "user");
         assert!(
@@ -1213,17 +1202,17 @@ mod tests {
 
     #[test]
     fn empty_tool_list_gives_no_tools_field() {
-        let a = Anbieter {
+        let a = Provider {
             name: "x".to_string(),
             form: Form::OpenAi,
             basis: "https://h".to_string(),
-            modell: "m".to_string(),
-            schluessel_variable: None,
-            werkzeuge: Werkzeugfaehig::Ja,
-            kontext: None,
+            model: "m".to_string(),
+            key_variable: None,
+            tools: ToolSupport::Yes,
+            context: None,
         };
 
-        let built = nutzlast(&a, &[], &[], "x");
+        let built = payload(&a, &[], &[], "x");
         assert!(
             built.get("tools").is_none(),
             "some providers reject an empty tools field"

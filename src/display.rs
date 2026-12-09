@@ -28,7 +28,7 @@ struct Inner {
     in_text: bool,
 }
 
-pub struct Anzeige {
+pub struct LiveDisplay {
     inner: Mutex<Inner>,
     stop: AtomicBool,
 }
@@ -37,8 +37,8 @@ pub struct Anzeige {
 /// than the text that matters.
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
-impl Anzeige {
-    pub fn neu() -> Arc<Self> {
+impl LiveDisplay {
+    pub fn new() -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner {
                 activity: None,
@@ -50,8 +50,8 @@ impl Anzeige {
     }
 
     /// Start the painting thread. Ends once `beenden` was called.
-    pub fn takten(anzeige: &Arc<Self>) -> std::thread::JoinHandle<()> {
-        let a = Arc::clone(anzeige);
+    pub fn spawn_painter(display: &Arc<Self>) -> std::thread::JoinHandle<()> {
+        let a = Arc::clone(display);
         let mut step = 0usize;
 
         std::thread::spawn(move || {
@@ -63,7 +63,7 @@ impl Anzeige {
         })
     }
 
-    pub fn beenden(&self) {
+    pub fn end(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.clear();
     }
@@ -73,7 +73,7 @@ impl Anzeige {
     /// **The clock only restarts on a DIFFERENT activity.** The engine sends
     /// `status: requesting` several times per turn; resetting the clock each
     /// time would never show a number above zero.
-    pub fn taetigkeit(&self, what: Option<String>) {
+    pub fn activity(&self, what: Option<String>) {
         let Ok(mut i) = self.inner.lock() else { return };
 
         match (what, i.activity.take()) {
@@ -107,7 +107,7 @@ impl Anzeige {
     }
 
     /// A line of the console's own (tool call, hint, error).
-    pub fn zeile(&self, text: &str) {
+    pub fn line(&self, text: &str) {
         let Ok(mut i) = self.inner.lock() else { return };
 
         Self::clear_line(&mut i);
@@ -122,7 +122,7 @@ impl Anzeige {
     }
 
     /// End the text flow without printing anything.
-    pub fn absatz(&self) {
+    pub fn paragraph(&self) {
         let Ok(mut i) = self.inner.lock() else { return };
 
         Self::clear_line(&mut i);
@@ -192,7 +192,7 @@ pub fn duration(seconds: u64) -> String {
 /// `mcp__rechner__rechner-dienste` is the address, not the name. The middle
 /// part is the server, which is already on screen. Cutting only `mcp__` would
 /// show the same word twice (`rechner__rechner-datentraeger`).
-pub fn werkzeugname(raw: &str) -> String {
+pub fn tool_name(raw: &str) -> String {
     let bare = raw.strip_prefix("mcp__").unwrap_or(raw);
 
     // The real name follows the server. Without `__` it is a built-in tool
@@ -208,7 +208,7 @@ pub fn werkzeugname(raw: &str) -> String {
 /// **Why at all.** `⚒ rechner-befehl` says that something happens, not what.
 /// `⚒ rechner-befehl  systemctl is-active reverb` says it. Whoever gives a
 /// program control over their machine should see what it does with it.
-pub fn argumente_kurz(raw: &str, limit: usize) -> String {
+pub fn short_arguments(raw: &str, limit: usize) -> String {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         // Incomplete JSON is the normal case while the arguments still
         // stream: then the raw text, without the leading brace.
@@ -277,29 +277,29 @@ mod tests {
     #[test]
     fn the_tool_name_keeps_only_the_name() {
         assert_eq!(
-            werkzeugname("mcp__rechner__rechner-dienste"),
+            tool_name("mcp__rechner__rechner-dienste"),
             "rechner-dienste"
         );
         assert_eq!(
-            werkzeugname("mcp__ai-brain__list-tasks-tool"),
+            tool_name("mcp__ai-brain__list-tasks-tool"),
             "list-tasks-tool"
         );
         // Built-in tools keep their names.
-        assert_eq!(werkzeugname("Bash"), "Bash");
-        assert_eq!(werkzeugname("Read"), "Read");
+        assert_eq!(tool_name("Bash"), "Bash");
+        assert_eq!(tool_name("Read"), "Read");
     }
 
     #[test]
     fn the_clock_keeps_running_for_the_same_activity() {
         // The engine sends `status: requesting` several times per turn.
         // Resetting the clock each time would never show a number above zero.
-        let a = Anzeige::neu();
+        let a = LiveDisplay::new();
 
-        a.taetigkeit(Some("denkt".into()));
+        a.activity(Some("denkt".into()));
         let first = a.inner.lock().unwrap().activity.as_ref().unwrap().1;
 
         std::thread::sleep(Duration::from_millis(20));
-        a.taetigkeit(Some("denkt".into()));
+        a.activity(Some("denkt".into()));
         let second = a.inner.lock().unwrap().activity.as_ref().unwrap().1;
 
         assert_eq!(first, second, "the same activity must not reset the clock");
@@ -307,13 +307,13 @@ mod tests {
 
     #[test]
     fn another_activity_resets_the_clock() {
-        let a = Anzeige::neu();
+        let a = LiveDisplay::new();
 
-        a.taetigkeit(Some("denkt".into()));
+        a.activity(Some("denkt".into()));
         let first = a.inner.lock().unwrap().activity.as_ref().unwrap().1;
 
         std::thread::sleep(Duration::from_millis(20));
-        a.taetigkeit(Some("rechner-befehl arbeitet".into()));
+        a.activity(Some("rechner-befehl arbeitet".into()));
         let second = a.inner.lock().unwrap().activity.as_ref().unwrap().1;
 
         assert!(second > first, "a new activity needs a new clock");
@@ -331,20 +331,20 @@ mod tests {
     fn the_most_telling_value_comes_first() {
         let raw = r#"{"frist":60,"befehl":"systemctl is-active reverb"}"#;
 
-        assert_eq!(argumente_kurz(raw, 60), "systemctl is-active reverb");
+        assert_eq!(short_arguments(raw, 60), "systemctl is-active reverb");
     }
 
     #[test]
     fn otherwise_the_keys_are_listed() {
         let raw = r#"{"dienste":["reverb.service"]}"#;
 
-        assert_eq!(argumente_kurz(raw, 60), r#"dienste=["reverb.service"]"#);
+        assert_eq!(short_arguments(raw, 60), r#"dienste=["reverb.service"]"#);
     }
 
     #[test]
     fn incomplete_json_still_gives_something() {
         // The normal case while the arguments still stream.
-        let out = argumente_kurz("{\"query\": \"select:mc", 60);
+        let out = short_arguments("{\"query\": \"select:mc", 60);
 
         assert!(out.contains("query"), "{out}");
         assert!(!out.starts_with('{'), "{out}");
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn multiple_lines_become_one() {
         let raw = r#"{"befehl":"zeile eins\nzeile zwei"}"#;
-        let out = argumente_kurz(raw, 60);
+        let out = short_arguments(raw, 60);
 
         assert!(!out.contains('\n'), "{out}");
         assert_eq!(out, "zeile eins zeile zwei");
@@ -364,7 +364,7 @@ mod tests {
         // `len()` counts bytes: a cut inside an umlaut would give invalid
         // UTF-8.
         let raw = format!(r#"{{"befehl":"{}"}}"#, "ä".repeat(50));
-        let out = argumente_kurz(&raw, 10);
+        let out = short_arguments(&raw, 10);
 
         assert_eq!(out.chars().count(), 10);
         assert!(out.ends_with('…'));

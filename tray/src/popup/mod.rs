@@ -30,15 +30,15 @@
 
 use std::io::Read;
 
-mod farben;
-mod flaeche;
+mod colors;
+mod font;
 mod hyprland;
-mod malen;
-mod schrift;
+mod paint;
+mod surface;
 
-pub use flaeche::moeglich;
+pub use surface::is_supported;
 
-use crate::menue::{Aktion, Eintrag};
+use crate::menu::{Action, Entry};
 
 /// After this long without a choice the window closes by itself.
 pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
@@ -47,14 +47,14 @@ pub const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
 ///
 /// Returns `Ok(())` when nothing was chosen — clicking away is not an error.
 /// Nothing is written to `stdout` then.
-pub fn als_prozess() -> Result<(), String> {
+pub fn run_as_process() -> Result<(), String> {
     let mut input = String::new();
 
     std::io::stdin()
         .read_to_string(&mut input)
         .map_err(|e| format!("Cannot read the menu from stdin: {e}"))?;
 
-    let entries: Vec<Eintrag> = serde_json::from_str(input.trim())
+    let entries: Vec<Entry> = serde_json::from_str(input.trim())
         .map_err(|e| format!("Cannot read the menu ({e}). Expected the list from `menue`."))?;
 
     if entries.is_empty() {
@@ -63,7 +63,7 @@ pub fn als_prozess() -> Result<(), String> {
 
     start_patience();
 
-    let chosen = flaeche::zeigen(entries)?;
+    let chosen = surface::show(entries)?;
 
     if let Some(action) = chosen {
         let line =
@@ -86,14 +86,14 @@ pub fn als_prozess() -> Result<(), String> {
 /// window nobody could check.
 ///
 /// This writes exactly the buffer the window shows: the same
-/// [`malen::Aufbau::rechnen`] layout, the same theme colours, the same font.
+/// [`paint::Layout::compute`] layout, the same theme colours, the same font.
 /// What it does **not** answer is the position on screen — that depends on
 /// the bar and is measured with `hyprctl layers`.
 ///
 /// The box background may be translucent (`popups.background-alpha`), but
 /// PPM has no alpha. So it is laid over a checkerboard: that shows where
 /// something shines through instead of passing it off as a shade.
-pub fn als_bild(path: Option<&str>) -> Result<(), String> {
+pub fn run_as_image(path: Option<&str>) -> Result<(), String> {
     let path = path.ok_or("Where to? `--menue-bild <file.ppm>`")?;
 
     let mut input = String::new();
@@ -102,7 +102,7 @@ pub fn als_bild(path: Option<&str>) -> Result<(), String> {
         .read_to_string(&mut input)
         .map_err(|e| format!("Cannot read the menu from stdin: {e}"))?;
 
-    let entries: Vec<Eintrag> = serde_json::from_str(input.trim())
+    let entries: Vec<Entry> = serde_json::from_str(input.trim())
         .map_err(|e| format!("Cannot read the menu ({e}). Expected the list from `menue`."))?;
 
     if entries.is_empty() {
@@ -124,31 +124,31 @@ pub fn als_bild(path: Option<&str>) -> Result<(), String> {
         .ok()
         .and_then(|v| v.parse::<i64>().ok())
         .map_or_else(
-            || malen::Aufbau::erster_klickbarer(&entries, false),
+            || paint::Layout::first_clickable(&entries, false),
             |i| usize::try_from(i).ok(),
         );
 
-    let style = farben::Stil::aus_theme();
-    let mut font = schrift::Schrift::laden(style.schriftgrad * scale)?;
+    let style = colors::Style::from_theme();
+    let mut font = font::Typeface::load(style.font_size * scale)?;
 
-    let layout = malen::Aufbau::rechnen(
+    let layout = paint::Layout::compute(
         &entries,
         &style,
         &mut font,
         scale,
-        malen::Anker {
-            maus_x: 400.0,
-            maus_y: 13.0,
-            leiste: None,
+        paint::PopupAnchor {
+            mouse_x: 400.0,
+            mouse_y: 13.0,
+            bar: None,
         },
         1920,
         1080,
     );
 
     let mut buffer = vec![0u32; layout.pixel()];
-    layout.malen(&mut buffer, &entries, &mut font, highlight);
+    layout.paint(&mut buffer, &entries, &mut font, highlight);
 
-    let (width, height) = (layout.kasten.breite, layout.kasten.hoehe);
+    let (width, height) = (layout.rect.width, layout.rect.height);
     let mut ppm = format!("P6\n{width} {height}\n255\n").into_bytes();
 
     for y in 0..height {
@@ -195,12 +195,12 @@ fn start_patience() {
 }
 
 /// The tray's handle on a running menu window.
-pub struct Fenster {
+pub struct PopupWindow {
     child: Option<std::process::Child>,
 }
 
-impl Fenster {
-    pub fn keins() -> Self {
+impl PopupWindow {
+    pub fn none() -> Self {
         Self { child: None }
     }
 
@@ -210,7 +210,7 @@ impl Fenster {
     /// says whether the child still runs. A flag would be wrong exactly when
     /// it matters — after the user clicked the window away and the tray
     /// never heard of it.
-    pub fn offen(&mut self) -> bool {
+    pub fn is_open(&mut self) -> bool {
         let Some(child) = self.child.as_mut() else {
             return false;
         };
@@ -224,7 +224,7 @@ impl Fenster {
     }
 
     /// Close the menu if it is open.
-    pub fn schliessen(&mut self) {
+    pub fn close(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
@@ -236,15 +236,15 @@ impl Fenster {
     /// The way back is a thread, not a return value: `Activate` arrives on
     /// the D-Bus thread and must be answered at once — while the user looks
     /// at the menu, the bar must not wait for a reply.
-    pub fn oeffnen(
+    pub fn open(
         &mut self,
-        entries: &[Eintrag],
-        signals: std::sync::mpsc::Sender<crate::kern::Signal>,
+        entries: &[Entry],
+        signals: std::sync::mpsc::Sender<crate::control::Signal>,
     ) -> Result<(), String> {
         use std::io::Write;
         use std::process::{Command, Stdio};
 
-        self.schliessen();
+        self.close();
 
         let own_exe = std::env::current_exe().map_err(|e| format!("Own path not found: {e}"))?;
 
@@ -291,8 +291,8 @@ impl Fenster {
                 return;
             }
 
-            if let Ok(action) = serde_json::from_str::<Aktion>(answer) {
-                let _ = signals.send(crate::kern::Signal::Gewaehlt(action));
+            if let Ok(action) = serde_json::from_str::<Action>(answer) {
+                let _ = signals.send(crate::control::Signal::Selected(action));
             } else {
                 // Unreadable answer: do nothing. Guessing an action would be
                 // worse than missing one — "relay on" and "quit tray" share
@@ -304,13 +304,13 @@ impl Fenster {
     }
 }
 
-impl Drop for Fenster {
+impl Drop for PopupWindow {
     /// When the tray ends, its menu goes too.
     ///
     /// Otherwise a screen-sized surface would sit over the bar, waiting for a
     /// click for a tray that no longer exists.
     fn drop(&mut self) {
-        self.schliessen();
+        self.close();
     }
 }
 
@@ -322,19 +322,19 @@ mod tests {
     /// again.
     #[test]
     fn without_a_child_nothing_is_open() {
-        let mut f = Fenster::keins();
+        let mut f = PopupWindow::none();
 
-        assert!(!f.offen());
-        assert!(!f.offen());
+        assert!(!f.is_open());
+        assert!(!f.is_open());
 
         // And closing must still not fail.
-        f.schliessen();
-        assert!(!f.offen());
+        f.close();
+        assert!(!f.is_open());
     }
 
-    /// `offen()` asks the operating system, not a flag.
+    /// `is_open()` asks the operating system, not a flag.
     ///
-    /// Checked with a process that ends at once: afterwards `offen()` must
+    /// Checked with a process that ends at once: afterwards `is_open()` must
     /// say `false` without anyone telling it. Toggling depends on exactly
     /// this — it is the only way the tray learns of a click-away.
     #[test]
@@ -346,11 +346,11 @@ mod tests {
             return;
         };
 
-        let mut f = Fenster { child: Some(child) };
+        let mut f = PopupWindow { child: Some(child) };
 
         // Give the child a moment; `true` is fast, but not instant.
         for _ in 0..100 {
-            if !f.offen() {
+            if !f.is_open() {
                 return;
             }
 

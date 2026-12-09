@@ -30,7 +30,7 @@
 //! display that repeats its own intention is technically right and answers
 //! nothing.
 
-use crate::{config, erinnerungen, leitung, neustart, pairing, select, sync};
+use crate::{config, memories, pairing, relay, restart, select, sync};
 
 const HELP: &str = "\
 Sets this machine up completely for AI Brain — in one command.
@@ -75,7 +75,7 @@ struct Report {
     relay: String,
     tray: String,
     /// What happened to the RUNNING processes.
-    refreshed: Vec<(&'static str, neustart::Lage)>,
+    refreshed: Vec<(&'static str, restart::Situation)>,
 }
 
 struct Wish {
@@ -127,7 +127,7 @@ fn parse(args: &[String]) -> Result<Wish, String> {
     Ok(w)
 }
 
-pub fn verwalten(args: &[String]) -> Result<(), String> {
+pub fn manage(args: &[String]) -> Result<(), String> {
     if args
         .iter()
         .any(|a| a == "--help" || a == "-h" || a == "help")
@@ -155,7 +155,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         println!();
 
         for (what, state) in &report.refreshed {
-            println!("  {what:<22}: {}", state.wort());
+            println!("  {what:<22}: {}", state.word());
         }
 
         println!();
@@ -174,8 +174,8 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
 
     // The guard sits BEFORE step 3 and does not abort: connection and sync
     // are done, and the summary should say what is missing. See
-    // `config::riegel_bauverzeichnis` for the reason behind it.
-    match config::riegel_bauverzeichnis() {
+    // `config::guard_build_dir` for the reason behind it.
+    match config::guard_build_dir() {
         Ok(()) => tools(&mut report),
         Err(reason) => {
             println!("{reason}");
@@ -289,9 +289,9 @@ fn tools(report: &mut Report) {
     // Asked BEFORE writing, or the answer is always "yes". The write happens
     // either way: it also clears out old keys, and a second run should be
     // able to catch up on that.
-    let claude_before = config::claude_eintrag_genau();
+    let claude_before = config::claude_entry_exact();
 
-    report.claude = match config::write_claude_config_mit_bericht() {
+    report.claude = match config::write_claude_config_with_report() {
         Ok((path, removed)) => {
             println!("Claude Code   : {}", path.display());
 
@@ -300,7 +300,7 @@ fn tools(report: &mut Report) {
             }
 
             // Read back, not claimed.
-            if !config::claude_hat_eintrag() {
+            if !config::claude_has_entry() {
                 "written, but not found again — please check".to_string()
             } else if claude_before {
                 format!("unchanged in {}", path.display())
@@ -322,7 +322,7 @@ fn tools(report: &mut Report) {
     // the one from `~/.claude.json` into the accounts, and there may be no
     // accounts at all. A line that claims more than happened is worse than
     // none.
-    report.imkr = match config::imkr_konten_versorgen() {
+    report.imkr = match config::provision_imkr_accounts() {
         Ok(Some(_)) => {
             println!("imkr accounts : spread through \"imkr account sync\"");
 
@@ -332,7 +332,7 @@ fn tools(report: &mut Report) {
             // `None` means "no information": older imkr does not know
             // `account ls --json`. That is different from "no accounts", and
             // the line says the two apart.
-            match config::imkr_konten_stand() {
+            match config::imkr_accounts_status() {
                 Some(accounts) if accounts.is_empty() => {
                     println!("                no claude accounts");
                     "spread, no claude accounts".to_string()
@@ -410,8 +410,8 @@ fn tools(report: &mut Report) {
 fn sync_memories() -> String {
     let args = ["--apply".to_string()];
 
-    match erinnerungen::abgleichen_mit_bilanz(&args) {
-        Ok((tally, dir)) => erinnerungen::bilanz_wort(&tally, &dir),
+    match memories::reconcile_with_summary(&args) {
+        Ok((tally, dir)) => memories::summary_word(&tally, &dir),
         Err(reason) => format!("not synced: {}", short(&reason)),
     }
 }
@@ -448,12 +448,12 @@ fn short(reason: &str) -> String {
 /// **The state comes from reading back.** This line once said "entry created"
 /// on every run: Codex and `pi` replace an existing entry silently, so on the
 /// second run the line claimed something that had not happened. See
-/// `config::Eintragsstand`.
-fn entry_line(column: &str, result: Result<Option<config::Eintragsstand>, String>) -> String {
+/// `config::EntryStatus`.
+fn entry_line(column: &str, result: Result<Option<config::EntryStatus>, String>) -> String {
     match result {
         Ok(Some(state)) => {
-            println!("{column}: {}", state.wort());
-            state.kurz().clone()
+            println!("{column}: {}", state.word());
+            state.short().clone()
         }
         Ok(None) => {
             println!("{column}: not installed, skipped");
@@ -475,7 +475,7 @@ fn relay_and_tray(wish: &Wish, report: &mut Report) {
         println!();
 
         if ask("Start the relay service at login?", wish.ask) {
-            match leitung::autostart_ein() {
+            match relay::enable_autostart() {
                 Ok(()) => "set up".to_string(),
                 Err(reason) => format!("not set up: {}", short(&reason)),
             }
@@ -516,14 +516,14 @@ fn refresh(report: &mut Report) {
     let own = std::env::current_exe().ok();
 
     if let Some(tray) = tray_program() {
-        let state = neustart::tray_auffrischen(&tray);
-        println!("Tray, running         : {}", state.wort());
+        let state = restart::refresh_tray(&tray);
+        println!("Tray, running         : {}", state.word());
         report.refreshed.push(("Tray", state));
     }
 
     if let Some(harness) = own {
-        let state = neustart::dienst_auffrischen(&harness);
-        println!("Relay service, running: {}", state.wort());
+        let state = restart::refresh_service(&harness);
+        println!("Relay service, running: {}", state.word());
         report.refreshed.push(("Relay service", state));
     }
 }
@@ -626,7 +626,7 @@ fn ask(text: &str, ask_user: bool) -> bool {
 fn advise(b: &Report) {
     for (what, state) in &b.refreshed {
         if let Some(advice) = state.rat() {
-            println!("⚠ {what}: {}", state.wort());
+            println!("⚠ {what}: {}", state.word());
 
             for line in advice.split_inclusive(". ") {
                 println!("  {}", line.trim());
@@ -657,10 +657,10 @@ fn summarize(b: &Report) {
     // What is set up says nothing about what RUNS. Both once shared one line,
     // and the line claimed the wrong thing.
     for (what, state) in &b.refreshed {
-        println!("  {what:<14}: {} (running process)", state.wort());
+        println!("  {what:<14}: {} (running process)", state.word());
     }
 
-    println!("  Relay now     : {}", leitung::stand_wort());
+    println!("  Relay now     : {}", relay::status_word());
     println!();
 
     advise(b);

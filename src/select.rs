@@ -49,14 +49,14 @@ impl Entry {
 /// then a name means every type, and a skill `playwright` cannot be told apart
 /// from the MCP server `playwright`. For that case the old behaviour stays,
 /// rather than guessing.
-pub struct Auswahl {
+pub struct Selection {
     /// `type/slug`, only when `typed`.
     keys: BTreeSet<String>,
     slugs: BTreeSet<String>,
     typed: bool,
 }
 
-impl Auswahl {
+impl Selection {
     fn read(state: &serde_json::Value) -> Self {
         let slugs = state
             .get("slugs")
@@ -69,7 +69,7 @@ impl Auswahl {
             });
 
         let Some(items) = state.get("items").and_then(|i| i.as_array()) else {
-            return Auswahl {
+            return Selection {
                 keys: BTreeSet::new(),
                 slugs,
                 typed: false,
@@ -85,7 +85,7 @@ impl Auswahl {
             })
             .collect();
 
-        Auswahl {
+        Selection {
             keys,
             slugs,
             typed: true,
@@ -93,8 +93,8 @@ impl Auswahl {
     }
 
     /// Nothing chosen — for machines that know no MCP server yet.
-    pub fn leer() -> Self {
-        Auswahl {
+    pub fn empty() -> Self {
+        Selection {
             keys: BTreeSet::new(),
             slugs: BTreeSet::new(),
             typed: true,
@@ -102,7 +102,7 @@ impl Auswahl {
     }
 
     /// Is exactly this entry chosen?
-    pub fn enthaelt(&self, kind: &str, slug: &str) -> bool {
+    pub fn contains(&self, kind: &str, slug: &str) -> bool {
         if self.typed {
             self.keys.contains(&format!("{kind}/{slug}"))
         } else {
@@ -130,7 +130,7 @@ impl Auswahl {
 ///
 /// For `sync`: MCP servers are only registered when they are listed here.
 /// Mode "all" does not count for that.
-pub fn ausdruecklich_gewaehlt(connection: &Connection, token: &str) -> Result<Auswahl, String> {
+pub fn explicitly_chosen(connection: &Connection, token: &str) -> Result<Selection, String> {
     let state = mcp::call_tool(
         connection,
         token,
@@ -138,7 +138,7 @@ pub fn ausdruecklich_gewaehlt(connection: &Connection, token: &str) -> Result<Au
         serde_json::json!({ "catalogue": false, "device": "" }),
     )?;
 
-    Ok(Auswahl::read(&state))
+    Ok(Selection::read(&state))
 }
 
 fn is_mcp_key(key: &str) -> bool {
@@ -351,7 +351,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     )?;
 
     let catalogue = read_catalogue(&state);
-    let read = Auswahl::read(&state);
+    let read = Selection::read(&state);
     let mut choice = Choice {
         typed: read.typed,
         chosen: read.as_keys(&catalogue),
@@ -852,20 +852,20 @@ mod tests {
             "slugs": ["playwright"],
             "items": [{ "type": "skill", "slug": "playwright" }],
         });
-        let choice = Auswahl::read(&state);
+        let choice = Selection::read(&state);
 
-        assert!(choice.enthaelt("skill", "playwright"));
+        assert!(choice.contains("skill", "playwright"));
         // The skill of the same name does NOT choose the server too.
-        assert!(!choice.enthaelt("mcp", "playwright"));
+        assert!(!choice.contains("mcp", "playwright"));
     }
 
     #[test]
     fn without_items_the_slug_applies_to_every_type() {
         let state = serde_json::json!({ "mode": "alles", "slugs": ["playwright"] });
-        let choice = Auswahl::read(&state);
+        let choice = Selection::read(&state);
 
-        assert!(choice.enthaelt("mcp", "playwright"));
-        assert!(choice.enthaelt("skill", "playwright"));
+        assert!(choice.contains("mcp", "playwright"));
+        assert!(choice.contains("skill", "playwright"));
         assert_eq!(
             choice.as_keys(&catalogue()),
             set(&["mcp/playwright", "skill/playwright"])

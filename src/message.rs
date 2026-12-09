@@ -70,7 +70,7 @@ struct Sent {
 }
 
 /// `nachricht <kontakte|senden|abholen|bestaetigen> …`
-pub fn fuehren(args: &[String]) -> Result<(), String> {
+pub fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("kontakte") => contacts(&args[1..]),
         Some("senden") => send(&args[1..]),
@@ -88,9 +88,9 @@ pub fn fuehren(args: &[String]) -> Result<(), String> {
 /// Returns the value and the flag's position, so the caller does not count
 /// both slots as text — otherwise "--ziel" would end up in the message.
 ///
-/// Also used by [`crate::meldung`]: a second implementation of the same rule
+/// Also used by [`crate::notice`]: a second implementation of the same rule
 /// is a second one that can drift.
-pub(crate) fn flagge(args: &[String], name: &str) -> Option<(String, usize)> {
+pub(crate) fn flag(args: &[String], name: &str) -> Option<(String, usize)> {
     let pos = args.iter().position(|a| a == name)?;
     let value = args.get(pos + 1)?;
 
@@ -152,8 +152,8 @@ fn contacts(args: &[String]) -> Result<(), String> {
 }
 
 fn send(args: &[String]) -> Result<(), String> {
-    let from = flagge(args, "--von");
-    let target = flagge(args, "--ziel");
+    let from = flag(args, "--von");
+    let target = flag(args, "--ziel");
 
     // The positions of the flags and their values are not text.
     let mut taken: Vec<usize> = Vec::new();
@@ -305,7 +305,7 @@ fn confirm(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::flagge;
+    use super::flag;
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(ToString::to_string).collect()
@@ -315,15 +315,15 @@ mod tests {
     fn flag_finds_value_and_position() {
         let a = args(&["alice", "hello", "--ziel", "work/2"]);
 
-        assert_eq!(flagge(&a, "--ziel"), Some(("work/2".to_string(), 2)));
-        assert_eq!(flagge(&a, "--von"), None);
+        assert_eq!(flag(&a, "--ziel"), Some(("work/2".to_string(), 2)));
+        assert_eq!(flag(&a, "--von"), None);
     }
 
     #[test]
     fn flag_without_value_does_not_count() {
         // `--ziel --von x` must not take "--von" as the target, and a trailing
         // `--ziel` without a value must not crash.
-        assert_eq!(flagge(&args(&["--ziel", "--von", "x"]), "--ziel"), None);
-        assert_eq!(flagge(&args(&["hello", "--ziel"]), "--ziel"), None);
+        assert_eq!(flag(&args(&["--ziel", "--von", "x"]), "--ziel"), None);
+        assert_eq!(flag(&args(&["hello", "--ziel"]), "--ziel"), None);
     }
 }

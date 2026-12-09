@@ -12,7 +12,7 @@ use std::process::Command;
 /// Pure, so the switch can be tested without a process, on every machine and
 /// not only on the one the branch is for.
 #[must_use]
-pub fn befehl() -> (&'static str, &'static [&'static str]) {
+pub fn command() -> (&'static str, &'static [&'static str]) {
     if cfg!(target_os = "macos") {
         ("open", &[])
     } else if cfg!(windows) {
@@ -39,8 +39,8 @@ pub fn befehl() -> (&'static str, &'static [&'static str]) {
 /// returns 0 on some systems and does nothing. That is why the assistant
 /// **always** shows the address as well instead of relying on this value.
 #[must_use]
-pub fn jetzt(target: &str) -> bool {
-    let (program, leading_args) = befehl();
+pub fn now(target: &str) -> bool {
+    let (program, leading_args) = command();
 
     Command::new(program)
         .args(leading_args)
@@ -55,7 +55,7 @@ mod tests {
 
     #[test]
     fn every_platform_has_a_program() {
-        let (program, _) = befehl();
+        let (program, _) = command();
 
         assert_ne!(program, "");
         assert!(
@@ -69,7 +69,7 @@ mod tests {
     #[test]
     fn windows_opens_without_a_shell() {
         if cfg!(windows) {
-            let (program, leading_args) = befehl();
+            let (program, leading_args) = command();
 
             assert_eq!(program, "explorer");
             assert_eq!(leading_args, &[] as &[&str]);

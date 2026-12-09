@@ -21,7 +21,7 @@
 //!
 //! `scale` is the factor between them (1.0, 1.25, 2.0 …). Inside this module
 //! everything is in **device pixels**, because that is where the font is
-//! measured; towards the outside [`Aufbau::logisch`] gives the values Wayland
+//! measured; towards the outside [`Layout::logical`] gives the values Wayland
 //! wants. Conversion happens in exactly these two places and nowhere else.
 //!
 //! ## The pixel format
@@ -30,32 +30,32 @@
 //! the multiplication gives bright fringes on semi-transparent edges; that is
 //! the classic mistake here.
 
-use crate::menue::Eintrag;
+use crate::menu::Entry;
 
-use super::farben::{Farbe, Stil};
-use super::schrift::Schrift;
+use super::colors::{Color, Style};
+use super::font::Typeface;
 
 /// A box in **device pixels**.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Kasten {
+pub struct Rect {
     pub x: i32,
     pub y: i32,
-    pub breite: i32,
-    pub hoehe: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// The computed layout: box, rows, hit areas.
 ///
-/// All sizes in this struct are **device pixels**; [`Aufbau::logisch`]
+/// All sizes in this struct are **device pixels**; [`Layout::logical`]
 /// converts them for the outside.
-pub struct Aufbau {
+pub struct Layout {
     /// The box in device pixels, origin is the top left corner of the output.
-    pub kasten: Kasten,
-    pub skalierung: f32,
+    pub rect: Rect,
+    pub scale: f32,
     /// Per entry: index, top and height — **relative to the box**, in device
     /// pixels.
     rows: Vec<(usize, i32, i32)>,
-    style: Stil,
+    style: Style,
     font_size: f32,
     padding: f32,
     border: f32,
@@ -84,19 +84,19 @@ pub struct Aufbau {
 /// few pixels on every click reads as a foreign window, even when colours and
 /// font are right.
 #[derive(Clone, Copy, Debug)]
-pub struct Anker {
+pub struct PopupAnchor {
     /// The pointer position, **output-local and logical**. Horizontally it is
     /// the best information about the icon's centre a Wayland client has: the
     /// click hit the icon, and an icon slot in Omarchy's bar is
     /// `Style.bar.iconSlot` (27 pixels) wide — so the deviation from the real
     /// centre is at most half a slot.
-    pub maus_x: f64,
-    pub maus_y: f64,
+    pub mouse_x: f64,
+    pub mouse_y: f64,
     /// The bar the click landed in — output-local, logical.
     ///
     /// `None` means we do not know where the bar is (no Hyprland, or the call
     /// did not come from a click). Then the box hangs at the pointer.
-    pub leiste: Option<super::hyprland::Flaeche>,
+    pub bar: Option<super::hyprland::LayerArea>,
 }
 
 /// The widest label must not blow up the screen.
@@ -107,7 +107,7 @@ pub struct Anker {
 /// across half the screen is no longer a menu.
 const MAX_WIDTH_LOGICAL: f32 = 460.0;
 
-impl Aufbau {
+impl Layout {
     /// Computes the box for `entries` at `anchor` on a surface of
     /// `surface_width` × `surface_height` — **both logical**.
     ///
@@ -118,28 +118,28 @@ impl Aufbau {
         clippy::cast_precision_loss,
         reason = "pixel sizes and positions within one output, far below 2^23"
     )]
-    pub fn rechnen(
-        entries: &[Eintrag],
-        style: &Stil,
-        font: &mut Schrift,
+    pub fn compute(
+        entries: &[Entry],
+        style: &Style,
+        font: &mut Typeface,
         scale: f32,
-        anchor: Anker,
+        anchor: PopupAnchor,
         surface_width: i32,
         surface_height: i32,
     ) -> Self {
         let s = |logical: f32| (logical * scale).round().max(0.0);
 
-        let padding = s(style.polster);
-        let border = s(style.rahmenbreite);
-        let row_height = s(style.zeilenhoehe).max(8.0);
-        let info_height = s(style.infohoehe).max(8.0);
-        let separator_height = s(style.trennerhoehe).max(3.0);
+        let padding = s(style.padding);
+        let border = s(style.border_width);
+        let row_height = s(style.line_height).max(8.0);
+        let info_height = s(style.info_height).max(8.0);
+        let separator_height = s(style.separator_height).max(3.0);
         let radius = s(style.radius);
         let hover_radius = s(style.hover_radius);
-        let check_column = s(style.haken_spalte);
-        let text_indent = s(style.text_einzug);
-        let separator_indent = s(style.trenner_einzug);
-        let margin = s(style.rand);
+        let check_column = s(style.check_column);
+        let text_indent = s(style.text_indent);
+        let separator_indent = s(style.separator_indent);
+        let margin = s(style.margin);
 
         // ## The width
         //
@@ -168,7 +168,7 @@ impl Aufbau {
         // "…": the very row that set the width came out cut off.
         let width = (text_width + text_indent + 2.0 * (padding + border) + 1.0)
             .ceil()
-            .max(s(style.breite_soll))
+            .max(s(style.target_width))
             .min(s(MAX_WIDTH_LOGICAL))
             .min((surface_width as f32 * scale - 2.0 * margin).max(s(120.0)));
 
@@ -180,8 +180,8 @@ impl Aufbau {
 
         for (i, e) in entries.iter().enumerate() {
             let h = match e {
-                Eintrag::Trenner => separator_height,
-                Eintrag::Zeile(_) => info_height,
+                Entry::Separator => separator_height,
+                Entry::Line(_) => info_height,
                 _ => row_height,
             };
 
@@ -193,19 +193,19 @@ impl Aufbau {
 
         let surface_width_dev = (surface_width as f32 * scale).round();
         let surface_height_dev = (surface_height as f32 * scale).round();
-        let mouse_x_dev = (anchor.maus_x as f32 * scale).round();
-        let mouse_y_dev = (anchor.maus_y as f32 * scale).round();
+        let mouse_x_dev = (anchor.mouse_x as f32 * scale).round();
+        let mouse_y_dev = (anchor.mouse_y as f32 * scale).round();
 
         // ## The normal case: at the bar
         //
         // Exactly the computation from `PopupCard.onAnchoring`, only with the
         // bar instead of the icon button — a Wayland client does not know the
         // icon's width, but it knows the bar's height via `hyprctl layers`.
-        let (mut x, mut y) = if let Some(bar) = anchor.leiste {
+        let (mut x, mut y) = if let Some(bar) = anchor.bar {
             let bx = (bar.x as f32 * scale).round();
             let by = (bar.y as f32 * scale).round();
-            let bw = (bar.breite as f32 * scale).round();
-            let bh = (bar.hoehe as f32 * scale).round();
+            let bw = (bar.width as f32 * scale).round();
+            let bh = (bar.height as f32 * scale).round();
 
             // Horizontal or vertical? Omarchy asks `bar.position`; we only
             // see the surface, and a bar is always clearly longer in its main
@@ -282,16 +282,16 @@ impl Aufbau {
         y = y.clamp(margin, (surface_height_dev - height - margin).max(margin));
 
         Self {
-            kasten: Kasten {
+            rect: Rect {
                 x: x.round() as i32,
                 y: y.round() as i32,
-                breite: width as i32,
-                hoehe: height as i32,
+                width: width as i32,
+                height: height as i32,
             },
-            skalierung: scale,
+            scale,
             rows,
             style: style.clone(),
-            font_size: s(style.schriftgrad),
+            font_size: s(style.font_size),
             padding,
             border,
             radius,
@@ -312,22 +312,22 @@ impl Aufbau {
         clippy::cast_precision_loss,
         reason = "pixel sizes and positions within one output, far below 2^23"
     )]
-    pub fn logisch(&self) -> (i32, i32, i32, i32) {
-        let nearest = |dev: i32| (dev as f32 / self.skalierung).round() as i32;
-        let up = |dev: i32| (dev as f32 / self.skalierung).ceil() as i32;
+    pub fn logical(&self) -> (i32, i32, i32, i32) {
+        let nearest = |dev: i32| (dev as f32 / self.scale).round() as i32;
+        let up = |dev: i32| (dev as f32 / self.scale).ceil() as i32;
 
         (
-            nearest(self.kasten.x),
-            nearest(self.kasten.y),
-            up(self.kasten.breite).max(1),
-            up(self.kasten.hoehe).max(1),
+            nearest(self.rect.x),
+            nearest(self.rect.y),
+            up(self.rect.width).max(1),
+            up(self.rect.height).max(1),
         )
     }
 
     /// How many pixels does the buffer have?
     pub fn pixel(&self) -> usize {
-        let width = usize::try_from(self.kasten.breite).unwrap_or(0);
-        let height = usize::try_from(self.kasten.hoehe).unwrap_or(0);
+        let width = usize::try_from(self.rect.width).unwrap_or(0);
+        let height = usize::try_from(self.rect.height).unwrap_or(0);
 
         width * height
     }
@@ -342,11 +342,11 @@ impl Aufbau {
         clippy::cast_possible_truncation,
         reason = "pointer positions within one output, far below 2^23"
     )]
-    pub fn im_kasten(&self, x: f64, y: f64) -> bool {
-        let x_dev = (x as f32 * self.skalierung).round() as i32;
-        let y_dev = (y as f32 * self.skalierung).round() as i32;
+    pub fn in_rect(&self, x: f64, y: f64) -> bool {
+        let x_dev = (x as f32 * self.scale).round() as i32;
+        let y_dev = (y as f32 * self.scale).round() as i32;
 
-        x_dev >= 0 && y_dev >= 0 && x_dev < self.kasten.breite && y_dev < self.kasten.hoehe
+        x_dev >= 0 && y_dev >= 0 && x_dev < self.rect.width && y_dev < self.rect.height
     }
 
     /// Which entry lies under `(x, y)` — **box-local**, logical?
@@ -359,26 +359,26 @@ impl Aufbau {
         clippy::cast_possible_truncation,
         reason = "pointer positions within one output, far below 2^23"
     )]
-    pub fn treffer(&self, entries: &[Eintrag], x: f64, y: f64) -> Option<usize> {
-        if !self.im_kasten(x, y) {
+    pub fn hit(&self, entries: &[Entry], x: f64, y: f64) -> Option<usize> {
+        if !self.in_rect(x, y) {
             return None;
         }
 
-        let y_dev = (y as f32 * self.skalierung).round() as i32;
+        let y_dev = (y as f32 * self.scale).round() as i32;
 
         self.rows
             .iter()
             .find(|(_, top, height)| y_dev >= *top && y_dev < *top + *height)
             .map(|(i, _, _)| *i)
-            .filter(|i| entries.get(*i).is_some_and(Eintrag::klickbar))
+            .filter(|i| entries.get(*i).is_some_and(Entry::clickable))
     }
 
     /// The first or last clickable entry — for the keyboard.
-    pub fn erster_klickbarer(entries: &[Eintrag], backwards: bool) -> Option<usize> {
+    pub fn first_clickable(entries: &[Entry], backwards: bool) -> Option<usize> {
         let mut candidates: Vec<usize> = entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.klickbar())
+            .filter(|(_, e)| e.clickable())
             .map(|(i, _)| i)
             .collect();
 
@@ -390,13 +390,13 @@ impl Aufbau {
     }
 
     /// The next clickable entry after `from`, wrapping around.
-    pub fn naechster_klickbarer(
-        entries: &[Eintrag],
+    pub fn next_clickable(
+        entries: &[Entry],
         from: Option<usize>,
         backwards: bool,
     ) -> Option<usize> {
         let Some(from) = from else {
-            return Self::erster_klickbarer(entries, backwards);
+            return Self::first_clickable(entries, backwards);
         };
 
         let count = entries.len();
@@ -408,7 +408,7 @@ impl Aufbau {
                 (from + step) % count
             };
 
-            if entries[i].klickbar() {
+            if entries[i].clickable() {
                 return Some(i);
             }
         }
@@ -426,15 +426,15 @@ impl Aufbau {
         clippy::cast_precision_loss,
         reason = "pixel sizes and positions within one output, far below 2^23"
     )]
-    pub fn malen(
+    pub fn paint(
         &self,
         buffer: &mut [u32],
-        entries: &[Eintrag],
-        font: &mut Schrift,
+        entries: &[Entry],
+        font: &mut Typeface,
         under_pointer: Option<usize>,
     ) {
-        let width = self.kasten.breite;
-        let height = self.kasten.hoehe;
+        let width = self.rect.width;
+        let height = self.rect.height;
 
         buffer.fill(0);
 
@@ -474,11 +474,11 @@ impl Aufbau {
                 let on_border = (outer - inner).clamp(0.0, 1.0);
 
                 if on_border > 0.0 {
-                    blend(buffer, width, height, x, y, self.style.rahmen, on_border);
+                    blend(buffer, width, height, x, y, self.style.border, on_border);
                 }
 
                 if inner > 0.0 {
-                    blend(buffer, width, height, x, y, self.style.hintergrund, inner);
+                    blend(buffer, width, height, x, y, self.style.background, inner);
                 }
             }
         }
@@ -504,15 +504,15 @@ impl Aufbau {
             // One pixel means a **logical** one — on a scaled screen that is
             // `scale` device pixels. With a fixed 1 the line would be half as
             // thick as Omarchy's at scale 2 and look like a rendering glitch.
-            if let Eintrag::Trenner = entry {
-                let thickness = self.skalierung.round().max(1.0) as i32;
+            if let Entry::Separator = entry {
+                let thickness = self.scale.round().max(1.0) as i32;
                 let y = top + (*row_height - thickness) / 2;
                 let x0 = content_left + self.separator_indent.round() as i32;
                 let x1 = content_right - self.separator_indent.round() as i32;
 
                 for yy in y..y + thickness {
                     for xx in x0..x1 {
-                        blend(buffer, width, height, xx, yy, self.style.trenner, 1.0);
+                        blend(buffer, width, height, xx, yy, self.style.separator, 1.0);
                     }
                 }
 
@@ -542,7 +542,7 @@ impl Aufbau {
                         );
 
                         if d > 0.0 {
-                            blend(buffer, width, height, xx, yy, self.style.auswahl, d);
+                            blend(buffer, width, height, xx, yy, self.style.selection, d);
                         }
                     }
                 }
@@ -557,8 +557,8 @@ impl Aufbau {
             // (`menu.selected-text`) is a different state and wrong in the
             // tray menu.
             let colour = match entry {
-                Eintrag::Zeile(_) => self.style.text_matt,
-                _ if !entry.klickbar() => self.style.text.blasser(self.style.matt),
+                Entry::Line(_) => self.style.text_dim,
+                _ if !entry.clickable() => self.style.text.faded(self.style.disabled_opacity),
                 _ => self.style.text,
             };
 
@@ -583,12 +583,12 @@ impl Aufbau {
             // of the bar shows. If the font has it, we use it; if not, we draw
             // two strokes. Why not always draw: a self-drawn check mark next to
             // a typeset one is exactly the difference this is meant to remove.
-            // Why not always typeset: see `Schrift::has_glyph`.
-            if let Eintrag::Haken { gesetzt: true, .. } = entry {
-                let colour = if entry.klickbar() {
+            // Why not always typeset: see `Typeface::has_glyph`.
+            if let Entry::Check { checked: true, .. } = entry {
+                let colour = if entry.clickable() {
                     self.style.text
                 } else {
-                    self.style.text.blasser(self.style.matt)
+                    self.style.text.faded(self.style.disabled_opacity)
                 };
 
                 let centre_x = content_left as f32 + self.check_column / 2.0;
@@ -622,7 +622,7 @@ impl Aufbau {
 /// range (`Tray.qml`: `text: … ? "" : ""`).
 ///
 /// A private-use code point, so no standard promises it — that is why
-/// [`Schrift::has_glyph`] asks first instead of painting an empty box.
+/// [`Typeface::has_glyph`] asks first instead of painting an empty box.
 const CHECK_GLYPH: char = '\u{f00c}';
 
 /// Shorten text until it fits into `room` device pixels.
@@ -630,7 +630,7 @@ const CHECK_GLYPH: char = '\u{f00c}';
 /// With `…` at the end, not cut hard: a word that ends in the middle of a
 /// letter reads like a rendering glitch, and a glitch in the display of an
 /// error hides the error.
-fn elide(text: &str, room: f32, font: &mut Schrift) -> String {
+fn elide(text: &str, room: f32, font: &mut Typeface) -> String {
     if room <= 0.0 || font.width(text) <= room {
         return text.to_string();
     }
@@ -712,7 +712,7 @@ fn draw_check(
     centre_y: f32,
     size: f32,
     thickness: f32,
-    colour: Farbe,
+    colour: Color,
 ) {
     let h = size / 2.0;
 
@@ -753,7 +753,7 @@ fn draw_line(
     x1: f32,
     y1: f32,
     thickness: f32,
-    colour: Farbe,
+    colour: Color,
 ) {
     let half = thickness / 2.0;
     let from_x = (x0.min(x1) - half - 1.0).floor().max(0.0) as i32;
@@ -795,7 +795,7 @@ fn blend(
     height: i32,
     x: i32,
     y: i32,
-    colour: Farbe,
+    colour: Color,
     coverage: f32,
 ) {
     if x < 0 || y < 0 || x >= width || y >= height {
@@ -846,73 +846,73 @@ fn blend(
 )]
 mod tests {
     use super::*;
-    use crate::menue::Aktion;
-    use crate::popup::hyprland::Flaeche;
+    use crate::menu::Action;
+    use crate::popup::hyprland::LayerArea;
 
-    fn entries() -> Vec<Eintrag> {
+    fn entries() -> Vec<Entry> {
         vec![
-            Eintrag::Zeile("Connected to AI Brain".into()),
-            Eintrag::Zeile("Relay off".into()),
-            Eintrag::Trenner,
-            Eintrag::Haken {
+            Entry::Line("Connected to AI Brain".into()),
+            Entry::Line("Relay off".into()),
+            Entry::Separator,
+            Entry::Check {
                 text: "Live relay".into(),
-                gesetzt: false,
-                aktiv: true,
-                aktion: Aktion::Umschalten,
+                checked: false,
+                enabled: true,
+                action: Action::Toggle,
             },
-            Eintrag::Punkt {
+            Entry::Item {
                 text: "… from now for 30 min".into(),
-                aktiv: true,
-                aktion: Aktion::An("30m".into()),
+                enabled: true,
+                action: Action::On("30m".into()),
             },
-            Eintrag::Trenner,
-            Eintrag::Punkt {
+            Entry::Separator,
+            Entry::Item {
                 text: "Open AI Brain".into(),
-                aktiv: false,
-                aktion: Aktion::Brain,
+                enabled: false,
+                action: Action::Brain,
             },
-            Eintrag::Punkt {
+            Entry::Item {
                 text: "Quit tray".into(),
-                aktiv: true,
-                aktion: Aktion::Beenden,
+                enabled: true,
+                action: Action::Quit,
             },
         ]
     }
 
     /// Without a single font on the machine these tests say nothing instead
     /// of failing — that is the state of a headless CI runner.
-    fn font(scale: f32) -> Option<Schrift> {
-        Schrift::laden(Stil::default().schriftgrad * scale).ok()
+    fn font(scale: f32) -> Option<Typeface> {
+        Typeface::load(Style::default().font_size * scale).ok()
     }
 
     /// The layout at the pointer — the fallback, without a known bar.
     fn layout(
-        list: &[Eintrag],
-        s: &mut Schrift,
+        list: &[Entry],
+        s: &mut Typeface,
         scale: f32,
         mouse: (f64, f64),
         surface: (i32, i32),
-    ) -> Aufbau {
+    ) -> Layout {
         layout_with(list, s, scale, mouse, None, surface)
     }
 
     fn layout_with(
-        list: &[Eintrag],
-        s: &mut Schrift,
+        list: &[Entry],
+        s: &mut Typeface,
         scale: f32,
         mouse: (f64, f64),
-        bar: Option<Flaeche>,
+        bar: Option<LayerArea>,
         surface: (i32, i32),
-    ) -> Aufbau {
-        Aufbau::rechnen(
+    ) -> Layout {
+        Layout::compute(
             list,
-            &Stil::default(),
+            &Style::default(),
             s,
             scale,
-            Anker {
-                maus_x: mouse.0,
-                maus_y: mouse.1,
-                leiste: bar,
+            PopupAnchor {
+                mouse_x: mouse.0,
+                mouse_y: mouse.1,
+                bar,
             },
             surface.0,
             surface.1,
@@ -921,11 +921,11 @@ mod tests {
 
     /// The bar of the test machine, output-local and logical: top, 3072 wide,
     /// 26 high (`hyprctl layers`, namespace `omarchy-bar`).
-    const BAR_TOP: Flaeche = Flaeche {
+    const BAR_TOP: LayerArea = LayerArea {
         x: 0.0,
         y: 0.0,
-        breite: 3072.0,
-        hoehe: 26.0,
+        width: 3072.0,
+        height: 26.0,
     };
 
     /// The menu hangs below the bar and centred under its icon.
@@ -950,16 +950,16 @@ mod tests {
             (3072, 2048),
         );
 
-        let margin = Stil::default().rand as i32;
+        let margin = Style::default().margin as i32;
 
         assert_eq!(
-            a.kasten.y,
-            BAR_TOP.hoehe as i32 + margin,
+            a.rect.y,
+            BAR_TOP.height as i32 + margin,
             "the top edge belongs right below the bar"
         );
         assert_eq!(
-            a.kasten.x,
-            2400 - a.kasten.breite / 2,
+            a.rect.x,
+            2400 - a.rect.width / 2,
             "horizontally centred under the icon"
         );
     }
@@ -982,8 +982,8 @@ mod tests {
         let top = layout_with(&list, &mut s, 1.0, (2400.0, 2.0), Some(BAR_TOP), surface);
         let bottom = layout_with(&list, &mut s, 1.0, (2400.0, 24.0), Some(BAR_TOP), surface);
 
-        assert_eq!(top.kasten.y, bottom.kasten.y);
-        assert_eq!(top.kasten.x, bottom.kasten.x);
+        assert_eq!(top.rect.y, bottom.rect.y);
+        assert_eq!(top.rect.x, bottom.rect.x);
     }
 
     /// A bar at the bottom edge makes the menu open upwards.
@@ -994,11 +994,11 @@ mod tests {
         };
 
         let list = entries();
-        let bar = Flaeche {
+        let bar = LayerArea {
             x: 0.0,
             y: 2022.0,
-            breite: 3072.0,
-            hoehe: 26.0,
+            width: 3072.0,
+            height: 26.0,
         };
 
         let a = layout_with(
@@ -1010,10 +1010,10 @@ mod tests {
             (3072, 2048),
         );
 
-        let margin = Stil::default().rand as i32;
+        let margin = Style::default().margin as i32;
 
         assert_eq!(
-            a.kasten.y + a.kasten.hoehe,
+            a.rect.y + a.rect.height,
             bar.y as i32 - margin,
             "the bottom edge belongs right above the bar"
         );
@@ -1028,19 +1028,19 @@ mod tests {
         };
 
         let list = entries();
-        let bar = Flaeche {
+        let bar = LayerArea {
             x: 0.0,
             y: 0.0,
-            breite: 28.0,
-            hoehe: 2048.0,
+            width: 28.0,
+            height: 2048.0,
         };
 
         let a = layout_with(&list, &mut s, 1.0, (14.0, 1000.0), Some(bar), (3072, 2048));
 
-        let margin = Stil::default().rand as i32;
+        let margin = Style::default().margin as i32;
 
-        assert_eq!(a.kasten.x, bar.breite as i32 + margin);
-        assert_eq!(a.kasten.y, 1000 - a.kasten.hoehe / 2);
+        assert_eq!(a.rect.x, bar.width as i32 + margin);
+        assert_eq!(a.rect.y, 1000 - a.rect.height / 2);
     }
 
     /// If the icon sits at the right end of the bar, the menu stays inside.
@@ -1064,16 +1064,16 @@ mod tests {
             (3072, 2048),
         );
 
-        let margin = Stil::default().rand as i32;
+        let margin = Style::default().margin as i32;
 
-        assert_eq!(a.kasten.x + a.kasten.breite, 3072 - margin);
-        assert!(a.kasten.x >= margin);
+        assert_eq!(a.rect.x + a.rect.width, 3072 - margin);
+        assert!(a.rect.x >= margin);
     }
 
     /// A short menu is exactly as wide as Omarchy's: `Style.space(232)`.
     ///
     /// And a long one grows instead of becoming unreadable — the one
-    /// deliberate deviation from the original, see `Aufbau::rechnen`.
+    /// deliberate deviation from the original, see `Layout::compute`.
     #[test]
     fn a_short_menu_has_omarchys_width_a_long_one_grows() {
         let Some(mut s) = font(1.0) else {
@@ -1081,40 +1081,40 @@ mod tests {
         };
 
         let short = vec![
-            Eintrag::Punkt {
+            Entry::Item {
                 text: "Quit".into(),
-                aktiv: true,
-                aktion: Aktion::Beenden,
+                enabled: true,
+                action: Action::Quit,
             },
-            Eintrag::Trenner,
-            Eintrag::Punkt {
+            Entry::Separator,
+            Entry::Item {
                 text: "More".into(),
-                aktiv: true,
-                aktion: Aktion::Brain,
+                enabled: true,
+                action: Action::Brain,
             },
         ];
 
         let a = layout(&short, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
         assert_eq!(
-            a.kasten.breite,
-            Stil::default().breite_soll as i32,
+            a.rect.width,
+            Style::default().target_width as i32,
             "a short menu must have Omarchy's 232, not less"
         );
 
-        let long = vec![Eintrag::Punkt {
+        let long = vec![Entry::Item {
             text: "Clean up relay (process runs without switch)".into(),
-            aktiv: true,
-            aktion: Aktion::Aus,
+            enabled: true,
+            action: Action::Off,
         }];
 
         let b = layout(&long, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
         assert!(
-            b.kasten.breite > a.kasten.breite,
+            b.rect.width > a.rect.width,
             "the long row must make the box wider ({} vs {})",
-            b.kasten.breite,
-            a.kasten.breite
+            b.rect.width,
+            a.rect.width
         );
     }
 
@@ -1133,21 +1133,21 @@ mod tests {
         let a = layout(&list, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
         let mut without = vec![0u32; a.pixel()];
-        a.malen(&mut without, &list, &mut s, None);
+        a.paint(&mut without, &list, &mut s, None);
 
         let mut with = vec![0u32; a.pixel()];
-        a.malen(&mut with, &list, &mut s, Some(4));
+        a.paint(&mut with, &list, &mut s, Some(4));
 
         let (_, top, height) = *a.rows.iter().find(|(i, _, _)| *i == 4).expect("row");
 
         let content_left = (a.border + a.padding).round() as i32;
-        let content_right = a.kasten.breite - content_left;
+        let content_right = a.rect.width - content_left;
 
         // In the vertical middle of the row the highlight is present across
         // the full width, even with rounded corners.
         let y = top + height / 2;
         let differs = |x: i32| {
-            let i = (y * a.kasten.breite + x) as usize;
+            let i = (y * a.rect.width + x) as usize;
             with[i] != without[i]
         };
 
@@ -1177,10 +1177,10 @@ mod tests {
         let a = layout(&list, &mut s, 2.0, (700.0, 20.0), (1920, 1080));
 
         let mut buffer = vec![0u32; a.pixel()];
-        a.malen(&mut buffer, &list, &mut s, None);
+        a.paint(&mut buffer, &list, &mut s, None);
 
         // Entry 2 is the first separator.
-        assert!(matches!(list[2], Eintrag::Trenner));
+        assert!(matches!(list[2], Entry::Separator));
         let (_, top, height) = *a.rows.iter().find(|(i, _, _)| *i == 2).expect("row");
 
         let content_left = (a.border + a.padding).round() as i32;
@@ -1188,12 +1188,12 @@ mod tests {
 
         // The background of this row, for comparison: far left, where no
         // line may be.
-        let ground = buffer[((top + height / 2) * a.kasten.breite + content_left) as usize];
+        let ground = buffer[((top + height / 2) * a.rect.width + content_left) as usize];
 
         let mut thickness = 0;
 
         for y in top..top + height {
-            if buffer[(y * a.kasten.breite + line_x) as usize] != ground {
+            if buffer[(y * a.rect.width + line_x) as usize] != ground {
                 thickness += 1;
             }
         }
@@ -1203,7 +1203,7 @@ mod tests {
         // And nothing in the indent.
         for y in top..top + height {
             assert_eq!(
-                buffer[(y * a.kasten.breite + content_left) as usize],
+                buffer[(y * a.rect.width + content_left) as usize],
                 ground,
                 "the separator runs into the indent"
             );
@@ -1223,15 +1223,15 @@ mod tests {
         let list = entries();
         let a = layout(&list, &mut s, 1.0, (1800.0, 20.0), (1920, 1080));
 
-        let centre_x = f64::from(a.kasten.breite / 2);
+        let centre_x = f64::from(a.rect.width / 2);
 
         for (i, e) in list.iter().enumerate() {
             let (_, top, height) = a.rows.iter().find(|(j, _, _)| *j == i).expect("row");
             let y = f64::from(top + height / 2);
 
-            let hit = a.treffer(&list, centre_x, y);
+            let hit = a.hit(&list, centre_x, y);
 
-            if e.klickbar() {
+            if e.clickable() {
                 assert_eq!(hit, Some(i), "entry {i} ({:?})", e.text());
             } else {
                 assert_eq!(hit, None, "entry {i} ({:?})", e.text());
@@ -1251,11 +1251,11 @@ mod tests {
 
         for (x, y) in [
             (-1.0, 10.0),
-            (f64::from(a.kasten.breite) + 1.0, 10.0),
+            (f64::from(a.rect.width) + 1.0, 10.0),
             (10.0, -1.0),
-            (10.0, f64::from(a.kasten.hoehe) + 1.0),
+            (10.0, f64::from(a.rect.height) + 1.0),
         ] {
-            assert_eq!(a.treffer(&list, x, y), None, "({x},{y})");
+            assert_eq!(a.hit(&list, x, y), None, "({x},{y})");
         }
     }
 
@@ -1299,14 +1299,14 @@ mod tests {
                         (sw, sh),
                     );
 
-                    let at = format!("{sw}x{sh}@{scale}, pointer ({mx},{my}): {:?}", a.kasten);
+                    let at = format!("{sw}x{sh}@{scale}, pointer ({mx},{my}): {:?}", a.rect);
 
-                    assert!(a.kasten.x >= 0 && a.kasten.y >= 0, "off left/top — {at}");
+                    assert!(a.rect.x >= 0 && a.rect.y >= 0, "off left/top — {at}");
 
                     // The check against the surface belongs in LOGICAL units:
                     // that is what Wayland sees, and there it is decided
                     // whether something gets cut off.
-                    let (lx, ly, lw, lh) = a.logisch();
+                    let (lx, ly, lw, lh) = a.logical();
 
                     assert!(lx >= 0 && ly >= 0, "logically off left/top — {at}");
                     assert!(lx + lw <= sw, "logically off right ({lx}+{lw}>{sw}) — {at}");
@@ -1330,13 +1330,13 @@ mod tests {
         let list = entries();
 
         let top = layout(&list, &mut s, 1.0, (1800.0, 14.0), (1920, 1080));
-        assert!(top.kasten.y > 14, "below the pointer: {:?}", top.kasten);
+        assert!(top.rect.y > 14, "below the pointer: {:?}", top.rect);
 
         let bottom = layout(&list, &mut s, 1.0, (1800.0, 1070.0), (1920, 1080));
         assert!(
-            bottom.kasten.y + bottom.kasten.hoehe < 1070,
+            bottom.rect.y + bottom.rect.height < 1070,
             "above the pointer: {:?}",
-            bottom.kasten
+            bottom.rect
         );
     }
 
@@ -1350,7 +1350,7 @@ mod tests {
 
         let list = entries();
         let a = layout(&list, &mut s, 1.0, (1890.0, 11.0), (1920, 1080));
-        let (lx, _, lw, _) = a.logisch();
+        let (lx, _, lw, _) = a.logical();
 
         // The right edge is close to the pointer, not at the screen edge …
         assert!(
@@ -1377,20 +1377,20 @@ mod tests {
         let a = layout(&list, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
         let mut buffer = vec![0u32; a.pixel()];
-        a.malen(&mut buffer, &list, &mut s, Some(3));
+        a.paint(&mut buffer, &list, &mut s, Some(3));
 
         let corner = (a.radius.ceil() as i32).max(1);
 
-        for y in 0..a.kasten.hoehe {
-            for x in 0..a.kasten.breite {
-                let in_corner = (x < corner || x >= a.kasten.breite - corner)
-                    && (y < corner || y >= a.kasten.hoehe - corner);
+        for y in 0..a.rect.height {
+            for x in 0..a.rect.width {
+                let in_corner = (x < corner || x >= a.rect.width - corner)
+                    && (y < corner || y >= a.rect.height - corner);
 
                 if in_corner {
                     continue;
                 }
 
-                let alpha = buffer[(y * a.kasten.breite + x) as usize] >> 24;
+                let alpha = buffer[(y * a.rect.width + x) as usize] >> 24;
 
                 assert!(alpha > 0, "hole at ({x},{y}), alpha {alpha}");
             }
@@ -1408,20 +1408,20 @@ mod tests {
         let a = layout(&list, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
         let mut without = vec![0u32; a.pixel()];
-        a.malen(&mut without, &list, &mut s, None);
+        a.paint(&mut without, &list, &mut s, None);
 
         // Entry 4 is "… from now for 30 min".
         let (_, top, height) = *a.rows.iter().find(|(i, _, _)| *i == 4).expect("row");
 
         let mut with = vec![0u32; a.pixel()];
-        a.malen(&mut with, &list, &mut s, Some(4));
+        a.paint(&mut with, &list, &mut s, Some(4));
 
         let mut changed_in_row = 0usize;
         let mut changed_elsewhere = 0usize;
 
-        for y in 0..a.kasten.hoehe {
-            for x in 0..a.kasten.breite {
-                let i = (y * a.kasten.breite + x) as usize;
+        for y in 0..a.rect.height {
+            for x in 0..a.rect.width {
+                let i = (y * a.rect.width + x) as usize;
 
                 if with[i] == without[i] {
                     continue;
@@ -1452,17 +1452,17 @@ mod tests {
             };
 
             let list = vec![
-                Eintrag::Zeile("Connected to AI Brain (laptop)".into()),
-                Eintrag::Zeile("Relay off".into()),
-                Eintrag::Punkt {
+                Entry::Line("Connected to AI Brain (laptop)".into()),
+                Entry::Line("Relay off".into()),
+                Entry::Item {
                     text: "Quit tray".into(),
-                    aktiv: true,
-                    aktion: Aktion::Beenden,
+                    enabled: true,
+                    action: Action::Quit,
                 },
             ];
 
             let a = layout(&list, &mut s, scale, (900.0, 20.0), (1920, 1080));
-            let room = a.kasten.breite as f32 - 2.0 * (a.border + a.padding) - a.check_column;
+            let room = a.rect.width as f32 - 2.0 * (a.border + a.padding) - a.check_column;
 
             for e in &list {
                 let t = e.text().expect("text");
@@ -1479,17 +1479,17 @@ mod tests {
         };
 
         let long = "Error: ".to_string() + &"very long reason ".repeat(30);
-        let list = vec![Eintrag::Zeile(long.clone())];
+        let list = vec![Entry::Line(long.clone())];
 
         let a = layout(&list, &mut s, 1.0, (400.0, 20.0), (1920, 1080));
 
         assert!(
-            (a.kasten.breite as f32) <= MAX_WIDTH_LOGICAL + 1.0,
+            (a.rect.width as f32) <= MAX_WIDTH_LOGICAL + 1.0,
             "box {} pixels wide",
-            a.kasten.breite
+            a.rect.width
         );
 
-        let room = a.kasten.breite as f32 - 2.0 * (a.border + a.padding) - a.check_column;
+        let room = a.rect.width as f32 - 2.0 * (a.border + a.padding) - a.check_column;
         let shortened = elide(&long, room, &mut s);
 
         assert!(s.width(&shortened) <= room, "does not fit into {room}");
@@ -1509,18 +1509,18 @@ mod tests {
             return;
         };
 
-        let paint = |checked: bool, s: &mut Schrift| -> (Vec<u32>, Aufbau) {
-            let list = vec![Eintrag::Haken {
+        let paint = |checked: bool, s: &mut Typeface| -> (Vec<u32>, Layout) {
+            let list = vec![Entry::Check {
                 text: "Live relay".into(),
-                gesetzt: checked,
-                aktiv: true,
-                aktion: Aktion::Umschalten,
+                checked,
+                enabled: true,
+                action: Action::Toggle,
             }];
 
             let a = layout(&list, s, 1.0, (300.0, 20.0), (1920, 1080));
 
             let mut buffer = vec![0u32; a.pixel()];
-            a.malen(&mut buffer, &list, s, None);
+            a.paint(&mut buffer, &list, s, None);
 
             (buffer, a)
         };
@@ -1533,9 +1533,9 @@ mod tests {
         let mut changed_in_column = 0usize;
         let mut changed_beside = 0usize;
 
-        for y in 0..a.kasten.hoehe {
-            for x in 0..a.kasten.breite {
-                let i = (y * a.kasten.breite + x) as usize;
+        for y in 0..a.rect.height {
+            for x in 0..a.rect.width {
+                let i = (y * a.rect.width + x) as usize;
 
                 if with[i] == without[i] {
                     continue;
@@ -1568,35 +1568,32 @@ mod tests {
         let clickable: Vec<usize> = list
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.klickbar())
+            .filter(|(_, e)| e.clickable())
             .map(|(i, _)| i)
             .collect();
 
         assert_eq!(clickable, vec![3, 4, 7], "the fixture has changed");
 
-        let mut at = Aufbau::erster_klickbarer(&list, false);
+        let mut at = Layout::first_clickable(&list, false);
         assert_eq!(at, Some(3));
 
         for expected in [4, 7, 3, 4] {
-            at = Aufbau::naechster_klickbarer(&list, at, false);
+            at = Layout::next_clickable(&list, at, false);
             assert_eq!(at, Some(expected));
         }
 
-        let mut at = Aufbau::erster_klickbarer(&list, true);
+        let mut at = Layout::first_clickable(&list, true);
         assert_eq!(at, Some(7));
 
         for expected in [4, 3, 7] {
-            at = Aufbau::naechster_klickbarer(&list, at, true);
+            at = Layout::next_clickable(&list, at, true);
             assert_eq!(at, Some(expected));
         }
 
         // A menu without a single clickable item does not exist — but if it
         // did, there must be no endless loop here.
-        let text_only = vec![Eintrag::Zeile("nothing".into()), Eintrag::Trenner];
-        assert_eq!(Aufbau::erster_klickbarer(&text_only, false), None);
-        assert_eq!(
-            Aufbau::naechster_klickbarer(&text_only, Some(0), false),
-            None
-        );
+        let text_only = vec![Entry::Line("nothing".into()), Entry::Separator];
+        assert_eq!(Layout::first_clickable(&text_only, false), None);
+        assert_eq!(Layout::next_clickable(&text_only, Some(0), false), None);
     }
 }

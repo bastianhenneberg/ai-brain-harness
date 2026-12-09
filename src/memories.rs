@@ -79,8 +79,8 @@ struct Answer {
 /// So the default folder was never wrong. Honouring `CLAUDE_CONFIG_DIR` is
 /// still right: on a machine without imkr the variable can point to a truly
 /// separate folder, and then the memory lives there.
-pub fn gedaechtnis_pfad(dir: &Path) -> Option<PathBuf> {
-    let folder = crate::konto::konfigurationsordner(&BTreeMap::new())?;
+pub fn memory_index_path(dir: &Path) -> Option<PathBuf> {
+    let folder = crate::account::config_dir(&BTreeMap::new())?;
 
     Some(memory_path_in(Path::new(&folder), dir))
 }
@@ -245,8 +245,8 @@ fn push(
 /// on every start is overlooked after three days — and what is overlooked
 /// need not be printed. Quiet applies only to the normal case; conflicts and
 /// failures are still shown.
-pub fn abgleichen(args: &[String]) -> Result<(), String> {
-    let (summary, _) = abgleichen_mit_bilanz(args)?;
+pub fn reconcile(args: &[String]) -> Result<(), String> {
+    let (summary, _) = reconcile_with_summary(args)?;
 
     if summary.failed > 0 {
         return Err(format!(
@@ -288,7 +288,7 @@ pub struct Summary {
 /// Every variant gives numbers, and the "only looked" variant names the
 /// command that applies it — a hint without a command leaves someone
 /// searching for what they just read.
-pub fn bilanz_wort(b: &Summary, dir: &Path) -> String {
+pub fn summary_word(b: &Summary, dir: &Path) -> String {
     if !b.applied {
         return format!(
             "dry run: {} would come from AI Brain, {} would go there — \
@@ -325,10 +325,10 @@ pub fn bilanz_wort(b: &Summary, dir: &Path) -> String {
 /// For the setup assistant: it needs numbers for its summary, and it should
 /// report a failure of single entries instead of aborting on it — the other
 /// steps are not affected.
-pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), String> {
+pub fn reconcile_with_summary(args: &[String]) -> Result<(Summary, PathBuf), String> {
     let options = read_options(args)?;
 
-    let path = gedaechtnis_pfad(&options.dir)
+    let path = memory_index_path(&options.dir)
         .ok_or_else(|| "HOME is not set — the location of the memory is unknown.".to_string())?;
 
     let connection = config::load()?;
@@ -457,13 +457,13 @@ fn read_options(args: &[String]) -> Result<Options, String> {
     }
 
     let dir = match value("--verzeichnis") {
-        Some(p) => crate::freigabe::aufloesen(&p)?,
+        Some(p) => crate::grant::resolve(&p)?,
         None => {
             std::env::current_dir().map_err(|e| format!("Working directory unreadable: {e}"))?
         }
     };
 
-    let project = value("--projekt").or_else(|| crate::chat::projekt_aus_claude_md(&dir));
+    let project = value("--projekt").or_else(|| crate::chat::project_from_claude_md(&dir));
 
     Ok(Options {
         apply,
@@ -723,7 +723,7 @@ fn write(
 
 #[cfg(test)]
 mod tests {
-    use super::{bilanz_wort, front_matter, memory_path_in, Summary};
+    use super::{front_matter, memory_path_in, summary_word, Summary};
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -752,7 +752,7 @@ mod tests {
                 .into_iter()
                 .collect();
 
-        let folder = crate::konto::konfigurationsordner(&env).unwrap();
+        let folder = crate::account::config_dir(&env).unwrap();
 
         assert_eq!(
             memory_path_in(Path::new(&folder), Path::new("/home/x/Development/imkr")),
@@ -773,7 +773,7 @@ mod tests {
             ..Summary::default()
         };
 
-        let line = bilanz_wort(&b, Path::new("/home/x/Development/imkr"));
+        let line = summary_word(&b, Path::new("/home/x/Development/imkr"));
 
         assert!(line.starts_with("dry run"), "{line}");
         assert!(line.contains("94"), "{line}");
@@ -796,7 +796,7 @@ mod tests {
         };
 
         assert_eq!(
-            bilanz_wort(&b, Path::new("/egal")),
+            summary_word(&b, Path::new("/egal")),
             "94 fetched, 7 given back"
         );
     }
@@ -809,7 +809,7 @@ mod tests {
         };
 
         assert_eq!(
-            bilanz_wort(&b, Path::new("/egal")),
+            summary_word(&b, Path::new("/egal")),
             "nothing to transfer, both sides equal"
         );
     }
@@ -827,7 +827,7 @@ mod tests {
             ..Summary::default()
         };
 
-        let line = bilanz_wort(&b, Path::new("/egal"));
+        let line = summary_word(&b, Path::new("/egal"));
 
         assert!(line.contains("3 fetched, 1 given back"), "{line}");
         assert!(line.contains("1 did not arrive"), "{line}");

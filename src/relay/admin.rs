@@ -4,19 +4,19 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use super::dienst::{autostart_ein, autostart_off, run, service};
-use super::geraet::access_name;
+use super::device::access_name;
 use super::http::{api_url, reason};
-use super::prozess::{relay_alive, running_pid, spawn_detached, terminate};
-use super::schalter::{
+use super::process::{relay_alive, running_pid, spawn_detached, terminate};
+use super::service::{autostart_off, enable_autostart, run, service};
+use super::state::{RelayState, STATE_FILE};
+use super::switch::{
     change_switch, manual_until, parse_duration, state_now, store_path, switch_is_on, SwitchState,
 };
-use super::zustand::{RelayState, STATE_FILE};
 use super::{clock_time, now, DEFAULT_DURATION, HELP};
 use crate::config::{self, Connection};
 use crate::mcp;
 
-pub fn verwalten(args: &[String]) -> Result<(), String> {
+pub fn manage(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("an") => switch_on(&args[1..]),
         Some("aus") => switch_off(),
@@ -27,7 +27,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         Some("status") | None => status(),
         Some("laufen") => run(),
         Some("dienst") => service(),
-        Some("autostart") => autostart_ein(),
+        Some("autostart") => enable_autostart(),
         Some("kein-autostart") => autostart_off(),
         Some("--help" | "-h" | "help") => {
             print!("{HELP}");
@@ -336,13 +336,13 @@ pub enum Reachability {
 ///
 /// **Not through `request_with_timeout`.** That would discard and re-mint on 401:
 /// right for a command that should get something done, wrong for a
-/// measurement, which should say what is and not help along. And a `TokenFehler::Sonst`
+/// measurement, which should say what is and not help along. And a `TokenError::Other`
 /// with the sentence in it could not tell "signed out" from "not reachable".
 pub fn reachability(c: &Connection, timeout: Duration) -> Reachability {
     let token = match mcp::access_token_typisiert(c) {
         Ok(t) => t,
-        Err(mcp::TokenFehler::Abgewiesen(m)) => return Reachability::SignedOut(m),
-        Err(mcp::TokenFehler::Sonst(m)) => return Reachability::Unreachable(m),
+        Err(mcp::TokenError::Rejected(m)) => return Reachability::SignedOut(m),
+        Err(mcp::TokenError::Other(m)) => return Reachability::Unreachable(m),
     };
 
     match ureq::get(&api_url(c, "geraete/ich"))
@@ -356,7 +356,7 @@ pub fn reachability(c: &Connection, timeout: Duration) -> Reachability {
         // the next call does not take the same dead token, but it is not
         // replaced here.
         Err(ureq::Error::Status(401, _)) => {
-            mcp::token_verwerfen();
+            mcp::discard_token();
             Reachability::SignedOut("The instance refused the login (401).".to_string())
         }
         Err(ureq::Error::Status(403, a)) => Reachability::SignedOut(reason(a)),
@@ -400,7 +400,7 @@ pub struct ConnectionSummary {
 ///
 /// **Whoever wants to "unify" this, read the interval first.** The real
 /// measurement lives in `ai-brain-harness status [--json]`, see
-/// [`crate::stand`] and [`reachability`]. It is there and not here because
+/// [`crate::status`] and [`reachability`]. It is there and not here because
 /// `status` is read every **30** seconds (imkr plugin) and this command every
 /// **two** (tray). The same request every two seconds would be fifteen times
 /// the load for an answer that does not change that fast.

@@ -119,7 +119,7 @@ fn tail(text: &str, limit: usize) -> String {
 }
 
 /// `daueraufgaben` — what is set up for this machine?
-pub fn anzeigen(args: &[String]) -> Result<(), String> {
+pub fn show(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--fahren") {
         return run_due(args);
     }
@@ -184,7 +184,7 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
             a.kind,
             // When something last came in is the number that matters: the
             // quiet period counts from here.
-            crate::auftrag::since(a.last_report.as_deref()),
+            crate::job::since(a.last_report.as_deref()),
             state
         );
     }
@@ -197,7 +197,7 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         .filter_map(|a| a.next_run.as_deref())
         .min()
     {
-        println!("Next run:  {}", crate::auftrag::since(Some(next)));
+        println!("Next run:  {}", crate::job::since(Some(next)));
     }
 
     println!("Run what is due now:  ai-brain-harness routines --run");
@@ -268,8 +268,8 @@ fn run_due(args: &[String]) -> Result<(), String> {
 
         // Not `fuer_maske`: that is the CONVERSATION's permission grid. A
         // routine's authority comes from when it was set up — see
-        // `rechner::fuer_dauerauftrag`.
-        let result = crate::rechner::fuer_dauerauftrag(&routine.content, TIMEOUT_SECONDS, &workdir);
+        // `computer::for_routine`.
+        let result = crate::computer::for_routine(&routine.content, TIMEOUT_SECONDS, &workdir);
 
         let (status, text) = match result {
             Ok(out) => ("ok", out),
@@ -314,7 +314,7 @@ fn run_due(args: &[String]) -> Result<(), String> {
 }
 
 /// What the prompt screen shows under `/daueraufgaben`.
-pub fn fuer_maske() -> Result<String, String> {
+pub fn for_chat_screen() -> Result<String, String> {
     let connection = config::load()?;
     let routines = fetch(&connection, false)?;
 
@@ -338,7 +338,7 @@ pub fn fuer_maske() -> Result<String, String> {
             a.id,
             shorten(&a.name, 30),
             a.kind,
-            crate::auftrag::since(a.last_report.as_deref()),
+            crate::job::since(a.last_report.as_deref()),
             state
         ));
     }

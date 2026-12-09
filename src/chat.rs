@@ -17,16 +17,16 @@
 use std::path::Path;
 use std::process::Command;
 
-use crate::agent::{Modell, Rechte};
+use crate::agent::{Model, Rights};
 use crate::config::{self, Connection};
-use crate::{freigabe, register};
+use crate::{grant, runs};
 
 /// Read the project slug from the nearest CLAUDE.md that names one.
 ///
 /// **Same rule as the imkr plugin** (`plugins/ai-brain/start.sh`): section
 /// `## AI Brain`, with a slug in backticks inside. Two programs that answer the
 /// same directory differently would be worse than neither.
-pub fn projekt_aus_claude_md(start: &Path) -> Option<String> {
+pub fn project_from_claude_md(start: &Path) -> Option<String> {
     let mut dir = Some(start);
 
     while let Some(d) = dir {
@@ -140,7 +140,7 @@ fn count_skills() -> usize {
 /// The profile needs no sign-in and is a short request. If it fails (no
 /// network, instance down), the stored name applies: a stale name must not hold
 /// up the conversation.
-pub fn instanzname(connection: &Connection) -> String {
+pub fn instance_name(connection: &Connection) -> String {
     let url = format!(
         "{}/.well-known/ai-brain",
         connection.base_url.trim_end_matches('/')
@@ -158,15 +158,15 @@ pub fn instanzname(connection: &Connection) -> String {
 
 fn welcome_screen(
     connection: &Connection,
-    model: Modell,
+    model: Model,
     project: Option<&str>,
     dir: &Path,
-    rights: Rechte,
+    rights: Rights,
     run: &str,
 ) {
     let width = 64;
 
-    let name = instanzname(connection);
+    let name = instance_name(connection);
 
     println!();
     println!("  \x1b[1m{name}\x1b[0m · {}", connection.base_url);
@@ -190,17 +190,17 @@ fn welcome_screen(
     }
 
     let engine_line = provider().map_or_else(
-        || format!("{}  ·  default account", model.programm()),
-        |a| format!("{}  ·  {a}", model.programm()),
+        || format!("{}  ·  default account", model.program()),
+        |a| format!("{}  ·  {a}", model.program()),
     );
 
     println!("  Engine     {engine_line}");
     println!(
         "  Rights     {}",
         match rights {
-            Rechte::Fragend => "asks before every action",
-            Rechte::Schreibend => "may write",
-            Rechte::Vollzugriff => "full access",
+            Rights::Asking => "asks before every action",
+            Rights::Writing => "may write",
+            Rights::FullAccess => "full access",
         }
     );
 
@@ -213,7 +213,7 @@ fn welcome_screen(
 }
 
 /// `brain` / `ai-brain-harness chat [...]`
-pub fn starten(args: &[String]) -> Result<(), String> {
+pub fn start(args: &[String]) -> Result<(), String> {
     let value = |name: &str| -> Option<String> {
         args.iter()
             .position(|a| a == name)
@@ -225,25 +225,25 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     let has = |name: &str| args.iter().any(|a| a == name);
 
     let model = match value("--modell").or_else(|| value("--model")) {
-        Some(w) => Modell::aus(&w)?,
-        None => Modell::Claude,
+        Some(w) => Model::parse(&w)?,
+        None => Model::Claude,
     };
 
     let dir = match value("--verzeichnis").or_else(|| value("--dir")) {
-        Some(p) => freigabe::aufloesen(&p)?,
+        Some(p) => grant::resolve(&p)?,
         None => std::env::current_dir()
             .map_err(|e| format!("cannot read the working directory: {e}"))?,
     };
 
     let rights = if has("--vollzugriff") {
-        Rechte::Vollzugriff
+        Rights::FullAccess
     } else if has("--schreibend") {
-        Rechte::Schreibend
+        Rights::Writing
     } else {
-        Rechte::Fragend
+        Rights::Asking
     };
 
-    if rights != Rechte::Fragend && !freigabe::ist_frei(&dir) {
+    if rights != Rights::Asking && !grant::is_granted(&dir) {
         return Err(format!(
             "{} is not granted — more rights apply only in granted directories.\n\
              Grant it:  ai-brain-harness grant add {}",
@@ -254,7 +254,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
     let project = value("--projekt")
         .or_else(|| value("--project"))
-        .or_else(|| projekt_aus_claude_md(&dir));
+        .or_else(|| project_from_claude_md(&dir));
 
     let connection = config::load()?;
 
@@ -263,12 +263,12 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     // it.
     let pane = std::env::var("IMKR_PANE").ok().filter(|p| !p.is_empty());
 
-    let run = register::anlegen(register::NeuerLauf {
-        modell: model.programm().to_string(),
-        verzeichnis: dir.display().to_string(),
-        projekt: project.clone(),
+    let run = runs::create(runs::NewRun {
+        model: model.program().to_string(),
+        directory: dir.display().to_string(),
+        project: project.clone(),
         task: None,
-        auftrag: Some("conversation".to_string()),
+        job: Some("conversation".to_string()),
         pid: None,
         pane,
     })?;
@@ -287,7 +287,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     // through stdin or as a prompt argument when using --print", an error that
     // points at the wrong problem.
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        register::abschliessen(&run.id, None, Some("no terminal".to_string()))?;
+        runs::finish(&run.id, None, Some("no terminal".to_string()))?;
 
         return Err(format!(
             "`chat` needs a terminal — here the input comes from a file or a pipe.\n\
@@ -296,18 +296,18 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    let mut command = Command::new(model.programm());
+    let mut command = Command::new(model.program());
     command.current_dir(&dir);
-    command.args(model.gespraech_args(rights, has("--weiter"))?);
+    command.args(model.conversation_args(rights, has("--weiter"))?);
 
     // Input and output are INHERITED. That is the whole difference to a run:
     // there the input is closed and the output goes into a file, here the
     // terminal is the interface.
     let mut child = command
         .spawn()
-        .map_err(|e| format!("could not start {}: {e}", model.programm()))?;
+        .map_err(|e| format!("could not start {}: {e}", model.program()))?;
 
-    register::pid_setzen(&run.id, child.id())?;
+    runs::set_pid(&run.id, child.id())?;
 
     // **Why this polls instead of calling `status()`.** A run without an imkr
     // pane has no other supervisor than this process. Without a heartbeat the
@@ -317,14 +317,14 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                let _ = register::herzschlag(&run.id);
+                let _ = runs::heartbeat(&run.id);
                 std::thread::sleep(std::time::Duration::from_secs(30));
             }
             Err(e) => return Err(format!("cannot watch the run: {e}")),
         }
     };
 
-    register::abschliessen(&run.id, status.code(), None)?;
+    runs::finish(&run.id, status.code(), None)?;
 
     println!();
     println!("  Conversation ended. Continue:  ai-brain-harness chat --continue");

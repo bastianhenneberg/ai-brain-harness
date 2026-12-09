@@ -14,7 +14,7 @@ use std::io::{IsTerminal, Write};
 ///
 /// `assume_yes` is the caller's `--yes`: whoever sets it has answered in
 /// advance and does not want to be asked, not even at a terminal.
-pub fn darf_fragen(assume_yes: bool) -> bool {
+pub fn may_ask(assume_yes: bool) -> bool {
     !assume_yes && std::io::stdin().is_terminal()
 }
 
@@ -22,7 +22,7 @@ pub fn darf_fragen(assume_yes: bool) -> bool {
 ///
 /// The default applies on a bare Enter and on end of input (Ctrl-D). It is
 /// shown in the text so nobody has to guess what Enter means.
-pub fn ja_nein(text: &str, default: bool) -> Result<bool, String> {
+pub fn yes_no(text: &str, default: bool) -> Result<bool, String> {
     let hint = if default { "[Y/n]" } else { "[y/N]" };
 
     print!("{text} {hint} ");
@@ -53,7 +53,7 @@ pub fn ja_nein(text: &str, default: bool) -> Result<bool, String> {
 /// Empty input or end of input picks the default. Unknown input is not
 /// silently read as the default but asked again: otherwise a typo leads to
 /// something nobody wanted.
-pub fn auswahl(text: &str, options: &[(char, &str)], default: char) -> Result<char, String> {
+pub fn choice(text: &str, options: &[(char, &str)], default: char) -> Result<char, String> {
     loop {
         println!("{text}");
 

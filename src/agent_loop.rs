@@ -22,12 +22,12 @@
 //!
 //! | Finding | Consequence in the code |
 //! |---|---|
-//! | `llama3.1:8b` calls tools, `qwen2.5:14b` does not, on the same Ollama | `Werkzeugfaehig` is a property of the **provider entry**, with three values |
+//! | `llama3.1:8b` calls tools, `qwen2.5:14b` does not, on the same Ollama | `ToolSupport` is a property of the **provider entry**, with three values |
 //! | `llama3.1:8b` made up `{"Laufzeit":"true"}` for a schema **without** fields | [`filter_arguments`] drops unknown fields, visibly |
-//! | The OpenAI path sends arguments as a string, the native path as an object | `anbieter::read_arguments` accepts both |
+//! | The OpenAI path sends arguments as a string, the native path as an object | `provider::read_arguments` accepts both |
 
-use crate::anbieter::{self, Anbieter, Griff, Nachricht, Werkzeugfaehig};
-use crate::rechner::{self, Hoheit};
+use crate::computer::{self, Authority};
+use crate::provider::{self, Message, Provider, ToolCall, ToolSupport};
 
 /// Most model turns in one run.
 ///
@@ -74,7 +74,7 @@ impl Catalog {
 /// The order is deliberate: the machine **last**. Should AI Brain ever carry a
 /// tool with the same name, the nearer one wins, and a `rechner-befehl` that
 /// secretly goes over HTTP would be the nastier surprise.
-pub fn catalog(rights: Hoheit, with_ai_brain: bool) -> Result<Catalog, String> {
+pub fn catalog(rights: Authority, with_ai_brain: bool) -> Result<Catalog, String> {
     let mut tools: Vec<serde_json::Value> = Vec::new();
     let mut origin = std::collections::BTreeMap::new();
 
@@ -90,7 +90,7 @@ pub fn catalog(rights: Hoheit, with_ai_brain: bool) -> Result<Catalog, String> {
         }
     }
 
-    for w in rechner::liste(rights) {
+    for w in computer::list(rights) {
         if let Some(name) = w.get("name").and_then(|n| n.as_str()) {
             let name = name.to_string();
 
@@ -154,7 +154,7 @@ fn schema_of(catalog: &Catalog, name: &str) -> serde_json::Value {
 }
 
 /// Runs one tool call and returns the text for the model, and whether it failed.
-fn run_tool_call(catalog: &Catalog, call: &Griff) -> (String, bool) {
+fn run_tool_call(catalog: &Catalog, call: &ToolCall) -> (String, bool) {
     let Some(source) = catalog.source(&call.name) else {
         return (
             format!(
@@ -172,7 +172,7 @@ fn run_tool_call(catalog: &Catalog, call: &Griff) -> (String, bool) {
     };
 
     let schema = schema_of(catalog, &call.name);
-    let (arguments, dropped) = filter_arguments(&schema, &call.argumente);
+    let (arguments, dropped) = filter_arguments(&schema, &call.arguments);
 
     if !dropped.is_empty() {
         eprintln!(
@@ -183,7 +183,7 @@ fn run_tool_call(catalog: &Catalog, call: &Griff) -> (String, bool) {
     }
 
     let result = match source {
-        Source::Machine => rechner::fuer_maske(&call.name, &arguments),
+        Source::Machine => computer::for_chat_screen(&call.name, &arguments),
         Source::AiBrain => crate::config::load().and_then(|connection| {
             let token = crate::mcp::access_token(&connection)?;
             crate::mcp::call_tool_text(&connection, &token, &call.name, arguments)
@@ -198,19 +198,19 @@ fn run_tool_call(catalog: &Catalog, call: &Griff) -> (String, bool) {
 
 /// Runs one turn at the provider.
 fn turn(
-    provider: &Anbieter,
-    history: &[Nachricht],
+    provider: &Provider,
+    history: &[Message],
     tools: &[serde_json::Value],
     system_prompt: &str,
-) -> Result<anbieter::Antwort, String> {
-    let payload = anbieter::nutzlast(provider, history, tools, system_prompt);
-    let address = anbieter::adresse(provider);
+) -> Result<provider::Reply, String> {
+    let payload = provider::payload(provider, history, tools, system_prompt);
+    let address = provider::endpoint(provider);
 
     // A model may compute for a long time, but not forever: without a timeout
     // the run hung on a connection that never answers.
     let mut request = ureq::post(&address).timeout(std::time::Duration::from_secs(600));
 
-    for (header, value) in anbieter::kopfzeilen(provider)? {
+    for (header, value) in provider::headers(provider)? {
         request = request.set(&header, &value);
     }
 
@@ -241,7 +241,7 @@ fn turn(
         )
     })?;
 
-    anbieter::antwort_lesen(provider.form, &raw)
+    provider::read_reply(provider.form, &raw)
 }
 
 const SYSTEM_PROMPT: &str =
@@ -262,28 +262,28 @@ pub struct RunResult {
 
 /// The loop.
 pub fn run_loop(
-    provider: &Anbieter,
+    provider: &Provider,
     catalog: &Catalog,
     question: &str,
     verbose: bool,
-    history: &mut Vec<Nachricht>,
+    history: &mut Vec<Message>,
 ) -> Result<RunResult, String> {
-    if provider.werkzeuge == Werkzeugfaehig::Nein && !catalog.tools.is_empty() {
+    if provider.tools == ToolSupport::No && !catalog.tools.is_empty() {
         return Err(format!(
             "Provider '{}' was measured as unable to use tools ({}). A run with tools \
              goes nowhere there. Either another model, or '--no-tools'.",
-            provider.name, provider.modell
+            provider.name, provider.model
         ));
     }
 
-    if let Some(window) = provider.kontext {
-        let with_question: Vec<Nachricht> = history
+    if let Some(window) = provider.context {
+        let with_question: Vec<Message> = history
             .iter()
             .cloned()
-            .chain(std::iter::once(Nachricht::Nutzer(question.to_string())))
+            .chain(std::iter::once(Message::User(question.to_string())))
             .collect();
 
-        let estimated = anbieter::marken_schaetzen(&anbieter::nutzlast(
+        let estimated = provider::estimate_tokens(&provider::payload(
             provider,
             &with_question,
             &catalog.tools,
@@ -307,7 +307,7 @@ pub fn run_loop(
         }
     }
 
-    history.push(Nachricht::Nutzer(question.to_string()));
+    history.push(Message::User(question.to_string()));
 
     let mut tokens = (0_u64, 0_u64);
     let mut total_calls = 0_usize;
@@ -315,7 +315,7 @@ pub fn run_loop(
     for nr in 1..=MAX_TURNS {
         let mut answer = turn(provider, history, &catalog.tools, SYSTEM_PROMPT)?;
 
-        if let Some((input, output)) = answer.marken {
+        if let Some((input, output)) = answer.tokens {
             tokens.0 += input;
             tokens.1 += output;
         }
@@ -323,33 +323,33 @@ pub fn run_loop(
         // No call came in the proper shape, but one is in the text: pick it up
         // instead of throwing the turn away. See `griff_aus_text`: the fault
         // is in the transport, not in the model.
-        if answer.griffe.is_empty() {
+        if answer.tool_calls.is_empty() {
             if let Some(text) = answer.text.as_deref() {
                 let known: Vec<&str> = catalog.origin.keys().map(String::as_str).collect();
 
-                if let Some(rescued) = anbieter::griff_aus_text(text, &known) {
+                if let Some(rescued) = provider::tool_call_from_text(text, &known) {
                     if verbose {
                         eprintln!(
                             "   ⚠ Tool call came as text instead of in tool form — picked up."
                         );
                     }
 
-                    answer.griffe.push(rescued);
+                    answer.tool_calls.push(rescued);
                     answer.text = None;
                 }
             }
         }
 
-        if answer.griffe.is_empty() {
+        if answer.tool_calls.is_empty() {
             let text = answer.text.unwrap_or_else(|| {
                 "The provider returned neither text nor a tool call.".to_string()
             });
 
             // The final answer belongs in the history: otherwise it is missing
             // when the session continues, and the model contradicts itself.
-            history.push(Nachricht::Modell {
+            history.push(Message::Model {
                 text: Some(text.clone()),
-                griffe: Vec::new(),
+                tool_calls: Vec::new(),
             });
 
             return Ok(RunResult {
@@ -366,24 +366,24 @@ pub fn run_loop(
             }
         }
 
-        history.push(Nachricht::Modell {
+        history.push(Message::Model {
             text: answer.text.clone(),
-            griffe: answer.griffe.clone(),
+            tool_calls: answer.tool_calls.clone(),
         });
 
-        for call in &answer.griffe {
+        for call in &answer.tool_calls {
             total_calls += 1;
 
             if verbose {
-                eprintln!("   ⚒ {} {}", call.name, short_args(&call.argumente));
+                eprintln!("   ⚒ {} {}", call.name, short_args(&call.arguments));
             }
 
-            let (inhalt, fehler) = run_tool_call(catalog, call);
+            let (content, is_error) = run_tool_call(catalog, call);
 
-            history.push(Nachricht::Ergebnis {
+            history.push(Message::ToolResult {
                 id: call.id.clone(),
-                inhalt,
-                fehler,
+                content,
+                is_error,
             });
         }
     }
@@ -481,7 +481,7 @@ const _: () = assert!(PROBES >= 2);
 /// capability of the API. That is true and does not answer the question: the
 /// API can do it, the model maybe not, and two models on the same Ollama
 /// behave differently.
-pub fn measure(provider: &Anbieter) -> Result<Measurement, String> {
+pub fn measure(provider: &Provider) -> Result<Measurement, String> {
     const NAME: &str = "probe_laufzeit";
 
     let probe = serde_json::json!({
@@ -490,7 +490,7 @@ pub fn measure(provider: &Anbieter) -> Result<Measurement, String> {
         "inputSchema": { "type": "object", "properties": {} },
     });
 
-    let history = vec![Nachricht::Nutzer(
+    let history = vec![Message::User(
         "Wie lange laeuft dieser Rechner? Benutze das Werkzeug.".to_string(),
     )];
 
@@ -509,7 +509,7 @@ pub fn measure(provider: &Anbieter) -> Result<Measurement, String> {
             "Du hast ein Werkzeug. Benutze es.",
         )?;
 
-        if answer.griffe.iter().any(|g| g.name == NAME) {
+        if answer.tool_calls.iter().any(|g| g.name == NAME) {
             measurement.structured += 1;
             continue;
         }
@@ -517,7 +517,7 @@ pub fn measure(provider: &Anbieter) -> Result<Measurement, String> {
         match answer
             .text
             .as_deref()
-            .and_then(|t| anbieter::griff_aus_text(t, &[NAME]))
+            .and_then(|t| provider::tool_call_from_text(t, &[NAME]))
         {
             Some(_) => measurement.from_text += 1,
             None => {
@@ -549,15 +549,15 @@ const _: () = assert!(CONTEXT_PROBE_TOKENS >= 4_096 * 2);
 /// The probe deliberately sends more than fits into a small window and reads
 /// back how much of it was evaluated. If less comes back than was sent, that is
 /// the cap.
-fn measure_context(provider: &Anbieter) -> Option<u64> {
+fn measure_context(provider: &Provider) -> Option<u64> {
     let filler = "Das ist Fuellmaterial fuer die Kontextmessung. "
         .repeat((CONTEXT_PROBE_TOKENS * 4 / 46) as usize);
 
-    let history = vec![Nachricht::Nutzer(filler)];
-    let estimated = anbieter::marken_schaetzen(&anbieter::nutzlast(provider, &history, &[], "x"));
+    let history = vec![Message::User(filler)];
+    let estimated = provider::estimate_tokens(&provider::payload(provider, &history, &[], "x"));
 
     let answer = turn(provider, &history, &[], "x").ok()?;
-    let (evaluated, _) = answer.marken?;
+    let (evaluated, _) = answer.tokens?;
 
     // Ten percent of slack: the estimate is rough, and a few percent of
     // difference is not a cap. Compared in integers, widened so it cannot
@@ -601,7 +601,7 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-pub fn verwalten(args: &[String]) -> Result<(), String> {
+pub fn manage(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         print!("{HELP}");
         return Ok(());
@@ -631,9 +631,9 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
 }
 
 fn show_providers() -> Result<(), String> {
-    let store = anbieter::laden()?;
+    let store = provider::load()?;
 
-    if store.anbieter.is_empty() {
+    if store.provider.is_empty() {
         println!("No provider registered.");
         println!();
         println!("Examples:");
@@ -652,7 +652,7 @@ fn show_providers() -> Result<(), String> {
     println!("Providers:");
     println!();
 
-    for a in &store.anbieter {
+    for a in &store.provider {
         let star = if store.standard.as_deref() == Some(&a.name) {
             "*"
         } else {
@@ -662,16 +662,16 @@ fn show_providers() -> Result<(), String> {
         println!("{star} {}", a.name);
         println!("    Form   : {}", a.form.name());
         println!("    Base   : {}", a.basis);
-        println!("    Model  : {}", a.modell);
+        println!("    Model  : {}", a.model);
         println!(
             "    Key    : {}",
-            a.schluessel_variable
+            a.key_variable
                 .as_deref()
                 .map_or_else(|| "no key needed".to_string(), |v| format!("${v}"))
         );
-        println!("    {}", a.werkzeuge.zeichen());
+        println!("    {}", a.tools.mark());
 
-        if a.werkzeuge == Werkzeugfaehig::Ungemessen {
+        if a.tools == ToolSupport::Unmeasured {
             println!(
                 "             → check with 'ai-brain-harness loop --measure {}'",
                 a.name
@@ -692,7 +692,7 @@ fn register_provider(args: &[String]) -> Result<(), String> {
     let name =
         flag_value(args, "--eintragen").ok_or_else(|| "'--register' needs a name.".to_string())?;
 
-    let form = anbieter::Form::lesen(
+    let form = provider::Form::read(
         flag_value(args, "--form")
             .ok_or_else(|| "'--form' is missing (openai or anthropic).".to_string())?,
     )?;
@@ -703,26 +703,26 @@ fn register_provider(args: &[String]) -> Result<(), String> {
     let model = flag_value(args, "--modell")
         .ok_or_else(|| "'--model' is missing (the model name).".to_string())?;
 
-    let mut store = anbieter::laden()?;
+    let mut store = provider::load()?;
 
-    let entry = Anbieter {
+    let entry = Provider {
         name: name.to_string(),
         form,
         basis: base.trim_end_matches('/').to_string(),
-        modell: model.to_string(),
-        schluessel_variable: flag_value(args, "--schluessel-variable").map(str::to_string),
-        // A new entry is **unmeasured**, not capable. Defaulting to `Ja` here
+        model: model.to_string(),
+        key_variable: flag_value(args, "--schluessel-variable").map(str::to_string),
+        // A new entry is **unmeasured**, not capable. Defaulting to `Yes` here
         // would build in the very assumption the measurements disproved.
-        werkzeuge: Werkzeugfaehig::Ungemessen,
-        kontext: None,
+        tools: ToolSupport::Unmeasured,
+        context: None,
     };
 
-    if let Some(old) = store.anbieter.iter_mut().find(|a| a.name == name) {
+    if let Some(old) = store.provider.iter_mut().find(|a| a.name == name) {
         println!("Provider '{name}' overwritten.");
         *old = entry;
     } else {
         println!("Provider '{name}' registered.");
-        store.anbieter.push(entry);
+        store.provider.push(entry);
     }
 
     if store.standard.is_none() {
@@ -730,7 +730,7 @@ fn register_provider(args: &[String]) -> Result<(), String> {
         println!("Set as the default (there was none yet).");
     }
 
-    let path = anbieter::sichern(&store)?;
+    let path = provider::save(&store)?;
     println!("Stored in: {}", path.display());
     println!();
     println!("Now measure whether the model can use tools:");
@@ -740,14 +740,14 @@ fn register_provider(args: &[String]) -> Result<(), String> {
 }
 
 fn set_default(name: &str) -> Result<(), String> {
-    let mut store = anbieter::laden()?;
+    let mut store = provider::load()?;
 
     if store.finden(name).is_none() {
         return Err(format!("Provider '{name}' is not registered."));
     }
 
     store.standard = Some(name.to_string());
-    anbieter::sichern(&store)?;
+    provider::save(&store)?;
 
     println!("Default provider: {name}");
 
@@ -755,17 +755,17 @@ fn set_default(name: &str) -> Result<(), String> {
 }
 
 fn run_measurement(args: &[String]) -> Result<(), String> {
-    let store = anbieter::laden()?;
+    let store = provider::load()?;
     let wanted = flag_value(args, "--messen").or_else(|| flag_value(args, "--anbieter"));
 
     // Without a name measure ALL of them: that keeps the measurement
     // repeatable when models are added or swapped.
-    let to_measure: Vec<&Anbieter> = match wanted {
-        Some(name) => vec![store.waehlen(Some(name))?],
-        None if store.anbieter.is_empty() => {
+    let to_measure: Vec<&Provider> = match wanted {
+        Some(name) => vec![store.choose(Some(name))?],
+        None if store.provider.is_empty() => {
             return Err("No provider registered — nothing to measure.".to_string());
         }
-        None => store.anbieter.iter().collect(),
+        None => store.provider.iter().collect(),
     };
 
     println!("Measuring tool use with a real call.");
@@ -774,14 +774,14 @@ fn run_measurement(args: &[String]) -> Result<(), String> {
     let mut failed = Vec::new();
 
     for a in to_measure {
-        print!("  {} ({}) … ", a.name, a.modell);
+        print!("  {} ({}) … ", a.name, a.model);
         use std::io::Write;
         let _ = std::io::stdout().flush();
 
         match measure(a) {
             Ok(measurement) => {
                 println!("{}", measurement.summary());
-                anbieter::befund_merken(&a.name, measurement.capable(), measurement.context)?;
+                provider::remember_finding(&a.name, measurement.capable(), measurement.context)?;
 
                 match measurement.context {
                     Some(window) => println!(
@@ -845,12 +845,12 @@ fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let store = anbieter::laden()?;
-    let chosen = store.waehlen(flag_value(args, "--anbieter"))?;
+    let store = provider::load()?;
+    let chosen = store.choose(flag_value(args, "--anbieter"))?;
 
     let rights = match flag_value(args, "--rechte") {
-        Some("steuernd") => Hoheit::Steuernd,
-        Some("lesend") | None => Hoheit::Lesend,
+        Some("steuernd") => Authority::Control,
+        Some("lesend") | None => Authority::ReadOnly,
         Some(other) => {
             return Err(format!(
                 "I do not know the rights '{other}' — 'read' or 'control'."
@@ -860,7 +860,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
     // The same variable the TUI sets: the guard in `rechner.rs` keeps
     // deciding, not the loop.
-    if rights == Hoheit::Steuernd {
+    if rights == Authority::Control {
         std::env::set_var("AI_BRAIN_RECHNER_RECHTE", "steuernd");
     }
 
@@ -879,33 +879,33 @@ fn run(args: &[String]) -> Result<(), String> {
         let (brain, machine) = catalog.counts();
         eprintln!(
             "⟡ {} · {} · {brain} tools from AI Brain, {machine} from this machine",
-            chosen.name, chosen.modell
+            chosen.name, chosen.model
         );
     }
 
     let mut session = match flag_value(args, "--fortsetzen") {
         Some(id) => {
-            let loaded = crate::sitzung::laden(id)?;
+            let loaded = crate::session::load(id)?;
 
             if verbose {
                 eprintln!(
                     "⟡ Session {} continued — {} questions so far",
-                    loaded.kennung,
-                    loaded.zuege()
+                    loaded.id,
+                    loaded.turns()
                 );
             }
 
             loaded
         }
-        None => crate::sitzung::Sitzung::neu(&chosen.name),
+        None => crate::session::Session::new(&chosen.name),
     };
 
-    let result = run_loop(chosen, &catalog, &question, verbose, &mut session.verlauf);
+    let result = run_loop(chosen, &catalog, &question, verbose, &mut session.history);
 
     // The session is saved **even on an error**. A run that fails at the third
     // call has collected two useful results; throwing them away makes the next
     // attempt start from zero.
-    let saved = crate::sitzung::sichern(&session);
+    let saved = crate::session::save(&session);
 
     let result = result?;
 
@@ -921,7 +921,7 @@ fn run(args: &[String]) -> Result<(), String> {
         match saved {
             Ok(_) => eprintln!(
                 "⟡ Continue with: ai-brain-harness loop --continue {} \"…\"",
-                session.kennung
+                session.id
             ),
             Err(reason) => eprintln!("⟡ Session NOT saved: {reason}"),
         }
@@ -931,7 +931,7 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn show_sessions() -> Result<(), String> {
-    let all = crate::sitzung::alle()?;
+    let all = crate::session::all()?;
 
     if all.is_empty() {
         println!("No sessions.");
@@ -942,8 +942,8 @@ fn show_sessions() -> Result<(), String> {
     println!();
 
     for s in all.iter().take(20) {
-        println!("  {}  {} · {} questions", s.kennung, s.anbieter, s.zuege());
-        println!("      {}", s.titel());
+        println!("  {}  {} · {} questions", s.id, s.provider, s.turns());
+        println!("      {}", s.title());
     }
 
     if all.len() > 20 {
@@ -1029,8 +1029,8 @@ mod tests {
 
     #[test]
     fn machine_tools_are_in_the_catalog_and_filtered_when_read_only() {
-        let read = catalog(Hoheit::Lesend, false).expect("must work without AI Brain");
-        let control = catalog(Hoheit::Steuernd, false).expect("must work without AI Brain");
+        let read = catalog(Authority::ReadOnly, false).expect("must work without AI Brain");
+        let control = catalog(Authority::Control, false).expect("must work without AI Brain");
 
         let (brain, machine_read) = read.counts();
         assert_eq!(brain, 0, "without AI Brain nothing may come from there");
@@ -1052,14 +1052,14 @@ mod tests {
 
     #[test]
     fn unknown_call_names_the_offered_tools() {
-        let k = catalog(Hoheit::Lesend, false).expect("must work without AI Brain");
+        let k = catalog(Authority::ReadOnly, false).expect("must work without AI Brain");
 
         let (text, failed) = run_tool_call(
             &k,
-            &Griff {
+            &ToolCall {
                 id: "x".to_string(),
                 name: "does-not-exist".to_string(),
-                argumente: serde_json::json!({}),
+                arguments: serde_json::json!({}),
             },
         );
 
@@ -1072,7 +1072,7 @@ mod tests {
 
     #[test]
     fn schema_is_found_by_name() {
-        let k = catalog(Hoheit::Lesend, false).expect("must work without AI Brain");
+        let k = catalog(Authority::ReadOnly, false).expect("must work without AI Brain");
         let schema = schema_of(&k, "rechner-last");
 
         assert_eq!(schema["type"], "object", "schema missing: {schema}");

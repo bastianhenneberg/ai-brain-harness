@@ -233,7 +233,7 @@ fn device_flow(
     println!("  {address}");
 
     if browser && browser_makes_sense() {
-        if ai_brain_plattform::oeffnen::jetzt(address) {
+        if ai_brain_plattform::open::now(address) {
             println!();
             println!("  (Browser opened — if none shows up, use the address above.)");
         } else {
@@ -304,7 +304,7 @@ fn configure_tools() {
             // better than writing config.toml by hand. Codex missing is not
             // an error but the normal case.
             match config::write_codex_config() {
-                Ok(Some(state)) => println!("  Codex          : {}", state.wort()),
+                Ok(Some(state)) => println!("  Codex          : {}", state.word()),
                 Ok(None) => {}
                 Err(err) => eprintln!("  Codex          : not registered ({err})"),
             }

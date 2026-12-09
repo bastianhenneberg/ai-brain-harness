@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::now;
-use super::schalter::store_path;
+use super::switch::store_path;
 
 /// Where `laufen` records how the relay is doing.
 pub(super) const STATE_FILE: &str = "leitung-zustand.json";

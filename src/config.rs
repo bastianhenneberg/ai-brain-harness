@@ -40,7 +40,7 @@ impl std::fmt::Debug for Connection {
 /// Windows does not set `HOME`; there it is `USERPROFILE`. Without this
 /// fallback the program aborts on Windows before doing anything, with a
 /// message about a variable nobody there knows.
-pub fn heimat() -> Result<PathBuf, String> {
+pub fn home_dir() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
@@ -60,7 +60,7 @@ pub fn config_dir() -> Result<PathBuf, String> {
         }
     }
 
-    Ok(heimat()?.join(".config").join("ai-brain-cli"))
+    Ok(home_dir()?.join(".config").join("ai-brain-cli"))
 }
 
 pub fn config_path() -> Result<PathBuf, String> {
@@ -107,7 +107,7 @@ fn old_config_dir() -> Result<PathBuf, String> {
 /// Whatever is already in the new folder stays: the `instanz` the installer
 /// just wrote names the instance the user just installed from, which is newer
 /// than the old one.
-pub fn uebernimm_alte_ablage() {
+pub fn adopt_old_store() {
     let (Ok(new), Ok(old)) = (config_dir(), old_config_dir()) else {
         return;
     };
@@ -173,7 +173,7 @@ pub fn uebernimm_alte_ablage() {
 /// 0700. Writing first and restricting afterwards left the secret readable
 /// with the umask's permissions (usually 0644) for a moment, and a failed
 /// restriction went unnoticed.
-pub fn geheim_schreiben(path: &Path, content: &[u8]) -> Result<(), String> {
+pub fn write_secret(path: &Path, content: &[u8]) -> Result<(), String> {
     use std::io::Write;
 
     let mut options = fs::OpenOptions::new();
@@ -215,7 +215,7 @@ pub fn save(connection: &Connection) -> Result<PathBuf, String> {
         .map_err(|e| format!("cannot write the connection: {e}"))?;
 
     // The file holds a client secret.
-    geheim_schreiben(&path, json.as_bytes())?;
+    write_secret(&path, json.as_bytes())?;
 
     Ok(path)
 }
@@ -232,7 +232,7 @@ pub fn load() -> Result<Connection, String> {
     serde_json::from_str(&raw).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
 
-// The status output lives in `stand::text`: the stored connection alone does
+// The status output lives in `status::text`: the stored connection alone does
 // not answer "is this machine connected?". Access the instance has revoked
 // would look connected, so `status` checks against the instance.
 
@@ -270,7 +270,7 @@ pub fn disconnect() -> Result<(), String> {
 /// **"Fixing" this later introduces exactly that bug.** The way to the
 /// accounts goes through imkr, not through this function.
 pub fn claude_config_path() -> Result<PathBuf, String> {
-    Ok(heimat()?.join(".claude.json"))
+    Ok(home_dir()?.join(".claude.json"))
 }
 
 /// Names this program has run under.
@@ -336,7 +336,7 @@ fn remove_old_entries(servers: &mut serde_json::Map<String, serde_json::Value>) 
 /// Returns the path and the keys that were removed: silently deleting
 /// something from someone else's configuration would be exactly the kind of
 /// helpfulness nobody can trace later.
-pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), String> {
+pub fn write_claude_config_with_report() -> Result<(PathBuf, Vec<String>), String> {
     let path = claude_config_path()?;
 
     let mut root: serde_json::Value = if path.exists() {
@@ -384,7 +384,7 @@ pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), Strin
 
 /// Like {@link `write_claude_config_mit_bericht`}, without the report.
 pub fn write_claude_config() -> Result<PathBuf, String> {
-    write_claude_config_mit_bericht().map(|(path, _)| path)
+    write_claude_config_with_report().map(|(path, _)| path)
 }
 
 /// Is our MCP entry really in Claude Code's configuration?
@@ -396,7 +396,7 @@ pub fn write_claude_config() -> Result<PathBuf, String> {
 /// It also checks that the command points to OUR program: an entry pointing
 /// to an earlier version at a path that no longer exists looks right in the
 /// file and is dead (see {@link `OWN_NAMES`}).
-pub fn claude_hat_eintrag() -> bool {
+pub fn claude_has_entry() -> bool {
     claude_config_path().is_ok_and(|p| file_has_entry(&p.to_string_lossy()))
 }
 
@@ -410,7 +410,7 @@ pub fn claude_hat_eintrag() -> bool {
 /// written: a setup command run twice should do nothing the second time and
 /// say so.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Eintragsstand {
+pub enum EntryStatus {
     /// Already exactly right; nothing written.
     AlreadyThere,
     /// There was none; now there is.
@@ -422,7 +422,7 @@ pub enum Eintragsstand {
     Missing,
     /// Written, but reading it back was not possible.
     ///
-    /// **This is not the same as {@link `Eintragsstand::Missing`}.** Mixing
+    /// **This is not the same as {@link `EntryStatus::Missing`}.** Mixing
     /// them up caused a bug: a mise wrapper printed a line before the output
     /// of `codex mcp list --json`, parsing failed, and "not found again" was
     /// reported although the entry was correct.
@@ -433,30 +433,30 @@ pub enum Eintragsstand {
     Unverified(String),
 }
 
-impl Eintragsstand {
+impl EntryStatus {
     /// A whole sentence for the line at the step.
-    pub fn wort(&self) -> String {
+    pub fn word(&self) -> String {
         match self {
-            Eintragsstand::AlreadyThere => "entry \"ai-brain\" was there already".to_string(),
-            Eintragsstand::Added => "entry \"ai-brain\" added".to_string(),
-            Eintragsstand::Renewed => {
+            EntryStatus::AlreadyThere => "entry \"ai-brain\" was there already".to_string(),
+            EntryStatus::Added => "entry \"ai-brain\" added".to_string(),
+            EntryStatus::Renewed => {
                 "entry \"ai-brain\" renewed (it pointed elsewhere before)".to_string()
             }
-            Eintragsstand::Missing => "written, but not found again — please check".to_string(),
-            Eintragsstand::Unverified(reason) => {
+            EntryStatus::Missing => "written, but not found again — please check".to_string(),
+            EntryStatus::Unverified(reason) => {
                 format!("entry \"ai-brain\" written, not read back ({reason})")
             }
         }
     }
 
     /// The same in short form, for a summary line.
-    pub fn kurz(&self) -> String {
+    pub fn short(&self) -> String {
         match self {
-            Eintragsstand::AlreadyThere => "there already".to_string(),
-            Eintragsstand::Added => "registered".to_string(),
-            Eintragsstand::Renewed => "renewed".to_string(),
-            Eintragsstand::Missing => "written, but not found again".to_string(),
-            Eintragsstand::Unverified(_) => "registered (not read back)".to_string(),
+            EntryStatus::AlreadyThere => "there already".to_string(),
+            EntryStatus::Added => "registered".to_string(),
+            EntryStatus::Renewed => "renewed".to_string(),
+            EntryStatus::Missing => "written, but not found again".to_string(),
+            EntryStatus::Unverified(_) => "registered (not read back)".to_string(),
         }
     }
 }
@@ -505,7 +505,7 @@ fn command_points_to(entry: &serde_json::Value, ours: &str) -> bool {
 /// For the setup wizard's wording: it writes in any case (writing also
 /// removes old keys), but "registered" and "unchanged" are two different
 /// results.
-pub fn claude_eintrag_genau() -> bool {
+pub fn claude_entry_exact() -> bool {
     let Ok(path) = claude_config_path() else {
         return false;
     };
@@ -528,7 +528,7 @@ pub fn claude_eintrag_genau() -> bool {
 ///
 /// If Codex is not installed, that is not an error; there is nothing to
 /// register.
-pub fn write_codex_config() -> Result<Option<Eintragsstand>, String> {
+pub fn write_codex_config() -> Result<Option<EntryStatus>, String> {
     if which("codex").is_none() {
         return Ok(None);
     }
@@ -541,7 +541,7 @@ pub fn write_codex_config() -> Result<Option<Eintragsstand>, String> {
     // run that should change nothing should not open a window where it is
     // missing.
     if matches!(before, Ok(Some(true))) {
-        return Ok(Some(Eintragsstand::AlreadyThere));
+        return Ok(Some(EntryStatus::AlreadyThere));
     }
 
     // An existing entry cannot be overwritten: remove first, then add. If
@@ -583,7 +583,7 @@ fn codex_points_to(ours: &str) -> Result<Option<bool>, String> {
     // Do NOT parse blindly: when `codex` is a mise wrapper, mise prints a line
     // like `mise ~/.config/mise/config.toml tools: codex@0.163.0` to stdout
     // BEFORE the answer.
-    let value = crate::mcp_eintraege::json_ab_erster_klammer(&output.stdout)
+    let value = crate::mcp_entries::json_from_first_brace(&output.stdout)
         .map_err(|e| format!("codex mcp list --json returned no JSON: {e}"))?;
 
     let list = value
@@ -610,30 +610,30 @@ fn codex_points_to(ours: &str) -> Result<Option<bool>, String> {
 ///
 /// The order matters: first check whether it is right now. An "added" line
 /// after a write that did not land is exactly the bug this is about.
-fn read_back(before: Option<bool>, after: Option<bool>) -> Eintragsstand {
+fn read_back(before: Option<bool>, after: Option<bool>) -> EntryStatus {
     if after != Some(true) {
-        return Eintragsstand::Missing;
+        return EntryStatus::Missing;
     }
 
     match before {
-        None => Eintragsstand::Added,
-        _ => Eintragsstand::Renewed,
+        None => EntryStatus::Added,
+        _ => EntryStatus::Renewed,
     }
 }
 
 /// The same for a tool whose query can also fail.
 ///
 /// The difference to {@link `read_back`} is the whole point: an `Err` means "I
-/// have no answer" and becomes {@link `Eintragsstand::Unverified`}, not "not
+/// have no answer" and becomes {@link `EntryStatus::Unverified`}, not "not
 /// found again". Merging both reports a false finding on a machine where
 /// everything is right.
 fn read_back_if_possible(
     before: Result<Option<bool>, String>,
     after: Result<Option<bool>, String>,
-) -> Eintragsstand {
+) -> EntryStatus {
     match after {
         Ok(a) => read_back(before_value(&before), a),
-        Err(reason) => Eintragsstand::Unverified(reason),
+        Err(reason) => EntryStatus::Unverified(reason),
     }
 }
 
@@ -655,7 +655,7 @@ fn before_value(before: &Result<Option<bool>, String>) -> Option<bool> {
 /// Writing it by hand means maintaining a format that is not ours.
 ///
 /// If `pi` is missing, that is not an error but the normal case.
-pub fn write_pi_config() -> Result<Option<Eintragsstand>, String> {
+pub fn write_pi_config() -> Result<Option<EntryStatus>, String> {
     if which("pi").is_none() {
         return Ok(None);
     }
@@ -665,7 +665,7 @@ pub fn write_pi_config() -> Result<Option<Eintragsstand>, String> {
     let before = mcp_json_points_to(&file, &path);
 
     if before == Some(true) {
-        return Ok(Some(Eintragsstand::AlreadyThere));
+        return Ok(Some(EntryStatus::AlreadyThere));
     }
 
     // According to its own help, `add` replaces an existing entry ("Add or
@@ -695,7 +695,7 @@ pub fn write_pi_config() -> Result<Option<Eintragsstand>, String> {
 /// (`{"mcpServers": {"<name>": {"command", "args"}}}`), so the same helper
 /// reads it.
 fn pi_mcp_path() -> Result<PathBuf, String> {
-    Ok(heimat()?.join(".pi").join("agent").join("mcp.json"))
+    Ok(home_dir()?.join(".pi").join("agent").join("mcp.json"))
 }
 
 // ---------------------------------------------------------- imkr accounts ----
@@ -730,7 +730,7 @@ fn pi_mcp_path() -> Result<PathBuf, String> {
 /// there.
 ///
 /// Without imkr there are no accounts to supply.
-pub fn imkr_konten_versorgen() -> Result<Option<String>, String> {
+pub fn provision_imkr_accounts() -> Result<Option<String>, String> {
     if which("imkr").is_none() {
         return Ok(None);
     }
@@ -812,7 +812,7 @@ fn is_build_dir(path: &std::path::Path) -> bool {
 }
 
 /// The guard as an error, with the way out.
-pub fn riegel_bauverzeichnis() -> Result<(), String> {
+pub fn guard_build_dir() -> Result<(), String> {
     let Some(own) = running_from_build_dir() else {
         return Ok(());
     };
@@ -856,7 +856,7 @@ pub fn riegel_bauverzeichnis() -> Result<(), String> {
 /// and that is correct.
 ///
 /// @return (account name, entry present) per claude account
-pub fn imkr_konten_stand() -> Option<Vec<(String, bool)>> {
+pub fn imkr_accounts_status() -> Option<Vec<(String, bool)>> {
     which("imkr")?;
 
     let output = std::process::Command::new("imkr")
@@ -938,7 +938,7 @@ mod tests {
         fs::write(&file, "alt").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
 
-        geheim_schreiben(&file, b"neu").unwrap();
+        write_secret(&file, b"neu").unwrap();
 
         let file_mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
@@ -1012,18 +1012,18 @@ mod tests {
 
         // With nothing set there must be no guessing.
         assert!(
-            heimat().is_err(),
+            home_dir().is_err(),
             "without HOME and USERPROFILE there must be no result"
         );
 
         // The Windows case: only USERPROFILE set. This is where the program
         // used to abort before it could do anything.
         std::env::set_var("USERPROFILE", "/tmp/nutzer");
-        assert_eq!(heimat().unwrap(), PathBuf::from("/tmp/nutzer"));
+        assert_eq!(home_dir().unwrap(), PathBuf::from("/tmp/nutzer"));
 
         // HOME takes precedence, so nothing changes on Unix.
         std::env::set_var("HOME", "/tmp/zuhause");
-        assert_eq!(heimat().unwrap(), PathBuf::from("/tmp/zuhause"));
+        assert_eq!(home_dir().unwrap(), PathBuf::from("/tmp/zuhause"));
 
         // XDG beats everything.
         std::env::set_var("XDG_CONFIG_HOME", "/tmp/xdg");
@@ -1060,7 +1060,7 @@ mod tests {
 
         // Case 1: the machine only has the old storage.
         create_old();
-        uebernimm_alte_ablage();
+        adopt_old_store();
 
         assert!(!old.exists(), "the empty old folder must go away");
         assert_eq!(
@@ -1083,7 +1083,7 @@ mod tests {
         create_old();
         fs::write(old.join("instanz"), "https://alte-instanz.example").unwrap();
 
-        uebernimm_alte_ablage();
+        adopt_old_store();
 
         assert_eq!(
             fs::read_to_string(new.join("connection.json")).unwrap(),
@@ -1104,7 +1104,7 @@ mod tests {
         let _ = fs::remove_dir_all(&old);
         create_old();
         fs::write(old.join("connection.json"), "FREMD").unwrap();
-        uebernimm_alte_ablage();
+        adopt_old_store();
         assert_eq!(
             fs::read_to_string(new.join("connection.json")).unwrap(),
             "{}",
@@ -1241,7 +1241,7 @@ mod entries {
     /// comes out as a false finding.
     #[test]
     fn no_answer_claims_nothing() {
-        use Eintragsstand::*;
+        use EntryStatus::*;
 
         let state = read_back_if_possible(
             Err("codex mcp list --json does not answer".to_string()),
@@ -1250,11 +1250,11 @@ mod entries {
 
         assert!(matches!(state, Unverified(_)), "{state:?}");
         // And the line says so too.
-        assert!(state.wort().contains("not read back"), "{}", state.wort());
+        assert!(state.word().contains("not read back"), "{}", state.word());
         assert!(
-            !state.wort().contains("not found again"),
+            !state.word().contains("not found again"),
             "{}",
-            state.wort()
+            state.word()
         );
 
         // No answer BEFORE, but one after: the one after counts. Without a
@@ -1274,7 +1274,7 @@ mod entries {
 
     #[test]
     fn before_and_after_make_the_state() {
-        use Eintragsstand::*;
+        use EntryStatus::*;
 
         // There was none -> added.
         assert_eq!(read_back(None, Some(true)), Added);

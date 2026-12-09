@@ -30,24 +30,24 @@
 //! Meant for work machines. It is not set up on the agent machine: nobody
 //! sits there to click a menu.
 
-mod ansicht;
 mod autostart;
+mod control;
 mod harness;
-mod kern;
-mod menue;
-mod symbol;
+mod icon;
+mod menu;
+mod view;
 
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 mod popup;
 #[cfg(target_os = "linux")]
-use linux as leiste;
+use linux as bar;
 
 #[cfg(any(target_os = "macos", windows))]
-mod fremd;
+mod other_platforms;
 #[cfg(any(target_os = "macos", windows))]
-use fremd as leiste;
+use other_platforms as bar;
 
 const HELP: &str = "\
 ai-brain-tray — shows the connection and the live relay of the AI Brain Harness
@@ -89,10 +89,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     let result = match args.first().map(String::as_str) {
-        None => leiste::starten(),
-        Some("--pruefen") => leiste::pruefen(),
-        Some("--autostart") => autostart::ein(),
-        Some("--kein-autostart") => autostart::aus(),
+        None => bar::start(),
+        Some("--pruefen") => bar::check(),
+        Some("--autostart") => autostart::enable(),
+        Some("--kein-autostart") => autostart::disable(),
 
         // Not in the help: the tray calls itself with this when the left
         // click opens our own menu window (`AI_BRAIN_TRAY_MENUE=eigen`). That
@@ -101,10 +101,10 @@ fn main() {
         //
         //   ai-brain-tray --menue < menue.json
         //
-        // The list on stdin is the same as in the tray (`menue::Eintrag`), the
+        // The list on stdin is the same as in the tray (`menu::Entry`), the
         // chosen action comes out on stdout. See `popup`.
         #[cfg(target_os = "linux")]
-        Some("--menue") => popup::als_prozess(),
+        Some("--menue") => popup::run_as_process(),
 
         // Not in the help either, and on purpose too: this paints the menu
         // card into an image file, without a compositor and without a bar.
@@ -120,7 +120,7 @@ fn main() {
         // PPM (P6), because it can be written without a single extra crate;
         // `magick image.ppm image.png` turns it into something a person views.
         #[cfg(target_os = "linux")]
-        Some("--menue-bild") => popup::als_bild(args.get(1).map(String::as_str)),
+        Some("--menue-bild") => popup::run_as_image(args.get(1).map(String::as_str)),
         Some("--help" | "-h") => {
             print!("{HELP}");
             Ok(())

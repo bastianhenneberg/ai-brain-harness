@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use super::schalter::store_path;
+use super::switch::store_path;
 use super::LOG_ROTATE_SIZE;
 
 /// Starts `leitung laufen` detached from the terminal.
@@ -22,12 +22,12 @@ pub(super) fn spawn_detached() -> Result<u32, String> {
         let _ = std::fs::rename(&log_path, log_path.with_extension("log.1"));
     }
 
-    let datei = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&log_path)
         .map_err(|e| format!("Cannot write {}: {e}", log_path.display()))?;
-    let err = datei
+    let err = file
         .try_clone()
         .map_err(|e| format!("Cannot duplicate the log: {e}"))?;
 
@@ -35,7 +35,7 @@ pub(super) fn spawn_detached() -> Result<u32, String> {
     command
         .args(["leitung", "laufen"])
         .stdin(Stdio::null())
-        .stdout(Stdio::from(datei))
+        .stdout(Stdio::from(file))
         .stderr(Stdio::from(err));
 
     #[cfg(unix)]

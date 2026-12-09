@@ -65,7 +65,7 @@ use std::time::{Duration, SystemTime};
 
 /// What happened to a running program.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Lage {
+pub enum Situation {
     /// None was running, so there is nothing to refresh.
     NotRunning,
     /// The running process is younger than the file, so already the new one.
@@ -82,22 +82,22 @@ pub enum Lage {
     NotChecked(&'static str),
 }
 
-impl Lage {
+impl Situation {
     /// The one line for the `einrichten` summary.
-    pub fn wort(&self) -> String {
+    pub fn word(&self) -> String {
         match self {
-            Lage::NotRunning => "was not running".into(),
-            Lage::Current => "already runs this version".into(),
-            Lage::Restarted { old, new } => {
+            Situation::NotRunning => "was not running".into(),
+            Situation::Current => "already runs this version".into(),
+            Situation::Restarted { old, new } => {
                 format!("restarted ({old} → {new})")
             }
-            Lage::RestartedBlind { old, new } => {
+            Situation::RestartedBlind { old, new } => {
                 format!("restarted ({old} → {new}) — WITHOUT the session environment")
             }
-            Lage::RunsOld { pid, reason } => {
+            Situation::RunsOld { pid, reason } => {
                 format!("still runs the OLD version (process {pid}): {reason}")
             }
-            Lage::NotChecked(reason) => format!("not checked ({reason})"),
+            Situation::NotChecked(reason) => format!("not checked ({reason})"),
         }
     }
 
@@ -108,10 +108,10 @@ impl Lage {
     /// flag is forgotten sooner than the sentence a human reads.
     pub fn rat(&self) -> Option<&'static str> {
         match self {
-            Lage::RunsOld { .. } => {
+            Situation::RunsOld { .. } => {
                 Some("End the process and start it again, or log out and back in.")
             }
-            Lage::RestartedBlind { .. } => Some(
+            Situation::RestartedBlind { .. } => Some(
                 "This happens when `setup` runs over ssh: the new process then finds \
                  no display session. Start it again from a terminal ON the \
                  machine — or log out and back in.",
@@ -122,7 +122,7 @@ impl Lage {
 }
 
 /// Brings a running tray to the version now on disk.
-pub fn tray_auffrischen(program: &Path) -> Lage {
+pub fn refresh_tray(program: &Path) -> Situation {
     refresh(program, "ai-brain-tray", &[])
 }
 
@@ -131,37 +131,37 @@ pub fn tray_auffrischen(program: &Path) -> Lage {
 /// It runs as `ai-brain-harness leitung dienst`, the same program name as the
 /// setup assistant that is running right now. So we filter on the
 /// **arguments**; otherwise the assistant might kill itself.
-pub fn dienst_auffrischen(program: &Path) -> Lage {
+pub fn refresh_service(program: &Path) -> Situation {
     refresh(program, "ai-brain-harness", &["leitung", "dienst"])
 }
 
-fn refresh(program: &Path, name: &str, args: &[&str]) -> Lage {
+fn refresh(program: &Path, name: &str, args: &[&str]) -> Situation {
     if cfg!(windows) {
-        return Lage::NotChecked("Windows: at the next login");
+        return Situation::NotChecked("Windows: at the next login");
     }
 
     let Ok(modified) = program.metadata().and_then(|m| m.modified()) else {
-        return Lage::NotChecked("cannot read the program's modification time");
+        return Situation::NotChecked("cannot read the program's modification time");
     };
 
     let Some(user) = user() else {
-        return Lage::NotChecked("cannot determine the own user");
+        return Situation::NotChecked("cannot determine the own user");
     };
 
     let own = std::process::id();
     let Some(pid) = find(name, args, &user).into_iter().find(|p| *p != own) else {
-        return Lage::NotRunning;
+        return Situation::NotRunning;
     };
 
     let Some(running_since) = started(pid) else {
-        return Lage::RunsOld {
+        return Situation::RunsOld {
             pid,
             reason: "cannot determine the start time".into(),
         };
     };
 
     if !is_outdated(running_since, modified) {
-        return Lage::Current;
+        return Situation::Current;
     }
 
     // Read **before** ending it: `/proc/<pid>/environ` vanishes with the
@@ -184,12 +184,12 @@ fn refresh(program: &Path, name: &str, args: &[&str]) -> Lage {
     }
 
     match spawn(program, args, &env) {
-        Ok(new) if has_session => Lage::Restarted { old: pid, new },
+        Ok(new) if has_session => Situation::Restarted { old: pid, new },
         // No `WAYLAND_DISPLAY`, no `DISPLAY`: the new process sees no screen.
         // It is started anyway (the old version had no binding either, so
         // nothing gets worse), but the summary says so.
-        Ok(new) => Lage::RestartedBlind { old: pid, new },
-        Err(reason) => Lage::RunsOld { pid, reason },
+        Ok(new) => Situation::RestartedBlind { old: pid, new },
+        Err(reason) => Situation::RunsOld { pid, reason },
     }
 }
 
@@ -506,52 +506,52 @@ mod tests {
     #[test]
     fn every_state_has_its_word() {
         let cases = [
-            Lage::NotRunning,
-            Lage::Current,
-            Lage::Restarted { old: 11, new: 22 },
-            Lage::RestartedBlind { old: 11, new: 22 },
-            Lage::RunsOld {
+            Situation::NotRunning,
+            Situation::Current,
+            Situation::Restarted { old: 11, new: 22 },
+            Situation::RestartedBlind { old: 11, new: 22 },
+            Situation::RunsOld {
                 pid: 33,
                 reason: "restart failed".into(),
             },
-            Lage::NotChecked("Windows: at the next login"),
+            Situation::NotChecked("Windows: at the next login"),
         ];
 
         for state in &cases {
-            let w = state.wort();
+            let w = state.word();
             assert!(!w.is_empty(), "{state:?}");
             assert!(w.len() < 110, "too long for the overview: {w}");
         }
 
         // Exactly the two outcomes that leave something open give advice,
         // the other four none.
-        assert!(Lage::RestartedBlind { old: 1, new: 2 }.rat().is_some());
-        assert!(Lage::RunsOld {
+        assert!(Situation::RestartedBlind { old: 1, new: 2 }.rat().is_some());
+        assert!(Situation::RunsOld {
             pid: 3,
             reason: "x".into()
         }
         .rat()
         .is_some());
 
-        assert!(Lage::NotRunning.rat().is_none());
-        assert!(Lage::Current.rat().is_none());
-        assert!(Lage::Restarted { old: 1, new: 2 }.rat().is_none());
-        assert!(Lage::NotChecked("x").rat().is_none());
+        assert!(Situation::NotRunning.rat().is_none());
+        assert!(Situation::Current.rat().is_none());
+        assert!(Situation::Restarted { old: 1, new: 2 }.rat().is_none());
+        assert!(Situation::NotChecked("x").rat().is_none());
 
         // The ssh case must be named as such; otherwise someone looks for the
         // fault in the tray instead of in their access.
-        assert!(Lage::RestartedBlind { old: 1, new: 2 }
+        assert!(Situation::RestartedBlind { old: 1, new: 2 }
             .rat()
             .expect("advice")
             .contains("ssh"));
 
         // The OLD version must be in the line: that is the sentence someone
         // should read before taking the fix for broken.
-        assert!(Lage::RunsOld {
+        assert!(Situation::RunsOld {
             pid: 42,
             reason: "cannot determine the start time".into()
         }
-        .wort()
+        .word()
         .contains("OLD"));
     }
 
@@ -559,10 +559,10 @@ mod tests {
     /// claimed.
     #[test]
     fn without_program_nothing_is_claimed() {
-        let state = tray_auffrischen(Path::new("/does/not/exist/ai-brain-tray"));
+        let state = refresh_tray(Path::new("/does/not/exist/ai-brain-tray"));
 
         assert!(
-            matches!(state, Lage::NotChecked(_)),
+            matches!(state, Situation::NotChecked(_)),
             "{state:?}: expected NotChecked"
         );
         assert!(state.rat().is_none());

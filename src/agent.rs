@@ -25,9 +25,9 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use crate::config::{self, Connection};
-use crate::freigabe;
+use crate::grant;
 use crate::mcp;
-use crate::register::{self, NeuerLauf};
+use crate::runs::{self, NewRun};
 
 /// Session variables an agent started from here must **not** inherit.
 ///
@@ -75,30 +75,30 @@ pub enum SessionChoice {
 
 /// How much a run may do.
 ///
-/// The levels above `Fragend` need a directory grant. That is the whole idea
+/// The levels above `Asking` need a directory grant. That is the whole idea
 /// of the lock: what is guarded is not "an agent runs" but "an agent stops
 /// asking".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Rechte {
+pub enum Rights {
     /// The tool's defaults — it asks before it does anything.
-    Fragend,
+    Asking,
     /// May write files in the workspace; shell commands still ask.
-    Schreibend,
+    Writing,
     /// Asks nothing any more. "God mode".
-    Vollzugriff,
+    FullAccess,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Modell {
+pub enum Model {
     Claude,
     Codex,
 }
 
-impl Modell {
-    pub fn aus(word: &str) -> Result<Self, String> {
+impl Model {
+    pub fn parse(word: &str) -> Result<Self, String> {
         match word {
-            "claude" => Ok(Modell::Claude),
-            "codex" => Ok(Modell::Codex),
+            "claude" => Ok(Model::Claude),
+            "codex" => Ok(Model::Codex),
             "ollama" | "openrouter" => Err(format!(
                 "`{word}` is not wired up yet. It runs through the codex CLI \
                  with its own base address — until that is built in here, use \
@@ -108,17 +108,17 @@ impl Modell {
         }
     }
 
-    pub fn programm(&self) -> &'static str {
+    pub fn program(&self) -> &'static str {
         match self {
-            Modell::Claude => "claude",
-            Modell::Codex => "codex",
+            Model::Claude => "claude",
+            Model::Codex => "codex",
         }
     }
 
     fn name(&self) -> &'static str {
         match self {
-            Modell::Claude => "claude",
-            Modell::Codex => "codex",
+            Model::Claude => "claude",
+            Model::Codex => "codex",
         }
     }
 
@@ -129,14 +129,14 @@ impl Modell {
     /// its conversation mode instead of working through a task. That is why
     /// this lives here and not in `chat.rs` — the rules for which flag means
     /// which rights exist exactly once.
-    pub fn gespraech_args(&self, rights: Rechte, resume: bool) -> Result<Vec<String>, String> {
+    pub fn conversation_args(&self, rights: Rights, resume: bool) -> Result<Vec<String>, String> {
         let mut args = Vec::new();
 
         match (self, resume) {
-            (Modell::Claude, true) => args.push("-c".to_string()),
+            (Model::Claude, true) => args.push("-c".to_string()),
             // `codex resume --last` is a subcommand of its own and must come
             // BEFORE the flags.
-            (Modell::Codex, true) => {
+            (Model::Codex, true) => {
                 args.push("resume".to_string());
                 args.push("--last".to_string());
             }
@@ -151,28 +151,28 @@ impl Modell {
     }
 
     /// The rights flags, taken from the tools' `--help`.
-    fn rights_args(&self, rights: Rechte, in_resume: bool) -> Result<Vec<String>, String> {
+    fn rights_args(&self, rights: Rights, in_resume: bool) -> Result<Vec<String>, String> {
         Ok(match (self, rights) {
-            (_, Rechte::Fragend) => Vec::new(),
-            (Modell::Claude, Rechte::Schreibend) => {
+            (_, Rights::Asking) => Vec::new(),
+            (Model::Claude, Rights::Writing) => {
                 vec!["--permission-mode".into(), "acceptEdits".into()]
             }
-            (Modell::Claude, Rechte::Vollzugriff) => {
+            (Model::Claude, Rights::FullAccess) => {
                 vec!["--permission-mode".into(), "bypassPermissions".into()]
             }
             // `codex exec resume` has NO `-s/--sandbox` — only the full-access
             // flag. Silently dropping the level would be the worst option: the
             // run would have different rights than requested, and nobody would
             // notice.
-            (Modell::Codex, Rechte::Schreibend) if in_resume => {
+            (Model::Codex, Rights::Writing) if in_resume => {
                 return Err("`codex exec resume` has no `-s/--sandbox` — `--write` \
                             cannot be expressed when continuing with codex. Either \
                             `--full-access`, or leave out the rights level, or \
                             `--model claude`."
                     .to_string());
             }
-            (Modell::Codex, Rechte::Schreibend) => vec!["-s".into(), "workspace-write".into()],
-            (Modell::Codex, Rechte::Vollzugriff) => {
+            (Model::Codex, Rights::Writing) => vec!["-s".into(), "workspace-write".into()],
+            (Model::Codex, Rights::FullAccess) => {
                 vec!["--dangerously-bypass-approvals-and-sandbox".into()]
             }
         })
@@ -188,25 +188,25 @@ impl Modell {
     fn interactive_args(
         &self,
         instruction: &str,
-        rights: Rechte,
+        rights: Rights,
         session: &SessionChoice,
     ) -> Result<Vec<String>, String> {
         let mut args = Vec::new();
 
         match (self, session) {
-            (Modell::Claude, SessionChoice::New { id: Some(k) }) => {
+            (Model::Claude, SessionChoice::New { id: Some(k) }) => {
                 args.push("--session-id".to_string());
                 args.push(k.clone());
             }
-            (Modell::Claude, SessionChoice::Last) => args.push("-c".to_string()),
-            (Modell::Claude, SessionChoice::Specific(id)) => {
+            (Model::Claude, SessionChoice::Last) => args.push("-c".to_string()),
+            (Model::Claude, SessionChoice::Specific(id)) => {
                 args.push("-r".to_string());
                 args.push(id.clone());
             }
             // Interactive codex continues a session via `codex resume`; that is
             // a different invocation and deliberately not built here, rather
             // than inventing a flag.
-            (Modell::Codex, SessionChoice::Last | SessionChoice::Specific(_)) => {
+            (Model::Codex, SessionChoice::Last | SessionChoice::Specific(_)) => {
                 return Err(
                     "Continuing in a pane works only with `--model claude`; for codex \
                             the interactive way is `codex resume`, and it is not \
@@ -234,13 +234,13 @@ impl Modell {
     fn run_args(
         &self,
         instruction: &str,
-        rights: Rechte,
+        rights: Rights,
         session: &SessionChoice,
     ) -> Result<Vec<String>, String> {
         let mut args = Vec::new();
 
         match self {
-            Modell::Claude => {
+            Model::Claude => {
                 args.push("-p".to_string());
 
                 match session {
@@ -258,7 +258,7 @@ impl Modell {
 
                 args.extend(self.rights_args(rights, false)?);
             }
-            Modell::Codex => {
+            Model::Codex => {
                 args.push("exec".to_string());
 
                 let resuming = match session {
@@ -287,13 +287,13 @@ impl Modell {
 
 #[derive(Debug, Clone)]
 pub struct RunRequest {
-    pub model: Modell,
+    pub model: Model,
     pub dir: PathBuf,
     pub project: Option<String>,
     pub task: Option<u64>,
     pub text: Option<String>,
     pub dry_run: bool,
-    pub rights: Rechte,
+    pub rights: Rights,
     /// Run in an imkr pane instead of as a supervised child process.
     pub in_imkr: bool,
     pub session: SessionChoice,
@@ -314,13 +314,13 @@ pub struct RunRequest {
 /// starting a process — parsing is where careless mistakes settle in.
 pub fn parse_args(args: &[String], working_dir: PathBuf) -> Result<RunRequest, String> {
     let mut request = RunRequest {
-        model: Modell::Claude,
+        model: Model::Claude,
         dir: working_dir,
         project: None,
         task: None,
         text: None,
         dry_run: false,
-        rights: Rechte::Fragend,
+        rights: Rights::Asking,
         in_imkr: false,
         session: SessionChoice::New { id: None },
         timeout: Some(DEFAULT_TIMEOUT),
@@ -371,7 +371,7 @@ impl RunRequest {
 
         match args[i].as_str() {
             "--modell" | "--model" => {
-                self.model = Modell::aus(&value("--modell")?)?;
+                self.model = Model::parse(&value("--modell")?)?;
                 Ok(2)
             }
             "--marke" => {
@@ -413,11 +413,11 @@ impl RunRequest {
                 Ok(1)
             }
             "--schreibend" => {
-                self.rights = Rechte::Schreibend;
+                self.rights = Rights::Writing;
                 Ok(1)
             }
             "--vollzugriff" => {
-                self.rights = Rechte::Vollzugriff;
+                self.rights = Rights::FullAccess;
                 Ok(1)
             }
             "--zeitgrenze" => {
@@ -490,7 +490,7 @@ fn check_environment(request: &RunRequest) -> Result<Vec<String>, String> {
     // Is the tool on the path at all? `--version` instead of `which`: that
     // does not exist on Windows, and a program that cannot be started is as
     // useless as a missing one.
-    let available = Command::new(request.model.programm())
+    let available = Command::new(request.model.program())
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -501,7 +501,7 @@ fn check_environment(request: &RunRequest) -> Result<Vec<String>, String> {
         return Err(format!(
             "`{}` cannot be run on this machine. A run needs the \
              tool itself — the CLI rents its loop, it does not replace it.",
-            request.model.programm()
+            request.model.program()
         ));
     }
 
@@ -513,7 +513,7 @@ fn check_environment(request: &RunRequest) -> Result<Vec<String>, String> {
     // Reported, not bypassed: `--skip-git-repo-check` would be a lock we click
     // away for the user — the same decision as Claude Code's trust prompt, and
     // it is theirs to make.
-    if request.model == Modell::Codex && !is_git_dir(&request.dir) {
+    if request.model == Model::Codex && !is_git_dir(&request.dir) {
         notes.push(format!(
             "{} is not a Git directory — `codex exec` stops there with \"Not inside a \
              trusted directory\" without doing anything. Use a repository, or \
@@ -531,7 +531,7 @@ fn check_environment(request: &RunRequest) -> Result<Vec<String>, String> {
         ));
     }
 
-    if request.in_imkr && !crate::imkr::verfuegbar() {
+    if request.in_imkr && !crate::imkr::available() {
         return Err(
             "`--imkr` needs imkr, which cannot be run here. Without the flag \
              the same instruction runs as a supervised run with a log."
@@ -703,7 +703,7 @@ fn fetch_task(connection: &Connection, task: u64) -> Result<String, String> {
     )
 }
 
-pub fn starten(args: &[String]) -> Result<(), String> {
+pub fn start(args: &[String]) -> Result<(), String> {
     let (request, connection, text) = prepare(args)?;
 
     if request.dry_run {
@@ -777,7 +777,7 @@ fn prepare(args: &[String]) -> Result<(RunRequest, Option<Connection>, String), 
 fn print_dry_run(request: &RunRequest, text: &str) -> Result<(), String> {
     println!(
         "Would start: {} {:?}",
-        request.model.programm(),
+        request.model.program(),
         request
             .model
             .run_args("<preamble>", request.rights, &request.session)?
@@ -809,15 +809,15 @@ fn print_dry_run(request: &RunRequest, text: &str) -> Result<(), String> {
 fn register_run(
     request: &RunRequest,
     connection: Option<&Connection>,
-) -> Result<register::Lauf, String> {
-    let run = register::anlegen(NeuerLauf {
-        modell: request.model.name().to_string(),
-        verzeichnis: request.dir.display().to_string(),
-        projekt: request.project.clone(),
+) -> Result<runs::Run, String> {
+    let run = runs::create(NewRun {
+        model: request.model.name().to_string(),
+        directory: request.dir.display().to_string(),
+        project: request.project.clone(),
         task: request.task,
         // The prefix makes it visible in the register that a scheduler started
         // the run — the daily limit counts by it as well.
-        auftrag: match (&request.label, &request.text, request.task) {
+        job: match (&request.label, &request.text, request.task) {
             (Some(m), Some(t), _) => Some(format!("{m} {t}")),
             // A job from AI Brain has no free text — the instruction is in the
             // task. Without its number the entry would only say `[Taktgeber]`
@@ -851,16 +851,16 @@ fn register_run(
 }
 
 /// Starts the run in an imkr pane and leaves it there.
-fn start_in_imkr(request: &RunRequest, run: &register::Lauf, text: &str) -> Result<(), String> {
+fn start_in_imkr(request: &RunRequest, run: &runs::Run, text: &str) -> Result<(), String> {
     let args = request
         .model
         .interactive_args(text, request.rights, &request.session)?;
 
-    match crate::imkr::pane_starten(&request.dir, request.model.programm(), &args) {
+    match crate::imkr::start_pane(&request.dir, request.model.program(), &args) {
         Ok(address) => {
-            let mut with_pane = register::lesen(&run.id)?;
+            let mut with_pane = runs::read(&run.id)?;
             with_pane.pane = Some(address.clone());
-            register::schreiben(&with_pane)?;
+            runs::write(&with_pane)?;
 
             println!("Run {} is running in pane {address}.", run.id);
             println!("  Directory : {}", request.dir.display());
@@ -874,7 +874,7 @@ fn start_in_imkr(request: &RunRequest, run: &register::Lauf, text: &str) -> Resu
         Err(e) => {
             // The run has already been created — without closing it here
             // it would stay "running" forever although nothing started.
-            register::abschliessen(&run.id, None, Some(e.clone()))?;
+            runs::finish(&run.id, None, Some(e.clone()))?;
 
             Err(e)
         }
@@ -884,37 +884,37 @@ fn start_in_imkr(request: &RunRequest, run: &register::Lauf, text: &str) -> Resu
 /// Starts the run as a child process writing into its log.
 fn start_supervised(
     request: &RunRequest,
-    run: &register::Lauf,
+    run: &runs::Run,
     text: &str,
 ) -> Result<std::process::Child, String> {
     // Now the run id is fixed, and so is the derived session id. Only Claude
     // accepts a given one; codex assigns its own, so `New` stays without an
     // id there.
     let session = match (&request.session, &request.model) {
-        (SessionChoice::New { .. }, Modell::Claude) => SessionChoice::New {
+        (SessionChoice::New { .. }, Model::Claude) => SessionChoice::New {
             id: Some(session_id_for(&run.id)),
         },
         (other, _) => other.clone(),
     };
 
     if let SessionChoice::New { id: Some(k) } = &session {
-        let mut entry = register::lesen(&run.id)?;
-        entry.sitzung = Some(k.clone());
-        register::schreiben(&entry)?;
+        let mut entry = runs::read(&run.id)?;
+        entry.session = Some(k.clone());
+        runs::write(&entry)?;
     } else if let SessionChoice::Specific(id) = &session {
-        let mut entry = register::lesen(&run.id)?;
-        entry.sitzung = Some(id.clone());
-        register::schreiben(&entry)?;
+        let mut entry = runs::read(&run.id)?;
+        entry.session = Some(id.clone());
+        runs::write(&entry)?;
     }
 
-    let log = register::protokoll_pfad(&run.id)?;
+    let log = runs::log_path(&run.id)?;
     let file =
         std::fs::File::create(&log).map_err(|e| format!("cannot create {}: {e}", log.display()))?;
     let err_file = file
         .try_clone()
         .map_err(|e| format!("cannot share the log file: {e}"))?;
 
-    let mut command = Command::new(request.model.programm());
+    let mut command = Command::new(request.model.program());
     command
         .args(request.model.run_args(text, request.rights, &session)?)
         .current_dir(&request.dir)
@@ -928,12 +928,12 @@ fn start_supervised(
 
     let child = command
         .spawn()
-        .map_err(|e| format!("could not start {}: {e}", request.model.programm()))?;
+        .map_err(|e| format!("could not start {}: {e}", request.model.program()))?;
 
     // Record the process id so `stop` can reach it.
-    let mut with_pid = register::lesen(&run.id)?;
+    let mut with_pid = runs::read(&run.id)?;
     with_pid.pid = Some(child.id());
-    register::schreiben(&with_pid)?;
+    runs::write(&with_pid)?;
 
     println!("Run {} started ({}).", run.id, request.model.name());
     println!("  Directory : {}", request.dir.display());
@@ -953,7 +953,7 @@ fn start_supervised(
 /// 30 s between "done" and the report.
 fn wait(
     request: &RunRequest,
-    run: &register::Lauf,
+    run: &runs::Run,
     mut child: std::process::Child,
     start: std::time::Instant,
 ) -> (std::io::Result<std::process::ExitStatus>, Option<String>) {
@@ -974,7 +974,7 @@ fn wait(
             Action::Wait => {}
             Action::Heartbeat => {
                 since_beat = Duration::ZERO;
-                let _ = register::herzschlag(&run.id);
+                let _ = runs::heartbeat(&run.id);
             }
             Action::Abort => {
                 let limit = request.timeout.map_or(0, |g| g.as_secs());
@@ -998,7 +998,7 @@ fn wait(
 fn finish(
     request: &RunRequest,
     connection: Option<&Connection>,
-    run: &register::Lauf,
+    run: &runs::Run,
     outcome: std::io::Result<std::process::ExitStatus>,
     aborted: Option<String>,
     elapsed: Duration,
@@ -1006,7 +1006,7 @@ fn finish(
     match outcome {
         Ok(status) => {
             let code = status.code();
-            register::abschliessen(&run.id, code, aborted.clone())?;
+            runs::finish(&run.id, code, aborted.clone())?;
 
             report(
                 connection,
@@ -1050,28 +1050,28 @@ fn finish(
             }
         }
         Err(e) => {
-            register::abschliessen(&run.id, None, Some(format!("{e}")))?;
+            runs::finish(&run.id, None, Some(format!("{e}")))?;
 
             Err(format!("could not wait for the run: {e}"))
         }
     }
 }
 
-fn rights_label(rights: Rechte) -> &'static str {
+fn rights_label(rights: Rights) -> &'static str {
     match rights {
-        Rechte::Fragend => "asking (the tool's defaults)",
-        Rechte::Schreibend => "write",
-        Rechte::Vollzugriff => "FULL ACCESS — asks nothing any more",
+        Rights::Asking => "asking (the tool's defaults)",
+        Rights::Writing => "write",
+        Rights::FullAccess => "FULL ACCESS — asks nothing any more",
     }
 }
 
-/// The lock: everything above `Fragend` needs a directory grant.
+/// The lock: everything above `Asking` needs a directory grant.
 ///
 /// Checked here and not only at the tool call, so no run is created that must
 /// not exist — and so the message says what to do instead of just "not
 /// allowed".
 fn check_rights(request: &RunRequest) -> Result<(), String> {
-    if request.rights == Rechte::Fragend {
+    if request.rights == Rights::Asking {
         return Ok(());
     }
 
@@ -1080,7 +1080,7 @@ fn check_rights(request: &RunRequest) -> Result<(), String> {
     let dir = std::fs::canonicalize(&request.dir)
         .map_err(|e| format!("cannot resolve {}: {e}", request.dir.display()))?;
 
-    if freigabe::ist_frei(&dir) {
+    if grant::is_granted(&dir) {
         return Ok(());
     }
 
@@ -1091,7 +1091,7 @@ fn check_rights(request: &RunRequest) -> Result<(), String> {
          ai-brain-harness grant add {}\n\n\
          What is granted:  ai-brain-harness grant",
         dir.display(),
-        if request.rights == Rechte::Vollzugriff {
+        if request.rights == Rights::FullAccess {
             "--full-access"
         } else {
             "--write"
@@ -1139,7 +1139,7 @@ mod tests {
 
         // The default is claude and the working directory.
         let a = parse_args(&["Mach etwas".to_string()], here.clone()).unwrap();
-        assert_eq!(a.model, Modell::Claude);
+        assert_eq!(a.model, Model::Claude);
         assert_eq!(a.dir, here);
         assert_eq!(a.text.as_deref(), Some("Mach etwas"));
 
@@ -1168,7 +1168,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.task, Some(7666));
-        assert_eq!(a.model, Modell::Codex);
+        assert_eq!(a.model, Model::Codex);
         assert_eq!(a.dir, PathBuf::from("/tmp/x"));
         assert_eq!(a.project.as_deref(), Some("ai-brain"));
 
@@ -1220,13 +1220,13 @@ mod tests {
     #[test]
     fn preamble_names_the_task_and_embeds_no_context() {
         let request = RunRequest {
-            model: Modell::Claude,
+            model: Model::Claude,
             dir: PathBuf::from("/tmp/projekt"),
             project: Some("ai-brain".to_string()),
             task: Some(7666),
             text: Some("Register verdrahten".to_string()),
             dry_run: false,
-            rights: Rechte::Fragend,
+            rights: Rights::Asking,
             in_imkr: false,
             session: SessionChoice::New { id: None },
             timeout: Some(DEFAULT_TIMEOUT),
@@ -1280,38 +1280,38 @@ mod tests {
     fn rights_set_the_documented_flags() {
         // Checked against the tools' `--help`, not from memory.
         let new = SessionChoice::New { id: None };
-        let claude = Modell::Claude;
+        let claude = Model::Claude;
         assert_eq!(
-            claude.run_args("hi", Rechte::Fragend, &new).unwrap(),
+            claude.run_args("hi", Rights::Asking, &new).unwrap(),
             vec!["-p", "hi"]
         );
         assert_eq!(
-            claude.run_args("hi", Rechte::Schreibend, &new).unwrap(),
+            claude.run_args("hi", Rights::Writing, &new).unwrap(),
             vec!["-p", "--permission-mode", "acceptEdits", "hi"]
         );
         assert_eq!(
-            claude.run_args("hi", Rechte::Vollzugriff, &new).unwrap(),
+            claude.run_args("hi", Rights::FullAccess, &new).unwrap(),
             vec!["-p", "--permission-mode", "bypassPermissions", "hi"]
         );
 
-        let codex = Modell::Codex;
+        let codex = Model::Codex;
         assert_eq!(
-            codex.run_args("hi", Rechte::Fragend, &new).unwrap(),
+            codex.run_args("hi", Rights::Asking, &new).unwrap(),
             vec!["exec", "hi"]
         );
         assert_eq!(
-            codex.run_args("hi", Rechte::Schreibend, &new).unwrap(),
+            codex.run_args("hi", Rights::Writing, &new).unwrap(),
             vec!["exec", "-s", "workspace-write", "hi"]
         );
         assert_eq!(
-            codex.run_args("hi", Rechte::Vollzugriff, &new).unwrap(),
+            codex.run_args("hi", Rights::FullAccess, &new).unwrap(),
             vec!["exec", "--dangerously-bypass-approvals-and-sandbox", "hi"]
         );
 
         // The instruction is ALWAYS last — if it came before a flag, the tool
         // would take it as that flag's value.
-        for rights in [Rechte::Fragend, Rechte::Schreibend, Rechte::Vollzugriff] {
-            for model in [Modell::Claude, Modell::Codex] {
+        for rights in [Rights::Asking, Rights::Writing, Rights::FullAccess] {
+            for model in [Model::Claude, Model::Codex] {
                 let args = model.run_args("DER-AUFTRAG", rights, &new).unwrap();
                 assert_eq!(args.last().unwrap(), "DER-AUFTRAG");
             }
@@ -1334,11 +1334,11 @@ mod tests {
         // The pane invocation must NOT carry -p: with -p the answer would be
         // printed and the pane closed right away — then the detour through
         // imkr is pointless.
-        for model in [Modell::Claude, Modell::Codex] {
+        for model in [Model::Claude, Model::Codex] {
             let args = model
                 .interactive_args(
                     "AUFTRAG",
-                    Rechte::Vollzugriff,
+                    Rights::FullAccess,
                     &SessionChoice::New { id: None },
                 )
                 .unwrap();
@@ -1357,20 +1357,20 @@ mod tests {
         // Rights apply the same on both ways.
         let new = SessionChoice::New { id: None };
         assert_eq!(
-            Modell::Claude
-                .interactive_args("x", Rechte::Vollzugriff, &new)
+            Model::Claude
+                .interactive_args("x", Rights::FullAccess, &new)
                 .unwrap(),
             vec!["--permission-mode", "bypassPermissions", "x"]
         );
         assert_eq!(
-            Modell::Codex
-                .interactive_args("x", Rechte::Schreibend, &new)
+            Model::Codex
+                .interactive_args("x", Rights::Writing, &new)
                 .unwrap(),
             vec!["-s", "workspace-write", "x"]
         );
         assert_eq!(
-            Modell::Claude
-                .interactive_args("x", Rechte::Fragend, &new)
+            Model::Claude
+                .interactive_args("x", Rights::Asking, &new)
                 .unwrap(),
             vec!["x"]
         );
@@ -1388,8 +1388,8 @@ mod tests {
         };
 
         assert_eq!(
-            Modell::Claude
-                .run_args("w", Rechte::Fragend, &with_id)
+            Model::Claude
+                .run_args("w", Rights::Asking, &with_id)
                 .unwrap(),
             vec![
                 "-p",
@@ -1399,32 +1399,30 @@ mod tests {
             ]
         );
         assert_eq!(
-            Modell::Claude
-                .run_args("w", Rechte::Fragend, &last)
-                .unwrap(),
+            Model::Claude.run_args("w", Rights::Asking, &last).unwrap(),
             vec!["-p", "-c", "w"]
         );
         assert_eq!(
-            Modell::Claude
-                .run_args("w", Rechte::Fragend, &specific)
+            Model::Claude
+                .run_args("w", Rights::Asking, &specific)
                 .unwrap(),
             vec!["-p", "-r", "abc-123", "w"]
         );
 
         // codex does NOT take a given id — `New` stays bare there.
         assert_eq!(
-            Modell::Codex
-                .run_args("w", Rechte::Fragend, &with_id)
+            Model::Codex
+                .run_args("w", Rights::Asking, &with_id)
                 .unwrap(),
             vec!["exec", "w"]
         );
         assert_eq!(
-            Modell::Codex.run_args("w", Rechte::Fragend, &last).unwrap(),
+            Model::Codex.run_args("w", Rights::Asking, &last).unwrap(),
             vec!["exec", "resume", "--last", "w"]
         );
         assert_eq!(
-            Modell::Codex
-                .run_args("w", Rechte::Vollzugriff, &specific)
+            Model::Codex
+                .run_args("w", Rights::FullAccess, &specific)
                 .unwrap(),
             vec![
                 "exec",
@@ -1439,15 +1437,15 @@ mod tests {
         // `-s/--sandbox`. Silently dropping it would be the worst option — the
         // run would have different rights than requested, and nobody would
         // notice.
-        let error = Modell::Codex
-            .run_args("w", Rechte::Schreibend, &last)
+        let error = Model::Codex
+            .run_args("w", Rights::Writing, &last)
             .unwrap_err();
         assert!(error.contains("resume"), "{error}");
         assert!(error.contains("full-access"), "{error}");
 
         // Without resuming, `--schreibend` works fine with codex.
-        assert!(Modell::Codex
-            .run_args("w", Rechte::Schreibend, &SessionChoice::New { id: None })
+        assert!(Model::Codex
+            .run_args("w", Rights::Writing, &SessionChoice::New { id: None })
             .is_ok());
     }
 
@@ -1482,7 +1480,7 @@ mod tests {
 
         assert_eq!(
             a.rights,
-            Rechte::Fragend,
+            Rights::Asking,
             "without flags a run must not be allowed more than asking"
         );
         assert_eq!(
@@ -1497,7 +1495,7 @@ mod tests {
             PathBuf::from("/tmp"),
         )
         .unwrap();
-        assert_eq!(a.rights, Rechte::Vollzugriff);
+        assert_eq!(a.rights, Rights::FullAccess);
 
         let a = parse_args(
             &["--zeitgrenze".to_string(), "0".to_string(), "x".to_string()],

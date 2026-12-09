@@ -26,16 +26,16 @@
 //!
 //! | Place | Omarchy | here |
 //! |---|---|---|
-//! | Card padding | `Style.space(8)` | [`Stil::polster`] |
-//! | Border | `foreground` @ 0.45, `max(1, space(2))` | [`Stil::rahmen`], [`Stil::rahmenbreite`] |
-//! | Radius | `Style.cornerRadius` = Hyprland's `decoration:rounding` | [`Stil::radius`] |
-//! | Row | `Style.space(30)` | [`Stil::zeilenhoehe`] |
-//! | Hover | `hoverFillFor(fg, fg)`, radius `max(2, radius)` | [`Stil::auswahl`], [`Stil::hover_radius`] |
-//! | Separator | row `space(11)`, 1 px, inset `space(10)`, `popups.border` × 0.45 | [`Stil::trennerhoehe`] … |
-//! | Check column | `space(22)`, text from `space(28)` | [`Stil::haken_spalte`], [`Stil::text_einzug`] |
-//! | Font | `Style.font.bodySmall` = `round(base-size × 0.917)` | [`Stil::schriftgrad`] |
-//! | Disabled | whole row `opacity: 0.45` | [`Stil::matt`] |
-//! | Target width | `space(232)` | [`Stil::breite_soll`] |
+//! | Card padding | `Style.space(8)` | [`Style::padding`] |
+//! | Border | `foreground` @ 0.45, `max(1, space(2))` | [`Style::border`], [`Style::border_width`] |
+//! | Radius | `Style.cornerRadius` = Hyprland's `decoration:rounding` | [`Style::radius`] |
+//! | Row | `Style.space(30)` | [`Style::line_height`] |
+//! | Hover | `hoverFillFor(fg, fg)`, radius `max(2, radius)` | [`Style::selection`], [`Style::hover_radius`] |
+//! | Separator | row `space(11)`, 1 px, inset `space(10)`, `popups.border` × 0.45 | [`Style::separator_height`] … |
+//! | Check column | `space(22)`, text from `space(28)` | [`Style::check_column`], [`Style::text_indent`] |
+//! | Font | `Style.font.bodySmall` = `round(base-size × 0.917)` | [`Style::font_size`] |
+//! | Disabled | whole row `opacity: 0.45` | [`Style::disabled_opacity`] |
+//! | Target width | `space(232)` | [`Style::target_width`] |
 //!
 //! **Important and surprising at first sight:** the tray menu sets `padding`
 //! and the row height as *literals* (`Style.space(8)`, `Style.space(30)`),
@@ -60,7 +60,7 @@
 //! ## A theme switch is picked up by itself
 //!
 //! Nothing watches a file here. The menu window is its own process that
-//! starts fresh on every click and calls [`Stil::aus_theme`]: there is no
+//! starts fresh on every click and calls [`Style::from_theme`]: there is no
 //! state that could go stale. `omarchy theme set` swaps the content of
 //! `current/theme` (the path stays the same), so the next opening reads the
 //! new theme. A watcher would be effort for a case the design already covers.
@@ -70,7 +70,7 @@ use std::collections::HashMap;
 /// A colour as drawn: premultiplied ARGB only comes when painting, here the
 /// channels are kept separately.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Farbe {
+pub struct Color {
     pub r: u8,
     pub g: u8,
     pub b: u8,
@@ -78,7 +78,7 @@ pub struct Farbe {
     pub a: f32,
 }
 
-impl Farbe {
+impl Color {
     pub const fn new(r: u8, g: u8, b: u8, a: f32) -> Self {
         Self { r, g, b, a }
     }
@@ -95,7 +95,7 @@ impl Farbe {
 
     /// The same colour, faded by `factor` — for what Omarchy does with
     /// `opacity` on a whole row.
-    pub fn blasser(self, factor: f32) -> Self {
+    pub fn faded(self, factor: f32) -> Self {
         Self {
             a: (self.a * factor).clamp(0.0, 1.0),
             ..self
@@ -148,33 +148,33 @@ impl Farbe {
 
 /// Everything the window needs for drawing. All sizes are **logical**.
 #[derive(Clone, Debug)]
-pub struct Stil {
-    pub hintergrund: Farbe,
-    pub rahmen: Farbe,
-    pub text: Farbe,
+pub struct Style {
+    pub background: Color,
+    pub border: Color,
+    pub text: Color,
     /// The info rows at the top (connection, live link, status) — our
     /// addition, Omarchy's tray menu has none.
-    pub text_matt: Farbe,
-    pub trenner: Farbe,
+    pub text_dim: Color,
+    pub separator: Color,
     /// The fill under the item the pointer is on.
-    pub auswahl: Farbe,
+    pub selection: Color,
     /// Font size = `Style.font.bodySmall`.
-    pub schriftgrad: f32,
+    pub font_size: f32,
     /// Height of a clickable row = `Style.space(30)`.
-    pub zeilenhoehe: f32,
-    /// Height of an info row — see [`Stil::text_matt`].
-    pub infohoehe: f32,
+    pub line_height: f32,
+    /// Height of an info row — see [`Style::text_dim`].
+    pub info_height: f32,
     /// Height of the row whose middle holds the separator line = `space(11)`.
-    pub trennerhoehe: f32,
+    pub separator_height: f32,
     /// Inset of the separator line from the content edge = `space(10)`.
-    pub trenner_einzug: f32,
+    pub separator_indent: f32,
     /// Space between border and content = `space(8)`.
-    pub polster: f32,
+    pub padding: f32,
     /// Width of the column left of the text that holds the check mark = `space(22)`.
-    pub haken_spalte: f32,
+    pub check_column: f32,
     /// Where the text starts, from the content edge = `space(28)`.
-    pub text_einzug: f32,
-    pub rahmenbreite: f32,
+    pub text_indent: f32,
+    pub border_width: f32,
     /// Card radius = Hyprland's `decoration:rounding`.
     pub radius: f32,
     /// Radius of the hover fill = `max(2, radius)`.
@@ -186,15 +186,15 @@ pub struct Stil {
     /// fifty items, and the card has a scroll bar for that. Our list is known
     /// and just under three hundred pixels tall; a cap without a scroll bar
     /// would cut items off instead of keeping them reachable.
-    pub breite_soll: f32,
+    pub target_width: f32,
     /// Distance to the bar and the screen edge = Hyprland's
     /// `general:gaps_out` halved (`Style.gapsOut`).
-    pub rand: f32,
+    pub margin: f32,
     /// Opacity of a disabled row.
-    pub matt: f32,
+    pub disabled_opacity: f32,
 }
 
-impl Default for Stil {
+impl Default for Style {
     /// The default when there is no theme.
     ///
     /// Deliberately not black on white: the tray lives in a bar, and bars are
@@ -205,29 +205,29 @@ impl Default for Stil {
     /// The sizes are Omarchy's numbers at `base-size = 12` and
     /// `scale = 1.0`, i.e. what `space(px)` gives there without a theme.
     fn default() -> Self {
-        let fg = Farbe::new(0xa9, 0xb1, 0xd6, 1.0);
+        let fg = Color::new(0xa9, 0xb1, 0xd6, 1.0);
 
         Self {
-            hintergrund: Farbe::new(0x1a, 0x1b, 0x26, 1.0),
-            rahmen: fg.with_alpha(BORDER_ALPHA),
+            background: Color::new(0x1a, 0x1b, 0x26, 1.0),
+            border: fg.with_alpha(BORDER_ALPHA),
             text: fg,
-            text_matt: fg.with_alpha(0.65),
-            trenner: Farbe::new(0x7a, 0xa2, 0xf7, 1.0).with_alpha(SEPARATOR_ALPHA),
-            auswahl: fg.with_alpha(0.08),
-            schriftgrad: 11.0,
-            zeilenhoehe: 30.0,
-            infohoehe: 22.0,
-            trennerhoehe: 11.0,
-            trenner_einzug: 10.0,
-            polster: 8.0,
-            haken_spalte: 22.0,
-            text_einzug: 28.0,
-            rahmenbreite: 2.0,
+            text_dim: fg.with_alpha(0.65),
+            separator: Color::new(0x7a, 0xa2, 0xf7, 1.0).with_alpha(SEPARATOR_ALPHA),
+            selection: fg.with_alpha(0.08),
+            font_size: 11.0,
+            line_height: 30.0,
+            info_height: 22.0,
+            separator_height: 11.0,
+            separator_indent: 10.0,
+            padding: 8.0,
+            check_column: 22.0,
+            text_indent: 28.0,
+            border_width: 2.0,
             radius: 0.0,
             hover_radius: 2.0,
-            breite_soll: 232.0,
-            rand: 5.0,
-            matt: DISABLED_OPACITY,
+            target_width: 232.0,
+            margin: 5.0,
+            disabled_opacity: DISABLED_OPACITY,
         }
     }
 }
@@ -247,13 +247,13 @@ const SEPARATOR_ALPHA: f32 = 0.45;
 /// `opacity: 0.45` on a whole disabled row.
 const DISABLED_OPACITY: f32 = 0.45;
 
-impl Stil {
+impl Style {
     /// Read the style from the running theme.
     ///
     /// Never fails: whatever is missing stays at the default. A menu that
     /// does not open at all because of an unreadable theme file would be the
     /// worse trade — this is only about colours.
-    pub fn aus_theme() -> Self {
+    pub fn from_theme() -> Self {
         let values = ThemeValues::read();
         let mut style = Self::from_values(&values);
 
@@ -262,13 +262,13 @@ impl Stil {
         // `Style.gapsOut` from `general:gaps_out`, halved). A theme can bring
         // Hyprland's rounding, but the running value is what counts:
         // `omarchy toggle window-gaps` changes it without a theme switch.
-        if let Some(r) = super::hyprland::rundung() {
+        if let Some(r) = super::hyprland::rounding() {
             style.radius = r.clamp(0.0, 64.0);
             style.hover_radius = style.radius.max(2.0);
         }
 
-        if let Some(l) = super::hyprland::aussenluft() {
-            style.rand = l.clamp(0.0, 64.0);
+        if let Some(l) = super::hyprland::gaps_out() {
+            style.margin = l.clamp(0.0, 64.0);
         }
 
         style
@@ -308,20 +308,20 @@ impl Stil {
         let space = |px: f32| (px * spacing_factor).round().max(1.0);
         let font_px = |factor: f32| (base * factor).round().max(1.0);
 
-        style.schriftgrad = values
+        style.font_size = values
             .number("font", "body-small")
             .filter(|v| v.is_finite() && *v > 0.0)
             .map_or_else(|| font_px(0.917), f32::round);
 
-        style.zeilenhoehe = space(30.0);
-        style.infohoehe = space(22.0);
-        style.trennerhoehe = space(11.0);
-        style.trenner_einzug = space(10.0);
-        style.polster = space(8.0);
-        style.haken_spalte = space(22.0);
-        style.text_einzug = space(28.0);
-        style.rahmenbreite = space(2.0).max(1.0);
-        style.breite_soll = space(232.0);
+        style.line_height = space(30.0);
+        style.info_height = space(22.0);
+        style.separator_height = space(11.0);
+        style.separator_indent = space(10.0);
+        style.padding = space(8.0);
+        style.check_column = space(22.0);
+        style.text_indent = space(28.0);
+        style.border_width = space(2.0).max(1.0);
+        style.target_width = space(232.0);
 
         // ## The colours
         //
@@ -336,11 +336,11 @@ impl Stil {
             .unwrap_or(style.text);
 
         style.text = foreground;
-        style.text_matt = foreground.with_alpha(0.65);
-        style.rahmen = foreground.with_alpha(BORDER_ALPHA);
+        style.text_dim = foreground.with_alpha(0.65);
+        style.border = foreground.with_alpha(BORDER_ALPHA);
 
         if let Some(f) = values.color("popups", "background") {
-            style.hintergrund =
+            style.background =
                 f.with_alpha(values.number("popups", "background-alpha").unwrap_or(1.0));
         }
 
@@ -349,7 +349,7 @@ impl Stil {
         // alpha. The theme's opacity drops out because in Qt `opacity` sits on
         // the drawn rectangle; so we set it directly.
         if let Some(f) = values.color("popups", "border") {
-            style.trenner = f.with_alpha(SEPARATOR_ALPHA);
+            style.separator = f.with_alpha(SEPARATOR_ALPHA);
         }
 
         // The hover fill: `Style.hoverFillFor(fg, fg)` — colour from
@@ -358,7 +358,7 @@ impl Stil {
         // same token every bar button uses on hover; not
         // `menu.selected-background`, which is the *selection* colour in the
         // launcher — a different state.
-        style.auswahl = values
+        style.selection = values
             .color("controls", "hover-cursor-color")
             .or_else(|| values.color("style", "hover-cursor-color"))
             .unwrap_or(foreground)
@@ -432,8 +432,8 @@ impl ThemeValues {
         self.raw(section, key)?.parse::<f32>().ok()
     }
 
-    fn color(&self, section: &str, key: &str) -> Option<Farbe> {
-        Farbe::parse(&self.raw(section, key)?)
+    fn color(&self, section: &str, key: &str) -> Option<Color> {
+        Color::parse(&self.raw(section, key)?)
     }
 
     /// `true`/`1`/`yes`/`on` and their opposites — like `Style.boolToken`.
@@ -524,8 +524,8 @@ fn parse_toml(content: &str) -> HashMap<(String, String), String> {
 ///
 /// A plain `value.split('#').next()` is exactly wrong in a file full of
 /// colours: `"#1a1b26"` becomes `"`. Every theme colour would become
-/// unreadable — **silently**, because `Farbe::parse` then returns `None` and
-/// `Stil::aus_theme` falls back to the default. The menu would work and look
+/// unreadable — **silently**, because `Color::parse` then returns `None` and
+/// `Style::from_theme` falls back to the default. The menu would work and look
 /// the same in every theme.
 ///
 /// Two rules, both read off `shell.toml`:
@@ -587,29 +587,29 @@ mod tests {
 
     #[test]
     fn colours_in_every_notation() {
-        assert_eq!(Farbe::parse("#1a1b26"), Some(Farbe::new(26, 27, 38, 1.0)));
+        assert_eq!(Color::parse("#1a1b26"), Some(Color::new(26, 27, 38, 1.0)));
         assert_eq!(
-            Farbe::parse("  \"#1a1b26\" "),
-            Some(Farbe::new(26, 27, 38, 1.0))
+            Color::parse("  \"#1a1b26\" "),
+            Some(Color::new(26, 27, 38, 1.0))
         );
-        assert_eq!(Farbe::parse("#abc"), Some(Farbe::new(170, 187, 204, 1.0)));
+        assert_eq!(Color::parse("#abc"), Some(Color::new(170, 187, 204, 1.0)));
         assert_eq!(
-            Farbe::parse("rgba(1a1b26ff)"),
-            Some(Farbe::new(26, 27, 38, 1.0))
+            Color::parse("rgba(1a1b26ff)"),
+            Some(Color::new(26, 27, 38, 1.0))
         );
 
         // Translucent through the last two digits.
-        let half = Farbe::parse("#1a1b2680").expect("eight digits");
+        let half = Color::parse("#1a1b2680").expect("eight digits");
         assert!((half.a - 0.5).abs() < 0.01, "{half:?}");
 
         // Of a gradient, the first tone.
         assert_eq!(
-            Farbe::parse("#7aa2f7 #bb9af7 45deg"),
-            Some(Farbe::new(0x7a, 0xa2, 0xf7, 1.0))
+            Color::parse("#7aa2f7 #bb9af7 45deg"),
+            Some(Color::new(0x7a, 0xa2, 0xf7, 1.0))
         );
 
-        assert_eq!(Farbe::parse("hyprland.active-border"), None);
-        assert_eq!(Farbe::parse(""), None);
+        assert_eq!(Color::parse("hyprland.active-border"), None);
+        assert_eq!(Color::parse(""), None);
     }
 
     #[test]
@@ -664,15 +664,15 @@ mod tests {
     /// would be the result there.
     #[test]
     fn without_a_theme_the_style_is_readable() {
-        let s = Stil::default();
+        let s = Style::default();
 
-        assert!(s.hintergrund.a > 0.9, "background must be opaque");
+        assert!(s.background.a > 0.9, "background must be opaque");
         assert!(s.text.a > 0.9, "text must be opaque");
-        assert!(s.schriftgrad >= 8.0 && s.zeilenhoehe > s.schriftgrad);
+        assert!(s.font_size >= 8.0 && s.line_height > s.font_size);
         // Text and background must not be the same tone.
         assert_ne!(
             (s.text.r, s.text.g, s.text.b),
-            (s.hintergrund.r, s.hintergrund.g, s.hintergrund.b)
+            (s.background.r, s.background.g, s.background.b)
         );
     }
 
@@ -703,37 +703,37 @@ mod tests {
             [font]\n\
             base-size = 12\n";
 
-        let s = Stil::from_values(&ThemeValues::from_text(theme, ""));
+        let s = Style::from_values(&ThemeValues::from_text(theme, ""));
 
         // Sizes: Style.space(px) at eff = 1.0, and bodySmall = 12 × 0.917.
-        assert_eq!(s.schriftgrad, 11.0, "font.bodySmall");
-        assert_eq!(s.zeilenhoehe, 30.0, "space(30)");
-        assert_eq!(s.trennerhoehe, 11.0, "space(11)");
-        assert_eq!(s.trenner_einzug, 10.0, "space(10)");
-        assert_eq!(s.polster, 8.0, "space(8)");
-        assert_eq!(s.haken_spalte, 22.0, "space(22)");
-        assert_eq!(s.text_einzug, 28.0, "space(28)");
-        assert_eq!(s.rahmenbreite, 2.0, "max(1, space(2))");
-        assert_eq!(s.breite_soll, 232.0, "space(232)");
+        assert_eq!(s.font_size, 11.0, "font.bodySmall");
+        assert_eq!(s.line_height, 30.0, "space(30)");
+        assert_eq!(s.separator_height, 11.0, "space(11)");
+        assert_eq!(s.separator_indent, 10.0, "space(10)");
+        assert_eq!(s.padding, 8.0, "space(8)");
+        assert_eq!(s.check_column, 22.0, "space(22)");
+        assert_eq!(s.text_indent, 28.0, "space(28)");
+        assert_eq!(s.border_width, 2.0, "max(1, space(2))");
+        assert_eq!(s.target_width, 232.0, "space(232)");
 
         // Colours.
-        assert_eq!(s.text, Farbe::new(0xa9, 0xb1, 0xd6, 1.0), "bar.text");
+        assert_eq!(s.text, Color::new(0xa9, 0xb1, 0xd6, 1.0), "bar.text");
         assert_eq!(
-            s.rahmen,
-            Farbe::new(0xa9, 0xb1, 0xd6, 0.45),
+            s.border,
+            Color::new(0xa9, 0xb1, 0xd6, 0.45),
             "border is the foreground at 0.45, NOT popups.border"
         );
         assert_eq!(
-            s.trenner,
-            Farbe::new(0x7a, 0xa2, 0xf7, 0.45),
+            s.separator,
+            Color::new(0x7a, 0xa2, 0xf7, 0.45),
             "separator is popups.border (the reference here) at 0.45"
         );
         assert_eq!(
-            s.auswahl,
-            Farbe::new(0xa9, 0xb1, 0xd6, 0.08),
+            s.selection,
+            Color::new(0xa9, 0xb1, 0xd6, 0.08),
             "hover is hover-cursor-color at hover-cursor-fill-alpha"
         );
-        assert_eq!(s.hintergrund, Farbe::new(0x1a, 0x1b, 0x26, 1.0));
+        assert_eq!(s.background, Color::new(0x1a, 0x1b, 0x26, 1.0));
     }
 
     /// A larger text size scales font **and** spacing.
@@ -746,14 +746,14 @@ mod tests {
         let theme = "[font]\nbase-size = 12\n[spacing]\nscale = 1.0\nscale-with-font = true\n";
         let user = "[font]\nbase-size = 18\n";
 
-        let s = Stil::from_values(&ThemeValues::from_text(theme, user));
+        let s = Style::from_values(&ThemeValues::from_text(theme, user));
 
         // 18/12 = 1.5.
-        assert_eq!(s.schriftgrad, 17.0, "round(18 × 0.917)");
-        assert_eq!(s.zeilenhoehe, 45.0, "round(30 × 1.5)");
-        assert_eq!(s.polster, 12.0, "round(8 × 1.5)");
-        assert_eq!(s.haken_spalte, 33.0, "round(22 × 1.5)");
-        assert_eq!(s.rahmenbreite, 3.0, "round(2 × 1.5)");
+        assert_eq!(s.font_size, 17.0, "round(18 × 0.917)");
+        assert_eq!(s.line_height, 45.0, "round(30 × 1.5)");
+        assert_eq!(s.padding, 12.0, "round(8 × 1.5)");
+        assert_eq!(s.check_column, 33.0, "round(22 × 1.5)");
+        assert_eq!(s.border_width, 3.0, "round(2 × 1.5)");
     }
 
     /// `scale-with-font = false` separates the two factors again.
@@ -763,10 +763,10 @@ mod tests {
             [font]\nbase-size = 24\n\
             [spacing]\nscale = 1.0\nscale-with-font = false\n";
 
-        let s = Stil::from_values(&ThemeValues::from_text(theme, ""));
+        let s = Style::from_values(&ThemeValues::from_text(theme, ""));
 
-        assert_eq!(s.schriftgrad, 22.0, "the font grows");
-        assert_eq!(s.zeilenhoehe, 30.0, "the spacing does not");
+        assert_eq!(s.font_size, 22.0, "the font grows");
+        assert_eq!(s.line_height, 30.0, "the spacing does not");
     }
 
     /// A theme that sets `[spacing] popup-row-height` must NOT change our
@@ -782,10 +782,10 @@ mod tests {
             [font]\nbase-size = 12\n\
             [spacing]\nscale = 1.0\npopup-row-height = 44\npopup-padding = 20\n";
 
-        let s = Stil::from_values(&ThemeValues::from_text(theme, ""));
+        let s = Style::from_values(&ThemeValues::from_text(theme, ""));
 
-        assert_eq!(s.zeilenhoehe, 30.0);
-        assert_eq!(s.polster, 8.0);
+        assert_eq!(s.line_height, 30.0);
+        assert_eq!(s.padding, 8.0);
     }
 
     /// A set `[font] body-small` beats the derived step.
@@ -793,8 +793,8 @@ mod tests {
     fn a_pinned_font_step_wins() {
         let theme = "[font]\nbase-size = 12\nbody-small = 15\n";
 
-        let s = Stil::from_values(&ThemeValues::from_text(theme, ""));
+        let s = Style::from_values(&ThemeValues::from_text(theme, ""));
 
-        assert_eq!(s.schriftgrad, 15.0);
+        assert_eq!(s.font_size, 15.0);
     }
 }

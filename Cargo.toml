@@ -11,7 +11,7 @@ repository = "https://github.com/bastianhenneberg/ai-brain-harness"
 ureq = { version = "2.10", features = ["json", "tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-gethostname = "0.5"
+gethostname = "1.1"
 sha2 = "0.10"
 tungstenite = { version = "0.28", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 base64 = "0.22"

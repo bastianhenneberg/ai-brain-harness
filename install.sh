@@ -490,6 +490,7 @@ ensure_path_in() {
 
     if grep -Fq "$MARKER" "$rc" 2>/dev/null || grep -Fq "$OLD_MARKER" "$rc" 2>/dev/null; then
         say "  $rc: entry already there"
+        covered_rc=1
         return 0
     fi
 
@@ -497,6 +498,7 @@ ensure_path_in() {
     # next to them.
     if grep -q '\.local/bin' "$rc" 2>/dev/null; then
         say "  $rc: already has an entry for ~/.local/bin, left unchanged"
+        covered_rc=1
         return 0
     fi
 
@@ -509,11 +511,13 @@ ensure_path_in() {
     } >> "$rc"
 
     say "  $rc: entry added"
-    changed_rc=1
+    covered_rc=1
 }
 
 setup_path() {
-    changed_rc=0
+    # Set as soon as one shell config has the entry, whether it was added now
+    # or already there: only when none has it is there something to warn about.
+    covered_rc=0
 
     case ":${PATH}:" in
         *":${INSTALL_DIR}:"*)
@@ -533,7 +537,7 @@ setup_path() {
     ensure_path_in "$HOME/.bash_profile"
     ensure_path_in "$HOME/.profile"
 
-    if [ "$changed_rc" -eq 0 ]; then
+    if [ "$covered_rc" -eq 0 ]; then
         warn ""
         warn "Found no shell config I could add to."
         warn "Add this line yourself:"

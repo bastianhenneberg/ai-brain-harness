@@ -1,61 +1,61 @@
-# Wo das Wissen liegt
+# Where the knowledge lives
 
-*Hermes merkte sich Dinge auf der Platte. Wir merken sie uns in AI Brain — mit der Person daran, die sie geschrieben hat.*
+*Hermes remembered things on the disk. We remember them in AI Brain — with the person who wrote them attached.*
 
-Das war die Frage, die am laengsten offen war. Hermes war ein Einzelplatz-Programm und hat sein
-Gedaechtnis auf der Platte gefuehrt — unter dem Konto, mit dem es lief. Fuer einen Menschen an
-einem Rechner ist das richtig. Fuer mehrere ist es eine Sackgasse.
+This was the question that stayed open longest. Hermes was a single-user program and kept its
+memory on the disk — under the account it ran as. For one person at
+one machine that is right. For several it is a dead end.
 
-> **Schaubild:** Links der alte Zuschnitt, rechts unserer. Der Unterschied ist nicht die Technik, sondern wem das Wissen gehoert.
-> (in der HTML-Fassung dieser Seite)
+> **Diagram:** Left the old cut, right ours. The difference is not the technology, but who owns the knowledge.
+> (in the HTML version of this page)
 
-## Was auf dem Rechner bleibt
+## What stays on the machine
 
-Unter `~/.config/ai-brain-cli/` — und das ist *alles*:
+Under `~/.config/ai-brain-cli/` — and this is *all* of it:
 
-| Datei | Was | Verlust, wenn weg? |
+| File | What | Loss if gone? |
 |---|---|---|
-| `connection.json` | Zugangsdaten des Geraets (0600) | Neu koppeln. |
-| `token.json` | Zugangstoken, eine Stunde gueltig | Nichts, wird neu geholt. |
-| `sync-state.json` | Welcher Stand zuletzt abgeglichen wurde | Der naechste Abgleich vergleicht Dateien statt Pruefsummen. |
-| `freigaben.json` | Welche Verzeichnisse mehr duerfen | Laeufe fragen wieder vor jeder Tat. |
-| `gesicherte-fassungen/` | Was `--force` ueberschrieben hat | Die Sicherungskopien. |
-| `…/state/ai-brain-cli/laeufe/` | Laufregister und Protokolle | Die Liste vergangener Laeufe. |
+| `connection.json` | The device's credentials (0600) | Pair again. |
+| `token.json` | Access token, valid for one hour | Nothing, it is fetched again. |
+| `sync-state.json` | Which state was synced last | The next sync compares files instead of checksums. |
+| `freigaben.json` | Which directories may do more | Runs ask before every action again. |
+| `gesicherte-fassungen/` | What `--force` overwrote | The backup copies. |
+| `…/state/ai-brain-cli/laeufe/` | Run register and logs | The list of past runs. |
 
-Das Programm hiess frueher `ai-brain-cli`. Die Verzeichnisse behalten den alten
-Namen, damit bestehende Kopplungen und Freigaben weiter gelten.
+The program used to be called `ai-brain-cli`. The directories keep the old
+name so existing pairings and grants keep working.
 
-**Kein Gedanke, keine Notiz, kein Gelerntes.** Nichts davon ist Wissen — es ist
-Handwerkszeug. Wer das Verzeichnis loescht, verliert keinen Inhalt.
+**No thought, no note, nothing learned.** None of it is knowledge — it is
+the tools of the trade. Whoever deletes the directory loses no content.
 
-## Wohin das Wissen geht
+## Where the knowledge goes
 
-Alles, was ein Lauf lernt, schreibt er ueber MCP nach AI Brain. Dort liegt es zweifach:
-als Markdown-Datei in `~/knowledge-base/` und als Zeile in der Datenbank fuer die Suche.
-Die Datei ist die Quelle, die Datenbank der Index.
+Everything a run learns it writes to AI Brain via MCP. There it lives twice:
+as a Markdown file in `~/knowledge-base/` and as a row in the database for search.
+The file is the source, the database the index.
 
-| Art | Werkzeug | Liegt unter | Reichweite |
+| Kind | Tool | Lives under | Reach |
 |---|---|---|---|
-| Projektwissen | `add-memory-tool` | `projekte/<slug>/memories/` | ein Projekt |
-| Uebergreifendes | `add-wiki-tool` | `wiki/` | alle Projekte |
-| Fehler | `create-bug-tool` | `projekte/<slug>/bugs/` | ein Projekt |
-| Aufgaben, Zeit, Pruefspur | eigene Werkzeuge | Datenbank | alle |
+| Project knowledge | `add-memory-tool` | `projekte/<slug>/memories/` | one project |
+| Cross-project | `add-wiki-tool` | `wiki/` | all projects |
+| Bugs | `create-bug-tool` | `projekte/<slug>/bugs/` | one project |
+| Tasks, time, audit trail | their own tools | database | all |
 
-Gemessen am 15.10.2026: **4239 Eintraege** ueber **47 Projekte**.
-An 4227 davon haengt die Person, die sie geschrieben hat.
+Measured on 15.10.2026: **4239 entries** across **47 projects**.
+4227 of them carry the person who wrote them.
 
-## Ein drittes Gedaechtnis, das nicht unseres ist
+## A third memory that is not ours
 
-> In der Datenbank steht ausserdem `agent_memories` mit rund 8600 Zeilen. Das gehoert **NanoClaw**, nicht der CLI: Es ist das Gedaechtnis der Container, abgegrenzt je Channel-Gruppe — `avatar-3`, `email_alice` und so weiter. Wer dort sucht, sucht am falschen Ort.
+> The database also holds `agent_memories` with about 8600 rows. That belongs to **NanoClaw**, not the CLI: it is the memory of the containers, separated per channel group — `avatar-3`, `email_alice` and so on. Whoever searches there searches in the wrong place.
 
-## Der Unterschied in einem Satz
+## The difference in one sentence
 
-Bei Hermes gehoerte das Gedaechtnis dem *Rechner*. Bei uns gehoert es dem
-*Projekt* — und jeder Eintrag weiss, welche Person ihn beigesteuert hat.
+With Hermes the memory belonged to the *machine*. With us it belongs to the
+*project* — and every entry knows which person contributed it.
 
-## Was das praktisch heisst
+## What that means in practice
 
-- Ein Lauf auf dem Laptop und einer auf dem Desktop schreiben in dasselbe Projektwissen.
-- Ein zweiter Mensch am selben Rechner schreibt ebenfalls dorthin — unter seinem Namen.
-- Ein neu aufgesetzter Rechner ist nach `connect` und `sync` sofort auf Stand.
-- Was ein Agent gestern gelernt hat, steht heute im Kontext — unabhaengig davon, wo er lief.
+- A run on the laptop and one on the desktop write into the same project knowledge.
+- A second person at the same machine writes there too — under their own name.
+- A freshly set up machine is up to date right after `connect` and `sync`.
+- What an agent learned yesterday is in context today — no matter where it ran.

@@ -1,56 +1,56 @@
-# Wie unserer gebaut ist
+# How ours is built
 
-*Drei Schichten statt einem Programm. Warum AI Brain nirgends anruft, und was wo liegt.*
+*Three layers instead of one program. Why AI Brain never calls out, and what lives where.*
 
-Hermes war ein Programm, in dem alles sass: Agentenschleife, Sitzungen, Messenger, Zeitplan,
-Kanban, Gedaechtnis. Bei uns liegt dasselbe auf drei Schichten. Das ist kein Nachbau mit anderen
-Mitteln, sondern eine andere Bauform.
+Hermes was one program that held everything: agent loop, sessions, messengers, schedule,
+kanban, memory. With us the same things live on three layers. That is not a copy built with
+other means, but a different design.
 
-> **Schaubild:** Wer Arbeit einstellt, wo sie liegt, wo sie ausgefuehrt wird. Die mittlere Schicht ruft niemals nach unten an.
-> (in der HTML-Fassung dieser Seite)
+> **Diagram:** Who hands in work, where it lives, where it runs. The middle layer never calls down.
+> (in the HTML version of this page)
 
-## Warum das Holprinzip
+## Why the pull principle
 
-AI Brain stellt nicht zu. Es legt einen Auftrag hin, und der Zielrechner fragt beim naechsten
-Lauf, ob etwas fuer ihn da ist. Drei Gruende:
+AI Brain does not deliver. It puts a job down, and the target machine asks on its next
+run whether something is waiting for it. Three reasons:
 
-- **Kein Arbeitsplatz braucht einen offenen Port.** Die Vertrauensrichtung bleibt
-immer Geraet zur Instanz.
-- **Ein ausgeschalteter Rechner ist kein Fehlerfall.** Der Auftrag liegt einfach da.
-- **Die Anmeldung ist dieselbe wie fuer alles andere.** Kein zweiter Weg mit
-eigenen Geheimnissen.
+- **No workstation needs an open port.** Trust always flows from
+device to instance.
+- **A machine that is switched off is not an error.** The job simply waits.
+- **The sign-in is the same as for everything else.** No second path with
+its own secrets.
 
-> **Schaubild:** Der Weg eines Auftrags. Das Annehmen ist atomar — zwei Laeufe koennen denselben Auftrag nicht greifen.
-> (in der HTML-Fassung dieser Seite)
+> **Diagram:** The path of a job. Taking it is atomic — two runs cannot grab the same job.
+> (in the HTML version of this page)
 
-## Was wo liegt
+## What lives where
 
-| Teil | Wo | Warum dort |
+| Part | Where | Why there |
 |---|---|---|
-| Agentenschleife | gemietet (claude, codex) | Das aelteste Stueck zuerst; wir wuerden es nur schlechter nachbauen. |
-| Hostzugriff | ai-brain-harness | Nur hier gibt es echten Shell- und Dateizugriff. NanoClaw hat ihn mit Absicht nicht. |
-| Auftraege, Wissen, Zeit | AI Brain | Damit es den Rechner ueberlebt und zwischen Menschen geteilt wird. |
-| Channels (WhatsApp, Mail) | NanoClaw | Container, ein Channel = ein Chat. Bewusst nicht angefasst beim Bau der CLI. |
-| Oberflaeche | imkr, Terminal, Web | Austauschbar. imkr ist eine Oberflaeche davor, kein Teil des Harness. |
+| Agent loop | rented (claude, codex) | The oldest piece first; we would only build it worse. |
+| Host access | ai-brain-harness | Only here is there real shell and file access. NanoClaw does not have it, on purpose. |
+| Jobs, knowledge, time | AI Brain | So that it outlives the machine and is shared between people. |
+| Channels (WhatsApp, mail) | NanoClaw | Container, one channel = one chat. Left alone on purpose while building the CLI. |
+| Interface | imkr, terminal, web | Replaceable. imkr is an interface in front, not part of the harness. |
 
-## Wie ein Lauf ablaeuft
+## How a run goes
 
 ```bash
-ai-brain-harness agent --task 7779 --projekt ai-brain --imkr --schreibend
+ai-brain-harness agent --task 7779 --project ai-brain --imkr --write
 ```
 
-- Aufgabentext aus AI Brain holen (ueber MCP, mit dem Geraetezugang).
-- Pruefen, ob das Arbeitsverzeichnis freigegeben ist — sonst bleibt es beim Fragen.
-- Kennung vergeben und im Register eintragen, bevor etwas startet.
-- `claude -p` starten, bei `--imkr` in einem eigenen Pane.
-- Der Lauf arbeitet und schreibt sein Ergebnis selbst nach AI Brain — Memories, Zeit, Status.
-- Das Register merkt sich, wie es ausging. `agents`, `logs`, `stop`
-greifen darauf zu.
+- Fetch the task text from AI Brain (via MCP, with the device access).
+- Check whether the working directory is granted — otherwise the run keeps asking.
+- Assign an ID and enter it in the register before anything starts.
+- Start `claude -p`, with `--imkr` in a pane of its own.
+- The run works and writes its result to AI Brain itself — memories, time, status.
+- The register remembers how it ended. `agents`, `logs`, `stop`
+read it.
 
-> **Eine Grenze, die man kennen muss.** Der Harness weiss nicht, ob die *Arbeit* getan ist — nur, ob der *Lauf* durchgelaufen ist. Deshalb schliesst ein erfolgreicher Lauf die Aufgabe nicht ab. Das bleibt eine Entscheidung, die ein Mensch trifft oder der Agent ausdruecklich per `complete-task-tool`.
+> **A limit you need to know.** The harness does not know whether the *work* is done — only whether the *run* went through. That is why a successful run does not close the task. That stays a decision a person makes, or the agent makes explicitly via `complete-task-tool`.
 
-## Was austauschbar ist
+## What can be swapped
 
-Jede Schicht fuer sich. Ein anderes Modell: ein Schalter. Eine andere Oberflaeche: andockbar
-ueber MCP. Ein anderer Rechner: ein weiterer Geraetezugang. Was nicht austauschbar ist, ist
-AI Brain selbst — es ist der Ort, an dem die Wahrheit liegt, und genau das ist Absicht.
+Each layer on its own. Another model: one flag. Another interface: docks on
+via MCP. Another machine: one more device access. What cannot be swapped is
+AI Brain itself — it is the place where the truth lives, and that is exactly the point.

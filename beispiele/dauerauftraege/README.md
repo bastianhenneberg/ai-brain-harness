@@ -1,52 +1,53 @@
-# Beispiele für Daueraufträge
+# Examples of routines
 
-Ein *Dauerauftrag* ist eine wiederkehrende Aufgabe, die in AI Brain als **Daten**
-liegt und auf einem Rechner läuft. Der Harness holt das Fällige mit
-`ai-brain-harness daueraufgaben --fahren` und meldet zurück.
+A *routine* is a recurring job that lives in AI Brain as **data** and runs on
+a machine. The harness fetches what is due with
+`ai-brain-harness routines --run` and reports back.
 
-Die Beispiele hier sind die Vorlagen, nach denen ein Harness eigene anlegt —
-und sie zeigen, was bei einer Prüfung schiefgeht, wenn man es nicht weiss.
+The examples here are the templates a harness uses to create its own — and
+they show what goes wrong in a check when you do not know it.
 
 ## `restic-pruefung.sh`
 
-Prüft das Restic-Backup dieses Rechners: lief der letzte Lauf durch, ist der
-Taktgeber an, wie alt ist der jüngste Snapshot, wann war der Integritätslauf.
+Checks this machine's restic backup: did the last run go through, is the
+timer on, how old is the latest snapshot, when was the integrity check.
 
-Anlegen als Dauerauftrag (`art: befehl`, kein Modell beteiligt):
+Create it as a routine (`art: befehl`, no model involved). The field names and
+the value `befehl` are what AI Brain reads, so they stay as they are:
 
 ```
 create-device-job-tool
-  name:                Restic-Backup prüfen
+  name:                Check restic backup
   art:                 befehl
   inhalt:              ~/.local/share/restic-backup/restic-pruefung.sh
   takt_minuten:        1440
   stillfrist_minuten:  2160
-  grund:               Auf das Backup verlässt man sich; geprüft hat es bisher niemand
+  grund:               Everyone relies on the backup; nobody has checked it so far
 ```
 
-### Drei Dinge, die beim Bauen gemessen wurden
+### Three things measured while building it
 
-**Der jüngste Snapshot über alle Gruppen, nicht je Gruppe.**
-`restic snapshots --latest 1` liefert einen Eintrag pro Pfad-Kombination, und
-die Pfadliste eines Backups ändert sich über die Jahre. Am 15.10.2026 lagen in
-diesem Repository sieben Gruppen — die älteste 204 Tage, weil ihre Pfade
-(`.clawdbot`, `.openclaw`) längst nicht mehr gesichert werden. Eine Prüfung je
-Gruppe hätte **sechs Fehlalarme** erzeugt. Nach drei Fehlalarmen sieht niemand
-mehr hin, und damit wäre die Prüfung schlechter als keine.
+**The latest snapshot across all groups, not per group.**
+`restic snapshots --latest 1` returns one entry per path combination, and
+the path list of a backup changes over the years. On 15.10.2026 this
+repository held seven groups — the oldest 204 days old, because its paths
+(`.clawdbot`, `.openclaw`) have not been backed up for a long time. A check per
+group would have raised **six false alarms**. After three false alarms nobody
+looks any more, and then the check would be worse than none.
 
-**`ExecMainExitTimestamp`, nicht `ActiveEnterTimestamp`.**
-Bei `Type=oneshot` ist `ActiveEnterTimestamp` nach dem Beenden **leer**. Eine
-Altersprüfung darauf meldet „hat nie stattgefunden" — gemessen an
-`restic-check.service`, das vier Tage zuvor erfolgreich gelaufen war.
+**`ExecMainExitTimestamp`, not `ActiveEnterTimestamp`.**
+With `Type=oneshot`, `ActiveEnterTimestamp` is **empty** after the unit ends. An
+age check on it reports "never happened" — measured on
+`restic-check.service`, which had run successfully four days earlier.
 
-**Erst die Existenz der Unit prüfen, dann den Zeitstempel.**
-`systemctl show` liefert für eine unbekannte Unit leere Werte, ohne zu
-scheitern. Beim Integritätslauf hiess das: fehlt der Dienst, holt der Rückfall
-den Zeitstempel des *Taktgebers* — und die Prüfung meldet Gesundheit, obwohl
-nichts gelaufen ist. Mit einer Mutationsprobe gefunden, nicht beim Lesen.
+**Check that the unit exists first, then the timestamp.**
+`systemctl show` returns empty values for an unknown unit without
+failing. For the integrity check that meant: if the service is missing, the
+fallback fetches the *timer's* timestamp — and the check reports health although
+nothing ran. Found with a mutation probe, not by reading.
 
-### Mutationsproben
+### Mutation probes
 
-Eine Prüfung, die nicht fehlschlagen *kann*, prüft nichts. Fünf Proben, alle
-schlagen an: Snapshot-Grenze auf 1 h, Integritäts-Grenze auf 1 Tag,
-Zugangsdaten fehlen, Taktgeber existiert nicht, Dienst existiert nicht.
+A check that *cannot* fail checks nothing. Five probes, all of them
+trigger: snapshot limit set to 1 h, integrity limit set to 1 day,
+credentials missing, timer does not exist, service does not exist.

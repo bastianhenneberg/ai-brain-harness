@@ -1,48 +1,50 @@
-# Uebersicht
+# Overview
 
-*Was dieser Harness ist, woraus er besteht, wo das Wissen liegt und wer ihn benutzen kann.*
+*What this harness is, what it is made of, where the knowledge lives and who can use it.*
 
-Diese Doku beantwortet vier Fragen, die beim Bauen immer wieder aufkamen.
-Sie ist fuer Menschen geschrieben, nicht fuer Maschinen.
+These docs answer four questions that came up again and again while building.
+They are written for people, not for machines.
 
-## Die vier Fragen
+## The four questions
 
-| Frage | Kurzfassung | Seite |
+| Question | Short answer | Page |
 |---|---|---|
-| Was ist ueberhaupt ein Harness? | Alles, was zwischen einem Modell und getaner Arbeit liegt. Sieben Teile. | Was ist ein Harness? |
-| Wie ist unserer gebaut? | Drei Schichten statt einem Programm. Das Denken ist gemietet. | Wie unserer gebaut ist |
-| Wo liegt das Wissen? | In AI Brain. Auf dem Rechner bleibt nur Handwerkszeug. | Wo das Wissen liegt |
-| Sind wir mehrbenutzerfaehig? | Ja — ein Geraetezugang je Konto, eine gemeinsame Wahrheit. | Mehrere Menschen |
+| What is a harness, anyway? | Everything between a model and work done. Seven parts. | What is a harness? |
+| How is ours built? | Three layers instead of one program. The thinking is rented. | How ours is built |
+| Where does the knowledge live? | In AI Brain. Only the tools of the trade stay on the machine. | Where the knowledge lives |
+| Can several people use it? | Yes — one device access per account, one shared truth. | Several people |
 
-## In drei Saetzen
+## In three sentences
 
-**ai-brain-harness** ist ein Rahmen, der auf deinen Rechnern laeuft und das Denken
-*mietet* — er startet `claude -p` oder `codex exec` und kuemmert sich um alles
-drumherum: Rechte, Sitzungen, Protokoll, Auftraege, Nachrichten, Wissensabgleich.
+**ai-brain-harness** is a frame that runs on your machines and *rents*
+the thinking — it starts `claude -p` or `codex exec` and takes care of everything
+around it: rights, sessions, logs, jobs, messages, knowledge sync.
 
-**AI Brain** ist das Gedaechtnis und die Auftragsablage. Es ruft nirgends an; es legt hin,
-und die Rechner holen ab.
+**AI Brain** is the memory and the job queue. It never calls out; it puts things down,
+and the machines fetch them.
 
-**Ein Geraetezugang** verbindet beides. Er gehoert einer Person, ist einzeln entziehbar,
-und aus ihm folgt alles andere: welche Auftraege ein Rechner sieht, welche Nachrichten er bekommt,
-wem ein geschriebener Gedanke zugeschrieben wird.
+**A device access** connects the two. It belongs to one person, can be revoked on its own,
+and everything else follows from it: which jobs a machine sees, which messages it gets,
+who a written thought is credited to.
 
-## Sofort loslegen
+## Get started
 
 ```bash
-# einmal pro Rechner
+# once per machine
 curl -fsSL https://brain.example.com/install.sh | sh
-ai-brain-harness connect          # nur beim ersten Mal
-ai-brain-harness configure        # MCP in Claude Code und Codex eintragen
-ai-brain-harness sync --apply     # Skills und Agents auf die Platte
-ai-brain-harness freigabe add ~/Development
+ai-brain-harness connect          # only the first time
+ai-brain-harness configure        # register MCP in Claude Code and Codex
+ai-brain-harness sync --apply     # skills and agents onto the disk
+ai-brain-harness grant add ~/Development
 
-# taeglich
-ai-brain-harness aufgaben --projekt ai-brain
-ai-brain-harness agent --task 7779 --imkr --schreibend
-ai-brain-harness auftraege
+# daily
+ai-brain-harness tasks --project ai-brain
+ai-brain-harness agent --task 7779 --imkr --write
+ai-brain-harness jobs
 ```
 
-Alle Befehle mit Schaltern: [Alle Befehle](befehle.md).
+All commands with their flags: [All commands](befehle.md). The German command
+and flag names of earlier versions (`aufgaben --projekt`, `--schreibend`, …)
+keep working.
 
-> **Was diese Doku nicht ist.** Kein Vergleich mit anderen Harnessen und keine Begruendung, warum man einen braucht. Sie beschreibt, was gebaut ist, und zwar so, dass man es nachpruefen kann — jede Zahl darin ist gemessen, nicht geschaetzt.
+> **What these docs are not.** Not a comparison with other harnesses and not an argument for why you need one. They describe what is built, in a way you can check — every number in them was measured, not estimated.

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Uebersicht &middot; ai-brain-harness</title>
+<title>Overview &middot; ai-brain-harness</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap">
 <style>
 :root{--bg:#f7f6f2;--surface:#fff;--ink:#1c1e23;--muted:#5c616c;--line:#e0ddd4;
@@ -54,67 +54,69 @@ a{color:var(--akzent)}
 <div class="huelle">
 <nav>
 <div class="marke">ai-brain-harness</div>
-<div class="unter">Der Harness, Stand 15.10.2026</div>
-<a href="index.html" class="hier">Uebersicht</a>
-<a href="was-ist-ein-harness.html">Was ist ein Harness?</a>
-<a href="architektur.html">Wie unserer gebaut ist</a>
-<a href="gedaechtnis.html">Wo das Wissen liegt</a>
-<a href="mehrbenutzer.html">Mehrere Menschen</a>
-<a href="befehle.html">Alle Befehle</a>
+<div class="unter">The harness, as of 15.10.2026</div>
+<a href="index.html" class="hier">Overview</a>
+<a href="was-ist-ein-harness.html">What is a harness?</a>
+<a href="architektur.html">How ours is built</a>
+<a href="gedaechtnis.html">Where the knowledge lives</a>
+<a href="mehrbenutzer.html">Several people</a>
+<a href="befehle.html">All commands</a>
 </nav>
 <main>
-<h1>Uebersicht</h1>
-<p class="vorspann">Was dieser Harness ist, woraus er besteht, wo das Wissen liegt und wer ihn benutzen kann.</p>
+<h1>Overview</h1>
+<p class="vorspann">What this harness is, what it is made of, where the knowledge lives and who can use it.</p>
 
-<p>Diese Doku beantwortet vier Fragen, die beim Bauen immer wieder aufkamen.
-Sie ist fuer Menschen geschrieben, nicht fuer Maschinen.</p>
+<p>These docs answer four questions that came up again and again while building.
+They are written for people, not for machines.</p>
 
-<h2>Die vier Fragen</h2>
+<h2>The four questions</h2>
 <table>
-<tr><th>Frage</th><th>Kurzfassung</th><th>Seite</th></tr>
-<tr><td>Was ist ueberhaupt ein Harness?</td>
-    <td>Alles, was zwischen einem Modell und getaner Arbeit liegt. Sieben Teile.</td>
-    <td><a href="was-ist-ein-harness.html">Was ist ein Harness?</a></td></tr>
-<tr><td>Wie ist unserer gebaut?</td>
-    <td>Drei Schichten statt einem Programm. Das Denken ist gemietet.</td>
-    <td><a href="architektur.html">Wie unserer gebaut ist</a></td></tr>
-<tr><td>Wo liegt das Wissen?</td>
-    <td>In AI Brain. Auf dem Rechner bleibt nur Handwerkszeug.</td>
-    <td><a href="gedaechtnis.html">Wo das Wissen liegt</a></td></tr>
-<tr><td>Sind wir mehrbenutzerfaehig?</td>
-    <td>Ja — ein Geraetezugang je Konto, eine gemeinsame Wahrheit.</td>
-    <td><a href="mehrbenutzer.html">Mehrere Menschen</a></td></tr>
+<tr><th>Question</th><th>Short answer</th><th>Page</th></tr>
+<tr><td>What is a harness, anyway?</td>
+    <td>Everything between a model and work done. Seven parts.</td>
+    <td><a href="was-ist-ein-harness.html">What is a harness?</a></td></tr>
+<tr><td>How is ours built?</td>
+    <td>Three layers instead of one program. The thinking is rented.</td>
+    <td><a href="architektur.html">How ours is built</a></td></tr>
+<tr><td>Where does the knowledge live?</td>
+    <td>In AI Brain. Only the tools of the trade stay on the machine.</td>
+    <td><a href="gedaechtnis.html">Where the knowledge lives</a></td></tr>
+<tr><td>Can several people use it?</td>
+    <td>Yes — one device access per account, one shared truth.</td>
+    <td><a href="mehrbenutzer.html">Several people</a></td></tr>
 </table>
 
-<h2>In drei Saetzen</h2>
-<p><strong>ai-brain-harness</strong> ist ein Rahmen, der auf deinen Rechnern laeuft und das Denken
-<em>mietet</em> — er startet <code>claude -p</code> oder <code>codex exec</code> und kuemmert sich um alles
-drumherum: Rechte, Sitzungen, Protokoll, Auftraege, Nachrichten, Wissensabgleich.</p>
-<p><strong>AI Brain</strong> ist das Gedaechtnis und die Auftragsablage. Es ruft nirgends an; es legt hin,
-und die Rechner holen ab.</p>
-<p><strong>Ein Geraetezugang</strong> verbindet beides. Er gehoert einer Person, ist einzeln entziehbar,
-und aus ihm folgt alles andere: welche Auftraege ein Rechner sieht, welche Nachrichten er bekommt,
-wem ein geschriebener Gedanke zugeschrieben wird.</p>
+<h2>In three sentences</h2>
+<p><strong>ai-brain-harness</strong> is a frame that runs on your machines and <em>rents</em>
+the thinking — it starts <code>claude -p</code> or <code>codex exec</code> and takes care of everything
+around it: rights, sessions, logs, jobs, messages, knowledge sync.</p>
+<p><strong>AI Brain</strong> is the memory and the job queue. It never calls out; it puts things down,
+and the machines fetch them.</p>
+<p><strong>A device access</strong> connects the two. It belongs to one person, can be revoked on its own,
+and everything else follows from it: which jobs a machine sees, which messages it gets,
+who a written thought is credited to.</p>
 
-<h2>Sofort loslegen</h2>
-<pre><code><span class="d"># einmal pro Rechner</span>
+<h2>Get started</h2>
+<pre><code><span class="d"># once per machine</span>
 curl -fsSL https://brain.example.com/install.sh | sh
-ai-brain-harness connect          <span class="d"># nur beim ersten Mal</span>
-ai-brain-harness configure        <span class="d"># MCP in Claude Code und Codex eintragen</span>
-ai-brain-harness sync --apply     <span class="d"># Skills und Agents auf die Platte</span>
-ai-brain-harness freigabe add ~/Development
+ai-brain-harness connect          <span class="d"># only the first time</span>
+ai-brain-harness configure        <span class="d"># register MCP in Claude Code and Codex</span>
+ai-brain-harness sync --apply     <span class="d"># skills and agents onto the disk</span>
+ai-brain-harness grant add ~/Development
 
-<span class="d"># taeglich</span>
-ai-brain-harness aufgaben --projekt ai-brain
-ai-brain-harness agent --task 7779 --imkr --schreibend
-ai-brain-harness auftraege</code></pre>
-<p>Alle Befehle mit Schaltern: <a href="befehle.html">Alle Befehle</a>.</p>
+<span class="d"># daily</span>
+ai-brain-harness tasks --project ai-brain
+ai-brain-harness agent --task 7779 --imkr --write
+ai-brain-harness jobs</code></pre>
+<p>All commands with their flags: <a href="befehle.html">All commands</a>. The German command
+and flag names of earlier versions (<code>aufgaben --projekt</code>, <code>--schreibend</code>, …)
+keep working.</p>
 
-<div class="merk"><p><strong>Was diese Doku nicht ist.</strong> Kein Vergleich mit anderen Harnessen
-und keine Begruendung, warum man einen braucht. Sie beschreibt, was gebaut ist, und zwar so,
-dass man es nachpruefen kann — jede Zahl darin ist gemessen, nicht geschaetzt.</p></div>
+<div class="merk"><p><strong>What these docs are not.</strong> Not a comparison with other harnesses
+and not an argument for why you need one. They describe what is built, in a way you can
+check — every number in them was measured, not estimated.</p></div>
 
-<div class="fuss">ai-brain-harness &middot; Doku vom 15.10.2026 &middot; <a href="https://github.com/bastianhenneberg/ai-brain-harness">github.com/bastianhenneberg/ai-brain-harness</a></div>
+<div class="fuss">ai-brain-harness &middot; docs of 15.10.2026 &middot; <a href="https://github.com/bastianhenneberg/ai-brain-harness">github.com/bastianhenneberg/ai-brain-harness</a></div>
 </main>
 </div>
 </body>

@@ -25,6 +25,10 @@ dependencies = [
 [[package]]
 name = "ai-brain-plattform"
 version = "0.6.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "ai-brain-tray"

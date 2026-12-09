@@ -2,15 +2,16 @@
 
 use std::time::{Duration, Instant};
 
+use ai_brain_plattform::relay::{local_status, read_state};
 use serde::Serialize;
 
 use super::device::access_name;
 use super::http::{api_url, reason};
 use super::process::{relay_alive, running_pid, spawn_detached, terminate};
 use super::service::{autostart_off, enable_autostart, run, service};
-use super::state::{RelayState, STATE_FILE};
+use super::state::RelayState;
 use super::switch::{
-    change_switch, manual_until, parse_duration, state_now, store_path, switch_is_on, SwitchState,
+    change_switch, parse_duration, state_now, store_path, switch_is_on, SwitchState,
 };
 use super::{clock_time, now, DEFAULT_DURATION, HELP};
 use crate::config::{self, Connection};
@@ -92,7 +93,7 @@ pub(super) fn switch_on(args: &[String]) -> Result<(), String> {
 /// switched off and watched it come back on by itself.
 ///
 /// So the veto has no expiry, and `leitung an` is the only thing that lifts
-/// it. See the table at [`switch_state`].
+/// it. See the table at [`ai_brain_plattform::relay::switch_state`].
 ///
 /// ## Why this no longer kills blindly
 ///
@@ -201,9 +202,7 @@ pub(super) fn connection_open(state: &str) -> bool {
 /// connection open". See [`switch_off`]: without information the old, careful way
 /// applies.
 pub(super) fn relay_state_from_file() -> Option<RelayState> {
-    let raw = std::fs::read_to_string(store_path(STATE_FILE).ok()?).ok()?;
-
-    serde_json::from_str::<RelayState>(&raw).ok()
+    read_state(&config::config_dir().ok()?)
 }
 
 pub(super) fn status() -> Result<(), String> {
@@ -246,31 +245,17 @@ pub(super) fn status() -> Result<(), String> {
 /// lives, or when it hung up for good, so the reason stays visible. What a
 /// crashed process left behind does not count.
 pub(super) fn status_json() -> Result<String, String> {
-    let process = running_pid();
-    let relay_state = relay_state_from_file().filter(|l| state_counts(l, process.is_some()));
+    // Built from the same files and rules the tray reads directly (see
+    // `ai_brain_plattform::relay::local_status`), so both say the same.
+    let local = local_status(&config::config_dir()?, now());
 
-    let state = state_now();
+    let mut json = serde_json::to_value(&local).map_err(|e| e.to_string())?;
 
-    Ok(serde_json::json!({
-        // `an` stays the question "is the switch on" and now includes the
-        // automatic relay too. An older tray shows the right thing without
-        // knowing about `grund`.
-        "an": state.is_on(),
-        // Only the MANUAL switch has a "bis". The automatic relay has a
-        // condition, and an invented expiry next to it would be a number
-        // nobody could rely on.
-        "bis": manual_until(),
-        // Additive: `aus`, `abgeschaltet`, `von Hand` or `automatisch`. A
-        // switch that turns on by itself needs a word for it.
-        "grund": state.word(),
-        "prozess": process,
-        "lage": relay_state,
-        "protokoll": store_path("leitung.log")?,
-        // Additive: an older tray does not read the field and stays intact, a
-        // newer one sees from `null` that this machine has no access.
-        "verbindung": connection_summary(),
-    })
-    .to_string())
+    // Additive: an older tray does not read the field and stays intact, a
+    // newer one sees from `null` that this machine has no access.
+    json["verbindung"] = serde_json::to_value(connection_summary()).map_err(|e| e.to_string())?;
+
+    Ok(json.to_string())
 }
 
 /// What `status` takes into its answer about the relay.
@@ -297,15 +282,23 @@ pub struct RelaySummary {
 /// Everything here comes from files on this machine. Changing that makes
 /// `status` expensive, and `status` is read every 30 seconds.
 pub fn summary() -> RelaySummary {
-    let process = running_pid();
-    let state = state_now();
+    let local = config::config_dir().map(|dir| local_status(&dir, now()));
 
-    RelaySummary {
-        on: state.is_on(),
-        reason: state.word(),
-        until: manual_until(),
-        process,
-        relay_state: relay_state_from_file().filter(|l| state_counts(l, process.is_some())),
+    match local {
+        Ok(l) => RelaySummary {
+            on: l.on,
+            reason: l.reason,
+            until: l.until,
+            process: l.process,
+            relay_state: l.relay_state,
+        },
+        Err(_) => RelaySummary {
+            on: false,
+            reason: SwitchState::Off.word(),
+            until: None,
+            process: None,
+            relay_state: None,
+        },
     }
 }
 
@@ -367,10 +360,6 @@ pub fn reachability(c: &Connection, timeout: Duration) -> Reachability {
     }
 }
 
-pub(super) fn state_counts(relay_state: &RelayState, relay_alive: bool) -> bool {
-    relay_alive || relay_state.state == "aufgelegt"
-}
-
 /// What the tray needs to know about the connection, and nothing beyond.
 ///
 /// Neither client secret nor token endpoint: this ends up in a menu that
@@ -390,9 +379,11 @@ pub struct ConnectionSummary {
 /// ## This is the access, not the reachability
 ///
 /// "Connected" here means: there is a device access to an instance. Whether
-/// the instance answers this second is NOT here, on purpose: the tray reads
-/// this status every two seconds, and an HTTP request at that rate would be
-/// constant load on Brain for an answer nobody needs that often.
+/// the instance answers this second is NOT here, on purpose: the tray shows
+/// this status and refreshes it every two seconds (the relay files it reads
+/// itself, this part by calling this command when `connection.json` or
+/// `geraet.json` change, else every ten minutes), and an HTTP request at that
+/// rate would be constant load on Brain for an answer nobody needs that often.
 ///
 /// The relay itself reports reachability while it runs: `lage` then says
 /// `verbunden` or names the reason. So the tray shows both side by side
@@ -418,20 +409,6 @@ pub(super) fn connection_summary() -> Option<ConnectionSummary> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn state_counts_only_with_process_except_hung_up() {
-        let relay_state = |state: &str| RelayState {
-            state: state.to_string(),
-            ..RelayState::default()
-        };
-        assert!(state_counts(&relay_state("verbunden"), true));
-        assert!(!state_counts(&relay_state("verbunden"), false));
-        assert!(state_counts(&relay_state("aufgelegt"), false));
-
-        let json = serde_json::to_string(&relay_state("verbunden")).unwrap();
-        assert!(!json.contains("grund") && !json.contains("pane"));
-    }
 
     /// How `leitung aus` recognises that there is nothing to end.
     ///

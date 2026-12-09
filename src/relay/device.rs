@@ -10,7 +10,7 @@ use super::switch::store_path;
 use crate::config::Connection;
 
 /// Where the name AI Brain keeps for this access is stored.
-pub(super) const DEVICE_FILE: &str = "geraet.json";
+pub(super) use ai_brain_plattform::relay::DEVICE_FILE;
 
 /// How long a copy holds before asking again.
 ///

@@ -61,74 +61,20 @@ pub(super) fn spawn_detached() -> Result<u32, String> {
 /// The PID of the running relay, if one runs.
 ///
 /// `laufen` writes the marker itself, so a relay someone holds in the
-/// foreground by hand counts too.
+/// foreground by hand counts too. The reading and the liveness check live in
+/// `ai-brain-plattform`, shared with the tray.
 pub(super) fn running_pid() -> Option<u32> {
-    let text = std::fs::read_to_string(store_path("leitung.pid").ok()?).ok()?;
-    let pid: u32 = text.trim().parse().ok()?;
-
-    relay_alive(pid).then_some(pid)
+    ai_brain_plattform::relay::running_pid(&crate::config::config_dir().ok()?)
 }
 
 /// Is `pid` alive, and is it still a relay of this program?
 ///
 /// "Alive" alone was not enough: after a reboot or crash the PID file holds a
 /// number that a foreign process carries by now, and `leitung aus` would have
-/// sent it SIGTERM. So we ask for the program behind the number.
+/// sent it SIGTERM. So we ask for the program behind the number, without
+/// starting a process for it.
 pub(super) fn relay_alive(pid: u32) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        std::fs::read_link(format!("/proc/{pid}/exe"))
-            .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .is_some_and(|name| is_harness_name(&name))
-    }
-
-    #[cfg(all(unix, not(target_os = "linux")))]
-    {
-        Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", "comm="])
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .is_some_and(|o| {
-                let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                let name = path.rsplit('/').next().unwrap_or("").to_string();
-                is_harness_name(&name)
-            })
-    }
-
-    #[cfg(not(unix))]
-    {
-        Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
-            .output()
-            .is_ok_and(|o| tasklist_matches(&String::from_utf8_lossy(&o.stdout), pid))
-    }
-}
-
-/// The relay's program name, also after an update, when Linux appends
-/// " (deleted)" to the replaced file's name.
-pub(super) fn is_harness_name(name: &str) -> bool {
-    name.starts_with("ai-brain-harness")
-}
-
-/// A line of `tasklist /FO CSV /NH`: `"ai-brain-harness.exe","1234",…`.
-/// The PID is compared as a whole field; as a substring PID 12 would match
-/// 123.
-#[cfg_attr(
-    all(unix, not(test)),
-    expect(
-        dead_code,
-        reason = "only Windows asks tasklist; the tests run everywhere"
-    )
-)]
-pub(super) fn tasklist_matches(output: &str, pid: u32) -> bool {
-    output.lines().any(|line| {
-        let mut fields = line.split(',').map(|f| f.trim().trim_matches('"'));
-        let name = fields.next().unwrap_or("");
-        let number = fields.next().unwrap_or("");
-        number == pid.to_string() && is_harness_name(name)
-    })
+    ai_brain_plattform::process::harness_alive(pid)
 }
 
 /// SIGTERM, not SIGKILL: `Child::kill` sends KILL on Unix, and then imkr does
@@ -163,25 +109,4 @@ pub(super) enum Abort {
     Fatal(String),
     /// Reconnect after a pause.
     Retry(String),
-}
-
-#[cfg(test)]
-mod tests {
-
-    #[test]
-    fn foreign_pid_is_not_a_relay() {
-        assert!(super::is_harness_name("ai-brain-harness"));
-        assert!(super::is_harness_name("ai-brain-harness (deleted)"));
-        assert!(!super::is_harness_name("firefox"));
-        // This test process is alive but is no relay.
-        assert!(!super::relay_alive(std::process::id()));
-    }
-
-    #[test]
-    fn tasklist_compares_the_whole_pid() {
-        let line = "\"ai-brain-harness.exe\",\"123\",\"Console\",\"1\",\"9.000 K\"";
-        assert!(super::tasklist_matches(line, 123));
-        assert!(!super::tasklist_matches(line, 12));
-        assert!(!super::tasklist_matches("\"notepad.exe\",\"123\"", 123));
-    }
 }

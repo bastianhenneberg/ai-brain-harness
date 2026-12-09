@@ -75,7 +75,7 @@ const TAP_MAX: &str = "40000";
 const RESULT_LIMIT: usize = 16 * 1024;
 
 /// The relay cannot be switched on for longer than this at once.
-const MAX_DURATION: i64 = 8 * 3600;
+use ai_brain_plattform::relay::MAX_DURATION;
 const DEFAULT_DURATION: i64 = 30 * 60;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);

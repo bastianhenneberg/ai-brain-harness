@@ -82,9 +82,9 @@ pub(super) fn request(
 
 /// The same with its own timeout.
 ///
-/// For calls on a path that must not wait for anything: the tray reads
-/// `leitung status --json` every two seconds, and an instance not answering
-/// for 15 s would leave a visibly hanging tray.
+/// For calls on a path that must not wait for anything: the tray waits for
+/// `leitung status --json`, and an instance not answering for 15 s would leave
+/// a visibly hanging tray.
 pub(super) fn request_with_timeout(
     c: &Connection,
     method: &str,

@@ -2,48 +2,11 @@
 
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
-
 use super::now;
 use super::switch::store_path;
 
-/// Where `laufen` records how the relay is doing.
-pub(super) const STATE_FILE: &str = "leitung-zustand.json";
-
-/// How the relay is doing, for the tray, which only displays it.
-///
-/// A file instead of a socket: the tray calls `leitung status --json` anyway,
-/// and this way there is no second path into the running process.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RelayState {
-    /// `verbindet`, `verbunden`, `getrennt` (retrying) or `aufgelegt` (final,
-    /// e.g. 403).
-    ///
-    /// Plus two states only the service knows: `wartet`, it lives but the
-    /// relay is not up, which on a machine without a grant is the normal case
-    /// and no error; `abgeschaltet`, a human said `leitung aus`. The `grund`
-    /// next to it says which of the two it is.
-    #[serde(rename = "stand")]
-    pub state: String,
-    /// Since when (Unix seconds).
-    #[serde(rename = "seit")]
-    pub since: i64,
-    #[serde(rename = "grund", skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// The pane being shown right now.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pane: Option<String>,
-    /// Which channels have granted this machine.
-    ///
-    /// **The tray shows them, and that is the point.** "On automatically"
-    /// answers only half the question; the whole one is *who is watching?*.
-    /// Someone with several channels reads "a channel" and does not know.
-    ///
-    /// Empty means "no information", not "none": an older instance does not
-    /// send the names, and a relay switched on by hand does not need them.
-    #[serde(rename = "freigaben", default, skip_serializing_if = "Vec::is_empty")]
-    pub grants: Vec<String>,
-}
+/// The file and its format are shared with the tray, which reads it directly.
+pub use ai_brain_plattform::relay::{RelayState, STATE_FILE};
 
 pub(super) static RELAY_STATE: Mutex<Option<RelayState>> = Mutex::new(None);
 

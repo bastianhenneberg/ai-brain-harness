@@ -215,12 +215,11 @@ impl Fenster {
             return false;
         };
 
-        match kind.try_wait() {
-            Ok(None) => true,
-            _ => {
-                self.kind = None;
-                false
-            }
+        if let Ok(None) = kind.try_wait() {
+            true
+        } else {
+            self.kind = None;
+            false
         }
     }
 
@@ -293,15 +292,12 @@ impl Fenster {
                 return;
             }
 
-            match serde_json::from_str::<Aktion>(antwort) {
-                Ok(aktion) => {
-                    let _ = signalweg.send(crate::kern::Signal::Gewaehlt(aktion));
-                }
-                Err(_) => {
-                    // Unlesbare Antwort: nichts tun. Eine Aktion zu raten
-                    // wäre schlimmer als eine, die ausbleibt — hier hängen
-                    // „Leitung an" und „Tray beenden" am selben Kanal.
-                }
+            if let Ok(aktion) = serde_json::from_str::<Aktion>(antwort) {
+                let _ = signalweg.send(crate::kern::Signal::Gewaehlt(aktion));
+            } else {
+                // Unlesbare Antwort: nichts tun. Eine Aktion zu raten
+                // wäre schlimmer als eine, die ausbleibt — hier hängen
+                // „Leitung an" und „Tray beenden" am selben Kanal.
             }
         });
 

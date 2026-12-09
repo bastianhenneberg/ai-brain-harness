@@ -4,7 +4,7 @@
 //!
 //! Gewünscht ist, dass ein zweiter Linksklick das Tray-Menü wieder
 //! **schliesst** — und dass ein Klick daneben es auch schliesst, auch auf der
-//! Leiste selbst. Über StatusNotifierItem ist das nicht zu machen: Das Menü
+//! Leiste selbst. Über `StatusNotifierItem` ist das nicht zu machen: Das Menü
 //! ist dort das Fenster des Hosts, wir liefern nur den Inhalt, und es gibt
 //! kein „schliess mein Menü" in der Spezifikation. Omarchys Leiste schaltet
 //! von sich aus nicht um (`openTrayMenu()` endet immer mit
@@ -384,14 +384,13 @@ pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
         let (b, h) = z
             .faenger
             .first()
-            .map(|f| (f.breite.max(1), f.hoehe.max(1)))
-            .unwrap_or((1920, 1080));
+            .map_or((1920, 1080), |f| (f.breite.max(1), f.hoehe.max(1)));
 
         sagen!("no pointer found, box into the corner");
 
         let anker = Anker {
-            maus_x: (b - 24) as f64,
-            maus_y: 14.0_f64.min(h as f64),
+            maus_x: f64::from(b - 24),
+            maus_y: 14.0_f64.min(f64::from(h)),
             leiste: None,
         };
 
@@ -457,7 +456,7 @@ impl Dispatch<WlRegistry, ()> for Suche {
         suche: &mut Self,
         _registry: &WlRegistry,
         ereignis: wl_registry::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -675,8 +674,7 @@ impl Zustand {
         let (flaeche_breite, flaeche_hoehe) = self
             .faenger
             .get(i)
-            .map(|f| (f.breite.max(1), f.hoehe.max(1)))
-            .unwrap_or((1920, 1080));
+            .map_or((1920, 1080), |f| (f.breite.max(1), f.hoehe.max(1)));
 
         // Die Schrift wird in GERÄTEpixeln geladen — einmal, und dann für das
         // Vermessen wie für das Malen dieselbe. Zwei Ladungen in zwei Grössen
@@ -902,7 +900,7 @@ impl Zustand {
 /// „der Klick kommt nicht an".
 ///
 /// Beim Kasten ist es derselbe Fehler mit anderem Vorzeichen: Sein Puffer ist
-/// in GERÄTEpixeln und damit auf einem skalierten Schirm grösser als die
+/// in `GERÄTEpixeln` und damit auf einem skalierten Schirm grösser als die
 /// Fläche — die Eingabefläche ragte über den Kasten hinaus, und ein Klick
 /// knapp daneben hätte als Treffer gezählt statt zu schliessen.
 fn eingabeflaeche(
@@ -927,8 +925,7 @@ fn leere_datei(groesse: usize) -> IoResult<File> {
     use std::io::{Error, ErrorKind};
 
     let ordner = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+        .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
 
     for versuch in 0..8u32 {
         let pfad = ordner.join(format!(
@@ -967,7 +964,7 @@ impl Dispatch<WlRegistry, ()> for Zustand {
         z: &mut Self,
         registry: &WlRegistry,
         ereignis: wl_registry::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
@@ -986,7 +983,7 @@ impl Dispatch<WlRegistry, ()> for Zustand {
             "wl_compositor" => z.compositor = Some(registry.bind(name, version.min(4), qh, ())),
             "wl_shm" => z.shm = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => {
-                z.schichten = Some(registry.bind(name, version.min(4), qh, ()))
+                z.schichten = Some(registry.bind(name, version.min(4), qh, ()));
             }
             "wp_viewporter" => z.viewporter = Some(registry.bind(name, 1, qh, ())),
             "wp_fractional_scale_manager_v1" => z.bruchteile = Some(registry.bind(name, 1, qh, ())),
@@ -1014,7 +1011,7 @@ impl Dispatch<WlOutput, ()> for Zustand {
         z: &mut Self,
         output: &WlOutput,
         ereignis: wl_output::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -1050,7 +1047,7 @@ impl Dispatch<WlSeat, ()> for Zustand {
         _z: &mut Self,
         sitz: &WlSeat,
         ereignis: wl_seat::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
@@ -1164,7 +1161,7 @@ impl Dispatch<WlPointer, ()> for Zustand {
         z: &mut Self,
         _zeiger: &WlPointer,
         ereignis: wl_pointer::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
@@ -1237,7 +1234,7 @@ impl Dispatch<WlKeyboard, ()> for Zustand {
         z: &mut Self,
         _tastatur: &WlKeyboard,
         ereignis: wl_keyboard::Event,
-        _: &(),
+        (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {

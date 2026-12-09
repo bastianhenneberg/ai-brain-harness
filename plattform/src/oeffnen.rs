@@ -14,6 +14,7 @@ use std::process::Command;
 ///
 /// Rein, damit die Weiche ohne Prozess prüfbar ist — auf jedem Rechner, nicht
 /// nur auf dem, für den der Zweig gilt.
+#[must_use]
 pub fn befehl() -> (&'static str, &'static [&'static str]) {
     if cfg!(target_os = "macos") {
         ("open", &[])
@@ -41,6 +42,7 @@ pub fn befehl() -> (&'static str, &'static [&'static str]) {
 /// Nicht erfahren kann er, ob wirklich ein Fenster kam: `xdg-open` liefert
 /// auf manchen Systemen 0 und tut nichts. Deshalb zeigt der Assistent die
 /// Adresse **immer** zusätzlich an, statt sich auf diesen Wert zu verlassen.
+#[must_use]
 pub fn jetzt(ziel: &str) -> bool {
     let (programm, vorab) = befehl();
 

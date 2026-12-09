@@ -154,8 +154,7 @@ fn inhalt_finden(bundle: &serde_json::Value) -> Option<&serde_json::Value> {
             dateien.iter().find(|d| {
                 d.get("path")
                     .and_then(|p| p.as_str())
-                    .map(|p| p.ends_with(".json"))
-                    .unwrap_or(false)
+                    .is_some_and(|p| p.ends_with(".json"))
             })
         })
         .or_else(|| {
@@ -342,10 +341,10 @@ pub fn claude_schreiben(
 }
 
 pub fn sicherungspfad(pfad: &Path) -> PathBuf {
-    let mut name = pfad
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_else(|| OsString::from(".claude.json"));
+    let mut name = pfad.file_name().map_or_else(
+        || OsString::from(".claude.json"),
+        std::ffi::OsStr::to_os_string,
+    );
     name.push(".vor-harness-sync");
 
     pfad.with_file_name(name)
@@ -361,8 +360,7 @@ fn json_lesen(pfad: &Path) -> Result<serde_json::Value, String> {
 fn atomar_schreiben(pfad: &Path, inhalt: &[u8]) -> Result<(), String> {
     let mut name = pfad
         .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
+        .map_or_default(std::ffi::OsStr::to_os_string);
     name.push(format!(".harness-{}", std::process::id()));
     let zwischen = pfad.with_file_name(name);
 
@@ -396,7 +394,7 @@ pub fn codex_vorhanden() -> bool {
     std::env::split_paths(&pfad).any(|v| v.join("codex").is_file() || v.join("codex.exe").is_file())
 }
 
-/// Der Codex-Eintrag in der Form von {@link Definition::codex_eintrag}.
+/// Der Codex-Eintrag in der Form von {@link `Definition::codex_eintrag`}.
 ///
 /// `None`, wenn es keinen gibt. Ein Fehler nur, wenn Codex sich nicht
 /// aufrufen lässt — ein unbekannter Name ist der Normalfall.
@@ -596,9 +594,7 @@ pub fn urteilen(
 ///
 /// Nur wenn er noch genau so dasteht, wie der Harness ihn geschrieben hat.
 pub fn entfernbar(vorhanden: Option<&serde_json::Value>, bekannt: &str) -> bool {
-    vorhanden
-        .map(|v| eintrag_hash(v) == bekannt)
-        .unwrap_or(false)
+    vorhanden.is_some_and(|v| eintrag_hash(v) == bekannt)
 }
 
 #[cfg(test)]

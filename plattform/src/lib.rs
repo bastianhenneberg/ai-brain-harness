@@ -3,7 +3,7 @@
 //! ## Warum es dieses Crate gibt
 //!
 //! Angefangen hat es als `ai-brain-autostart`: Der Tray trug die drei
-//! Mechanismen „beim Anmelden starten" (XDG-`.desktop`, LaunchAgent,
+//! Mechanismen „beim Anmelden starten" (XDG-`.desktop`, `LaunchAgent`,
 //! Windows-Run-Key), und dann bekam der Harness selbst einen Dienst, der
 //! dasselbe brauchte. Abschreiben hätte an genau der gefährlichen Stelle
 //! gedriftet — die beiden unterscheiden sich nur in Label, Dateiname und
@@ -29,6 +29,10 @@
 //! braucht, gehört in den Harness — dort steht sie neben ihrem Aufrufer und
 //! muss nicht über eine Crate-Grenze gelesen werden.
 
+#[allow(
+    unsafe_code,
+    reason = "getuid(2) through FFI, documented at each block"
+)]
 pub mod autostart;
 pub mod oeffnen;
 

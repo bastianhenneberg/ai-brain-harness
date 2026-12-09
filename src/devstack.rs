@@ -1,4 +1,4 @@
-//! DevStacks ohne Browser steuern.
+//! `DevStacks` ohne Browser steuern.
 //!
 //! Bis hierher liess sich ein lokaler Dev-Stack nur ueber den Knopf unter
 //! `/command-center/development` starten — also nur mit angemeldetem Browser.
@@ -40,7 +40,7 @@ Log in to the stack afterwards without a password (on the instance's machine):
 /// `devstack status|start|stop|liste [projekt]`
 pub fn verwalten(args: &[String]) -> Result<(), String> {
     let befehl = match args.first().map(String::as_str) {
-        Some("--help") | Some("-h") | Some("help") | None => {
+        Some("--help" | "-h" | "help") | None => {
             print!("{HILFE}");
 
             return Ok(());

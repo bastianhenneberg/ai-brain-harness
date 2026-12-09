@@ -7,7 +7,7 @@
 //! Instanz, obwohl nur jemand auf ein „j" gewartet hat.
 //!
 //! Deshalb liegt die Prüfung hier und nicht an jeder Aufrufstelle: Wer eine
-//! Frage stellen will, kommt an {@link darf_fragen} nicht vorbei.
+//! Frage stellen will, kommt an {@link `darf_fragen`} nicht vorbei.
 
 use std::io::{IsTerminal, Write};
 

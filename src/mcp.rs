@@ -176,8 +176,7 @@ fn ablauf(jetzt: i64, laufzeit: i64) -> i64 {
 fn jetzt() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn token_aus_ablage() -> Option<String> {
@@ -365,7 +364,11 @@ pub fn call_tool(
     // der Text ist dann eine Meldung, kein JSON. Ohne diese Abzweigung
     // scheiterte er als "unlesbares JSON" und die eigentliche Begründung
     // (etwa: das Gerät gehört jemand anderem) ginge verloren.
-    if antwort.pointer("/result/isError").and_then(|f| f.as_bool()) == Some(true) {
+    if antwort
+        .pointer("/result/isError")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
         return Err(text.to_string());
     }
 
@@ -414,7 +417,11 @@ pub fn call_tool_text(
         .and_then(|t| t.as_str())
         .ok_or_else(|| format!("The answer to {name} has no content."))?;
 
-    if antwort.pointer("/result/isError").and_then(|f| f.as_bool()) == Some(true) {
+    if antwort
+        .pointer("/result/isError")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
         return Err(text.to_string());
     }
 

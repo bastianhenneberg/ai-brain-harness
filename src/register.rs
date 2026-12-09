@@ -164,8 +164,7 @@ pub struct NeuerLauf {
 pub fn jetzt() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Wo die Läufe liegen.
@@ -480,8 +479,7 @@ pub fn beenden(id: &str) -> Result<String, String> {
         return Ok(format!(
             "Run {id} has no known process{} — marked as failed, you have to stop it there.",
             lauf.pane
-                .map(|p| format!(" (it is in pane {p})"))
-                .unwrap_or_default()
+                .map_or_default(|p| format!(" (it is in pane {p})"))
         ));
     };
 

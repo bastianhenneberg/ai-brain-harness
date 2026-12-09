@@ -272,9 +272,7 @@ fn befehl(
     let rest = teile.next().unwrap_or("").trim();
 
     let projekt_args = || -> Vec<String> {
-        projekt
-            .map(|p| vec!["--projekt".to_string(), p.to_string()])
-            .unwrap_or_default()
+        projekt.map_or_default(|p| vec!["--projekt".to_string(), p.to_string()])
     };
 
     match name {
@@ -340,19 +338,16 @@ fn befehl(
                 // anbieten.
                 let mut etwas_gefunden = false;
 
-                match konto::liste() {
-                    Some(liste) => {
-                        etwas_gefunden = true;
-                        println!();
-                        println!("  \x1b[2mOn this machine (imkr)\x1b[0m");
-                        for z in liste.lines() {
-                            println!("  {z}");
-                        }
+                if let Some(liste) = konto::liste() {
+                    etwas_gefunden = true;
+                    println!();
+                    println!("  \x1b[2mOn this machine (imkr)\x1b[0m");
+                    for z in liste.lines() {
+                        println!("  {z}");
                     }
-                    None => {
-                        println!();
-                        println!("  \x1b[2mOn this machine: no imkr\x1b[0m");
-                    }
+                } else {
+                    println!();
+                    println!("  \x1b[2mOn this machine: no imkr\x1b[0m");
                 }
 
                 match konto::aus_ai_brain() {
@@ -564,8 +559,7 @@ fn zug_fahren(
             "The engine ended with {}{}",
             status
                 .code()
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "a signal".into()),
+                .map_or_else(|| "a signal".into(), |c| c.to_string()),
             if meldung.trim().is_empty() {
                 String::new()
             } else {
@@ -720,7 +714,7 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
                 zug.sitzung = Some(id.to_string());
             }
 
-            zug.kosten = e.get("total_cost_usd").and_then(|k| k.as_f64());
+            zug.kosten = e.get("total_cost_usd").and_then(serde_json::Value::as_f64);
 
             if e.get("subtype").and_then(|s| s.as_str()) != Some("success") {
                 zug.abgebrochen = true;

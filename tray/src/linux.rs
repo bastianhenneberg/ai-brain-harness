@@ -1,4 +1,4 @@
-//! Die Leiste unter Linux: StatusNotifierItem über D-Bus (ksni).
+//! Die Leiste unter Linux: `StatusNotifierItem` über D-Bus (ksni).
 //!
 //! Reines Rust, ohne GTK. Läuft in quickshell (Omarchy), waybar, KDE und
 //! GNOME mit AppIndicator-Erweiterung.
@@ -247,7 +247,7 @@ impl<const LEISTE: bool> ksni::Tray for Tray<LEISTE> {
     /// Rechtsklick überhaupt etwas tut: Ohne dbusmenu zeigt quickshell gar
     /// nichts. Siehe `MENU_ON_ACTIVATE`.
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
-        use ksni::menu::*;
+        use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 
         menue::bauen(&self.kern)
             .into_iter()

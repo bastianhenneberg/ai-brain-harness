@@ -104,12 +104,7 @@ fn laeufe_heute() -> usize {
     laeufe
         .iter()
         .filter(|l| l.gestartet >= tagesbeginn)
-        .filter(|l| {
-            l.auftrag
-                .as_deref()
-                .map(|a| a.starts_with(MARKE))
-                .unwrap_or(false)
-        })
+        .filter(|l| l.auftrag.as_deref().is_some_and(|a| a.starts_with(MARKE)))
         .count()
 }
 

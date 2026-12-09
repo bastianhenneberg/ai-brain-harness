@@ -274,7 +274,7 @@ pub fn disconnect() -> Result<(), String> {
 /// Würden wir ihm folgen, schrieben wir den MCP-Eintrag in ein Kontoverzeichnis
 /// — und `imkr account sync` ersetzt dort die ganze `mcpServers`-Struktur mit
 /// der aus `~/.claude.json`. Der Eintrag wäre beim nächsten Abgleich weg, und
-/// zwar still. Begründung ausführlich an {@link imkr_konten_versorgen}.
+/// zwar still. Begründung ausführlich an {@link `imkr_konten_versorgen`}.
 ///
 /// **Wer das später „korrigiert", baut genau diesen Fehler ein.** Der Weg zu
 /// den Konten führt über imkr, nicht über diese Funktion.
@@ -332,8 +332,7 @@ fn alte_eintraege_raeumen(server: &mut serde_json::Map<String, serde_json::Value
         .filter(|(_, wert)| {
             wert.get("command")
                 .and_then(|c| c.as_str())
-                .map(ist_unser_programm)
-                .unwrap_or(false)
+                .is_some_and(ist_unser_programm)
         })
         .map(|(schluessel, _)| schluessel.clone())
         .collect();
@@ -396,7 +395,7 @@ pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), Strin
     Ok((path, geraeumt))
 }
 
-/// Wie {@link write_claude_config_mit_bericht}, ohne den Bericht.
+/// Wie {@link `write_claude_config_mit_bericht`}, ohne den Bericht.
 pub fn write_claude_config() -> Result<PathBuf, String> {
     write_claude_config_mit_bericht().map(|(pfad, _)| pfad)
 }
@@ -411,11 +410,9 @@ pub fn write_claude_config() -> Result<PathBuf, String> {
 /// Geprüft wird auch, dass der Befehl auf UNSER Programm zeigt: Ein Eintrag,
 /// der auf eine frühere Fassung an einem Pfad zeigt, der nicht mehr existiert,
 /// sieht in der Datei richtig aus und ist tot. Genau das lag auf zwei
-/// Rechnern vor ({@link EIGENE_NAMEN}).
+/// Rechnern vor ({@link `EIGENE_NAMEN`}).
 pub fn claude_hat_eintrag() -> bool {
-    claude_config_path()
-        .map(|p| datei_hat_eintrag(&p.to_string_lossy()))
-        .unwrap_or(false)
+    claude_config_path().is_ok_and(|p| datei_hat_eintrag(&p.to_string_lossy()))
 }
 
 /// Was ein Schreibversuch an einem Werkzeug ausgerichtet hat.
@@ -443,7 +440,7 @@ pub enum Eintragsstand {
     Verschwunden,
     /// Geschrieben, aber die NACHLESE war nicht möglich.
     ///
-    /// **Das ist nicht dasselbe wie {@link Eintragsstand::Verschwunden}**, und
+    /// **Das ist nicht dasselbe wie {@link `Eintragsstand::Verschwunden`}**, und
     /// die Verwechslung hat einen Fehler ausgelöst: Auf einem Laptop schreibt
     /// der mise-Wrapper eine Zeile vor die Antwort von `codex mcp list
     /// --json`; das Parsen scheiterte, und gemeldet wurde „nicht
@@ -499,7 +496,7 @@ fn eigener_pfad() -> Result<String, String> {
 /// „angelegt" von „erneuert" unterscheiden.
 ///
 /// Verglichen wird der **ganze** Pfad, nicht nur der Dateiname wie in
-/// {@link ist_unser_programm}: Die Frage ist hier nicht „gehoert der uns",
+/// {@link `ist_unser_programm}`: Die Frage ist hier nicht „gehoert der uns",
 /// sondern „muss ich schreiben". Ein Eintrag auf eine frueher installierte
 /// Fassung an einem anderen Ort gehoert uns und ist trotzdem falsch.
 fn mcp_json_zeigt_auf(pfad: &Path, unser: &str) -> Option<bool> {
@@ -520,8 +517,7 @@ fn befehl_zeigt_auf(eintrag: &serde_json::Value, unser: &str) -> bool {
     let args: Vec<&str> = eintrag
         .get("args")
         .and_then(|a| a.as_array())
-        .map(|a| a.iter().filter_map(|w| w.as_str()).collect())
-        .unwrap_or_default();
+        .map_or_default(|a| a.iter().filter_map(|w| w.as_str()).collect());
 
     befehl == Some(unser) && args == ["mcp"]
 }
@@ -658,7 +654,7 @@ fn nachgelesen(vorher: Option<bool>, nachher: Option<bool>) -> Eintragsstand {
 ///
 /// Der Unterschied zu {@link nachgelesen} ist der ganze Punkt: Ein `Err`
 /// heisst „ich habe keine Antwort" und wird zu
-/// {@link Eintragsstand::Ungeprueft} — nicht zu „nicht wiedergefunden". Wer
+/// {@link `Eintragsstand::Ungeprueft`} — nicht zu „nicht wiedergefunden". Wer
 /// beides zusammenfasst, meldet einen Fehlbefund an einem Rechner, auf dem
 /// alles stimmt.
 fn nachgelesen_wenn_moeglich(
@@ -761,7 +757,7 @@ fn pi_mcp_pfad() -> Result<PathBuf, String> {
 ///
 /// Gilt auch, wenn dieses Programm selbst in einem imkr-Pane läuft: Dort steht
 /// `CLAUDE_CONFIG_DIR` auf das Konto des Panes, und genau diesen Pfad darf
-/// {@link claude_config_path} nicht nehmen. Sie tut es nicht — siehe dort.
+/// {@link `claude_config_path`} nicht nehmen. Sie tut es nicht — siehe dort.
 ///
 /// Fehlt imkr, gibt es keine Konten zu versorgen.
 pub fn imkr_konten_versorgen() -> Result<Option<String>, String> {
@@ -796,7 +792,7 @@ pub fn imkr_konten_versorgen() -> Result<Option<String>, String> {
 /// Programm — und `~/.pi/agent/mcp.json` lag neu da, wo vorher keine Datei war.
 ///
 /// Das ist nicht „Pech beim Testen". Es ist die eingebaute Folge davon, dass
-/// der MCP-Eintrag {@link std::env::current_exe} nimmt, und die ist richtig:
+/// der MCP-Eintrag {@link `std::env::current_exe`} nimmt, und die ist richtig:
 /// Der Eintrag soll auf **dieses** Programm zeigen. Nur ist „dieses Programm"
 /// beim Entwickeln ein anderes als beim Benutzen.
 ///
@@ -804,7 +800,7 @@ pub fn imkr_konten_versorgen() -> Result<Option<String>, String> {
 /// sogar — bis `cargo clean` läuft oder der Zweig wechselt. Dann ist AI Brain
 /// in Claude Code weg, und niemand verbindet das mit einem Testlauf von vor
 /// drei Tagen. Genau diese Form hatte schon der Befund vom 15.10.2026
-/// ({@link EIGENE_NAMEN}): ein Eintrag, der richtig aussieht und ins Leere
+/// ({@link `EIGENE_NAMEN})`: ein Eintrag, der richtig aussieht und ins Leere
 /// zeigt.
 ///
 /// Deshalb: Wer aus dem Bauverzeichnis schreibt, muss es ausdrücklich wollen.

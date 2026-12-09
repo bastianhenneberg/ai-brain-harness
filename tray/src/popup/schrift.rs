@@ -88,7 +88,7 @@ impl Schrift {
     /// Gerechnet aus den Massen der Schrift und nicht mit einem Faktor auf
     /// den Schriftgrad: Wie viel ueber und unter der Grundlinie liegt, ist
     /// von Schrift zu Schrift verschieden, und ein Faktor, der bei
-    /// JetBrainsMono passt, setzt DejaVu einen Hauch zu hoch. Hier stand bis
+    /// `JetBrainsMono` passt, setzt `DejaVu` einen Hauch zu hoch. Hier stand bis
     /// zum 28.10.2026 `grad * 0.80`.
     pub fn grundlinie(&self, oben: f32, zeilenhoehe: f32) -> f32 {
         let hoehe = self.oberkante + self.unterkante;
@@ -125,7 +125,7 @@ impl Schrift {
     ///
     /// Omarchys Tray-Menü setzt das Häkchen als Zeichen: `""` aus dem
     /// Nerd-Font-Bereich. Auf einer Omarchy-Installation steht dort
-    /// „JetBrainsMono Nerd Font", die es hat — und dann ist das **genau** das
+    /// „`JetBrainsMono` Nerd Font", die es hat — und dann ist das **genau** das
     /// Häkchen, das in jedem anderen Menü der Leiste steht.
     ///
     /// Auf einem Rechner ohne Nerd Font ist derselbe Codepunkt nicht belegt.

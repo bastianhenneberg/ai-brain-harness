@@ -122,13 +122,11 @@ fn skills_gezaehlt() -> usize {
     ["skills", "agents"]
         .iter()
         .map(|was| {
-            std::fs::read_dir(Path::new(&heimat).join(".claude").join(was))
-                .map(|d| {
-                    d.filter_map(Result::ok)
-                        .filter(|e| e.path().is_dir())
-                        .count()
-                })
-                .unwrap_or(0)
+            std::fs::read_dir(Path::new(&heimat).join(".claude").join(was)).map_or(0, |d| {
+                d.filter_map(Result::ok)
+                    .filter(|e| e.path().is_dir())
+                    .count()
+            })
         })
         .sum()
 }
@@ -193,9 +191,10 @@ fn schirm(
         ),
     }
 
-    let anbieterzeile = anbieter()
-        .map(|a| format!("{}  ·  {a}", modell.programm()))
-        .unwrap_or_else(|| format!("{}  ·  default account", modell.programm()));
+    let anbieterzeile = anbieter().map_or_else(
+        || format!("{}  ·  default account", modell.programm()),
+        |a| format!("{}  ·  {a}", modell.programm()),
+    );
 
     println!("  Engine     {anbieterzeile}");
     println!(
@@ -295,9 +294,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         return Err(format!(
             "`chat` needs a terminal — here the input comes from a file or a pipe.\n\
              For an unattended run:  ai-brain-harness agent \"…\"{}",
-            projekt
-                .map(|p| format!(" --project {p}"))
-                .unwrap_or_default()
+            projekt.map_or_default(|p| format!(" --project {p}"))
         ));
     }
 

@@ -1,6 +1,6 @@
 //! Was der Tray tut — unabhängig davon, in welcher Leiste er hängt.
 //!
-//! Die Leisten sind drei (StatusNotifierItem, NSStatusItem, Shell_NotifyIcon),
+//! Die Leisten sind drei (`StatusNotifierItem`, `NSStatusItem`, `Shell_NotifyIcon`),
 //! die Bedienung ist eine. Alles, was mehr als Zeichnen ist, steht deshalb
 //! hier: welcher Harness-Aufruf zu welchem Menüpunkt gehört und wie ein Fehler
 //! aus dem Hintergrund zurückkommt.
@@ -260,7 +260,7 @@ impl Kern {
     fn ausfuehren(&mut self, args: &[&str]) {
         self.letzter_fehler = None;
 
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let args: Vec<String> = args.iter().map(std::string::ToString::to_string).collect();
         let signal = self.signal.clone();
 
         std::thread::spawn(move || {
@@ -292,8 +292,7 @@ pub fn fehler_melden(grund: String) {
 pub fn jetzt() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 #[cfg(test)]

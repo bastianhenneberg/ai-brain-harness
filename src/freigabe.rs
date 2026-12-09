@@ -96,12 +96,12 @@ pub fn ist_frei(verzeichnis: &Path) -> bool {
 /// `freigabe` / `freigabe add <pfad>` / `freigabe rm <pfad>`
 pub fn verwalten(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None | Some("ls") | Some("list") => {
+        None | Some("ls" | "list") => {
             zeigen();
             Ok(())
         }
-        Some("add") | Some("dazu") => hinzufuegen(&args[1..]),
-        Some("rm") | Some("weg") => entfernen(&args[1..]),
+        Some("add" | "dazu") => hinzufuegen(&args[1..]),
+        Some("rm" | "weg") => entfernen(&args[1..]),
         Some(sonst) => Err(format!(
             "Unknown: `{sonst}`. Possible: `grant`, `grant add <path>`, `grant rm <path>`."
         )),
@@ -203,9 +203,7 @@ fn entfernen(args: &[String]) -> Result<(), String> {
 
     // Hier NICHT auf Existenz bestehen: Ein Eintrag für ein gelöschtes
     // Verzeichnis muss sich entfernen lassen, sonst bleibt er für immer stehen.
-    let gesucht = aufloesen(roh)
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| roh.clone());
+    let gesucht = aufloesen(roh).map_or_else(|_| roh.clone(), |p| p.display().to_string());
 
     let vorher = freigaben.verzeichnisse.len();
     freigaben.verzeichnisse.retain(|v| v != &gesucht);

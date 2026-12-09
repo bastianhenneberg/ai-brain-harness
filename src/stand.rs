@@ -56,7 +56,7 @@ pub fn zeigen(args: &[String]) -> Result<(), String> {
             println!("{}", json()?);
             Ok(())
         }
-        Some("--help") | Some("-h") => {
+        Some("--help" | "-h") => {
             print!("{HILFE}");
             Ok(())
         }

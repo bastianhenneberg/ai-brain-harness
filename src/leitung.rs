@@ -133,7 +133,7 @@ struct Schalter {
 ///
 /// **Die Reihenfolge IST die Regel**, deshalb steht sie in einer einzigen
 /// reinen Funktion und nicht verteilt über drei `if`s an drei Stellen
-/// ({@see schalter_stand}).
+/// ({@see `schalter_stand`}).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stand {
     /// Niemand hat eingeschaltet.
@@ -333,7 +333,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         Some("dienst") => dienst(),
         Some("autostart") => autostart_ein(),
         Some("kein-autostart") => autostart_aus(),
-        Some("--help") | Some("-h") | Some("help") => {
+        Some("--help" | "-h" | "help") => {
             print!("{HILFE}");
             Ok(())
         }
@@ -397,7 +397,7 @@ fn an(args: &[String]) -> Result<(), String> {
 /// wie es von selbst angeht.
 ///
 /// Das Veto hat deshalb keine Frist, und `leitung an` ist das Einzige, was es
-/// aufhebt. Siehe die Tabelle an {@see schalter_stand}.
+/// aufhebt. Siehe die Tabelle an {@see `schalter_stand`}.
 /// ## Warum hier nicht mehr blind beendet wird
 ///
 /// Bis v0.5.0 wartete diese Funktion acht Sekunden darauf, dass der Prozess
@@ -520,7 +520,7 @@ fn status() -> Result<(), String> {
     match stand_jetzt() {
         Stand::VonHand(bis) => println!("Switch    : on by hand, until {} UTC", uhrzeit(bis)),
         Stand::Automatisch => {
-            println!("Switch    : on automatically (a channel has granted this machine)")
+            println!("Switch    : on automatically (a channel has granted this machine)");
         }
         Stand::Veto => println!("Switch    : off — switched off until you switch it on again"),
         Stand::Aus => println!("Switch    : off"),
@@ -529,7 +529,7 @@ fn status() -> Result<(), String> {
     match laufende_pid() {
         Some(pid) => println!("Process   : running ({pid})"),
         None if schalter_gilt() => {
-            println!("Process   : not running — switch on, but hung up; reason in the log")
+            println!("Process   : not running — switch on, but hung up; reason in the log");
         }
         None => println!("Process   : not running"),
     }
@@ -697,7 +697,7 @@ pub struct VerbindungKurz {
 ///
 /// **Wer das „vereinheitlichen" will, lese erst den Takt.** Seit dem 29.10.2026
 /// gibt es die echte Messung — in `ai-brain-harness status [--json]`, siehe
-/// {@link crate::stand} und {@link erreichbarkeit}. Sie steht dort und nicht
+/// {@link `crate::stand`} und {@link erreichbarkeit}. Sie steht dort und nicht
 /// hier, weil `status` alle **30** Sekunden gelesen wird (imkr-Plugin) und
 /// dieser Befehl alle **zwei** (Tray). Dieselbe Anfrage im Zwei-Sekunden-Takt
 /// waere das Fuenfzehnfache an Last fuer eine Auskunft, die sich nicht so
@@ -770,9 +770,7 @@ fn geraet_name(c: &Connection) -> String {
 
     // Was wir bis zur Antwort zeigen: die alte Abschrift, sonst der Name vom
     // Koppeln. Nie ein leerer Platz — „kein Name" ist keine Auskunft.
-    let bisher = abschrift
-        .map(|a| a.name)
-        .unwrap_or_else(|| c.device_name.clone());
+    let bisher = abschrift.map_or_else(|| c.device_name.clone(), |a| a.name);
 
     geraet_merken(c, &bisher);
 
@@ -810,14 +808,14 @@ fn geraet_merken(c: &Connection, name: &str) {
 /// Takt des Herzschlags — der gilt aber für eine STEHENDE Leitung, wo die
 /// Anfrage ohnehin läuft. Hier geht es um einen Rechner, der wartet, und der
 /// soll nicht im Minutentakt an eine Instanz klopfen.
-const FREIGABE_TAKT: Duration = Duration::from_secs(5 * 60);
+const FREIGABE_TAKT: Duration = Duration::from_mins(5);
 
 /// Hat ein Channel diesen Rechner freigegeben? `None` heisst „keine Auskunft".
 ///
 /// **Und „keine Auskunft" ist nicht „ja".** Kein Netz, eine Instanz ohne das
 /// Feld (ältere Fassung), eine kaputte Antwort — in allen drei Fällen öffnet die
 /// automatische Leitung nicht. Fail-closed ist hier die richtige Richtung,
-/// anders als bei der Frage „lebt der Rechner?" ({@see GeraeteHerzschlag} auf
+/// anders als bei der Frage „lebt der Rechner?" ({@see `GeraeteHerzschlag`} auf
 /// der Brain-Seite): Dort war das fehlende Wissen UNSERES und hätte einen
 /// Befehl verhindert, den jemand ausdrücklich geschickt hat. Hier hat niemand
 /// etwas angefordert — die Leitung geht nur auf, WEIL ein Haken es sagt, und
@@ -941,8 +939,7 @@ fn lage_pane(pane: Option<&str>) {
 fn lage_freigaben(channels: &[String]) {
     let gleich = LAGE
         .lock()
-        .ok()
-        .is_some_and(|g| g.as_ref().is_some_and(|l| l.freigaben == channels));
+        .is_ok_and(|g| g.as_ref().is_some_and(|l| l.freigaben == channels));
 
     if gleich {
         return;
@@ -1220,7 +1217,7 @@ static STUMME_INSTANZ: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 /// beseitigt nur den zweiten Schalter, der neben dem Haken stand.
 ///
 /// **Kein systemd-Dienst, sondern der Autostart-Mechanismus** aus
-/// `ai-brain-plattform` (XDG-`.desktop`, LaunchAgent, Run-Key). Die Leitung
+/// `ai-brain-plattform` (XDG-`.desktop`, `LaunchAgent`, Run-Key). Die Leitung
 /// gehört in die Nutzersitzung — sie spricht mit dem imkr-Server dieses
 /// Nutzers und liest seinen Konfigurationsordner. Ein Systemdienst wäre der
 /// falsche Geltungsbereich, und `systemd --user` gäbe es nur unter Linux.
@@ -1750,7 +1747,7 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
             return Ok(Eingabe::Sitzungen(Sitzungen {
                 frist: wert
                     .get("frist")
-                    .and_then(|f| f.as_u64())
+                    .and_then(serde_json::Value::as_u64)
                     .unwrap_or(FRIST_BEFEHL_VORGABE)
                     .clamp(1, FRIST_BEFEHL_HOECHST),
                 auftrag: wert
@@ -1812,7 +1809,7 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
 
             let frist = innen
                 .get("frist")
-                .and_then(|f| f.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(FRIST_BEFEHL_VORGABE)
                 .clamp(1, FRIST_BEFEHL_HOECHST);
 
@@ -1834,12 +1831,12 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
             pane,
             zeilen: wert
                 .get("zeilen")
-                .and_then(|z| z.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(LESEN_ZEILEN_VORGABE)
                 .clamp(1, LESEN_ZEILEN_HOECHST),
             frist: wert
                 .get("frist")
-                .and_then(|f| f.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(FRIST_BEFEHL_VORGABE)
                 .clamp(1, FRIST_BEFEHL_HOECHST),
             auftrag: wert
@@ -1911,7 +1908,10 @@ fn senden_lesen(wert: &serde_json::Value) -> Result<Senden, String> {
         .ok_or("Send without text.")?
         .to_string();
 
-    let enter = wert.get("enter").and_then(|e| e.as_bool()).unwrap_or(false);
+    let enter = wert
+        .get("enter")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
 
     Ok(Senden {
         auftrag,
@@ -2025,10 +2025,10 @@ pub fn host_erlaubt(host: Option<&str>, rechner: &str, geraet: &str, client_id: 
         return false;
     };
 
-    let kennung: String = rest.chars().filter(|z| z.is_ascii_alphanumeric()).collect();
+    let kennung: String = rest.chars().filter(char::is_ascii_alphanumeric).collect();
     let id: String = client_id
         .chars()
-        .filter(|z| z.is_ascii_alphanumeric())
+        .filter(char::is_ascii_alphanumeric)
         .collect();
 
     kennung.len() >= 4 && id.starts_with(&kennung)
@@ -2237,7 +2237,7 @@ impl Zuschauer {
             let mut gestoert = false;
 
             loop {
-                let still = h.lock().map(|z| z.elapsed()).unwrap_or(ZUSCHAUER_STILLE);
+                let still = h.lock().map_or(ZUSCHAUER_STILLE, |z| z.elapsed());
 
                 if stopp.load(std::sync::atomic::Ordering::Relaxed)
                     || still >= ZUSCHAUER_STILLE
@@ -2850,7 +2850,7 @@ fn posten(
                     vollbild_anfordern();
                     break;
                 }
-                Err(HttpFehler::Sonst(grund)) | Err(HttpFehler::Unbekannt(grund)) => {
+                Err(HttpFehler::Sonst(grund) | HttpFehler::Unbekannt(grund)) => {
                     // Ob Brain den Block noch bekam, ist unbekannt. Also nicht
                     // dieselbe seq noch einmal, sondern neu aufsetzen: was bis
                     // zum nächsten Vollbild kommt, ist ohnehin überholt.
@@ -2970,9 +2970,7 @@ pub fn kodieren(bytes: &[u8]) -> (&'static str, String) {
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
 
     if let Ok(text) = std::str::from_utf8(bytes) {
-        let escaped = serde_json::to_string(text)
-            .map(|s| s.len() - 2)
-            .unwrap_or(usize::MAX);
+        let escaped = serde_json::to_string(text).map_or(usize::MAX, |s| s.len() - 2);
 
         if escaped <= b64.len() {
             return ("text", text.to_string());
@@ -3110,7 +3108,8 @@ impl Buendler {
         self.grenze = self.grenze.min(grenze as usize);
 
         if gewicht > 0 {
-            let neu = (self.roh as u128 * grenze as u128 * 9 / (gewicht as u128 * 10)) as usize;
+            let neu =
+                (self.roh as u128 * u128::from(grenze) * 9 / (u128::from(gewicht) * 10)) as usize;
             self.roh = neu.clamp(1024, self.roh.max(1024));
         }
     }
@@ -3250,7 +3249,7 @@ pub fn kuerzen(bytes: &[u8], grenze: usize) -> (String, bool) {
     (format!("{vermerk}{}", &text[ab..]), true)
 }
 
-/// So lang wird ein Zeichen in einer JSON-Zeichenkette (wie serde_json schreibt).
+/// So lang wird ein Zeichen in einer JSON-Zeichenkette (wie `serde_json` schreibt).
 fn json_zeichen(z: char) -> usize {
     match z {
         '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
@@ -3310,7 +3309,10 @@ pub fn sitzungen_zeile() -> Vec<String> {
 /// Was durchgeht, ist deshalb genau das, was ein Agent zum Adressieren und
 /// Einordnen braucht: Adresse, Fenster, Programm, Zustand, Titel.
 fn pane_gefiltert(sitzung: &str, pane: &serde_json::Value) -> serde_json::Value {
-    let nummer = pane.get("pane").and_then(|p| p.as_u64()).unwrap_or(0);
+    let nummer = pane
+        .get("pane")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     let text = |feld: &str| {
         pane.get(feld)
             .and_then(|w| w.as_str())
@@ -3329,7 +3331,7 @@ fn pane_gefiltert(sitzung: &str, pane: &serde_json::Value) -> serde_json::Value 
     m.insert(
         "fenster".into(),
         pane.get("workspace")
-            .and_then(|w| w.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .unwrap_or(0)
             .into(),
     );
@@ -3341,7 +3343,7 @@ fn pane_gefiltert(sitzung: &str, pane: &serde_json::Value) -> serde_json::Value 
     m.insert(
         "seit".into(),
         pane.get("since")
-            .and_then(|w| w.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .unwrap_or(0)
             .into(),
     );
@@ -3430,7 +3432,7 @@ pub fn sitzungen_filtern(roh: &str) -> Result<String, String> {
             "fenster".into(),
             sitzung
                 .get("windows")
-                .and_then(|w| w.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
                 .into(),
         );
@@ -3438,7 +3440,7 @@ pub fn sitzungen_filtern(roh: &str) -> Result<String, String> {
             "panes".into(),
             sitzung
                 .get("panes")
-                .and_then(|w| w.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
                 .into(),
         );
@@ -3457,8 +3459,7 @@ pub fn sitzungen_filtern(roh: &str) -> Result<String, String> {
         let panes: Vec<serde_json::Value> = sitzung
             .get("all_panes")
             .and_then(|p| p.as_array())
-            .map(|p| p.iter().map(|e| pane_gefiltert(&name, e)).collect())
-            .unwrap_or_default();
+            .map_or_default(|p| p.iter().map(|e| pane_gefiltert(&name, e)).collect());
 
         // `pane_liste` und nicht `fenster_panes`: Daneben steht `panes` als
         // ZAHL, und „fenster_panes" liest sich wie „Panes je Fenster" — eine
@@ -3711,8 +3712,7 @@ fn imkr_mit_frist(args: &[String], frist: Duration) -> (Option<i32>, Vec<u8>, bo
 fn jetzt() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn uhrzeit(unix: i64) -> String {

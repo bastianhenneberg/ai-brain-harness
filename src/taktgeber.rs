@@ -174,7 +174,7 @@ fn einrichten(takt: &str) -> Result<(), String> {
     // Lücke, gegen die Dauerauftraege gebaut sind.
     match lingering() {
         Some(true) => {
-            println!("  Lingering is on — the scheduler runs even without a logged-in session.")
+            println!("  Lingering is on — the scheduler runs even without a logged-in session.");
         }
         Some(false) => {
             println!("  \x1b[33mLingering is OFF.\x1b[0m The scheduler then only runs while");
@@ -294,9 +294,7 @@ pub struct TaktgeberKurz {
 /// und sie werden vom Einrichter immer gemeinsam gesetzt. Wer es getrennt
 /// braucht, ruft `taktgeber`.
 pub fn kurzstand() -> TaktgeberKurz {
-    let eingerichtet = unit_verzeichnis()
-        .map(|v| v.join(TIMER).exists())
-        .unwrap_or(false);
+    let eingerichtet = unit_verzeichnis().is_ok_and(|v| v.join(TIMER).exists());
 
     if !eingerichtet {
         return TaktgeberKurz {

@@ -61,13 +61,12 @@ impl Auswahl {
         let slugs = stand
             .get("slugs")
             .and_then(|s| s.as_array())
-            .map(|a| {
+            .map_or_default(|a| {
                 a.iter()
                     .filter_map(|v| v.as_str())
                     .map(str::to_string)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         let Some(items) = stand.get("items").and_then(|i| i.as_array()) else {
             return Auswahl {
@@ -144,8 +143,7 @@ pub fn ausdruecklich_gewaehlt(connection: &Connection, token: &str) -> Result<Au
 fn ist_mcp_schluessel(schluessel: &str) -> bool {
     schluessel
         .split_once('/')
-        .map(|(typ, _)| typ == TYP_MCP)
-        .unwrap_or(false)
+        .is_some_and(|(typ, _)| typ == TYP_MCP)
 }
 
 /// Die Liste, die gespeichert wird. Im Modus „alles" nur die MCP-Server —
@@ -522,7 +520,7 @@ fn katalog_lesen(stand: &serde_json::Value) -> Vec<Eintrag> {
     stand
         .get("catalogue")
         .and_then(|c| c.as_array())
-        .map(|a| {
+        .map_or_default(|a| {
             a.iter()
                 .map(|e| Eintrag {
                     slug: e
@@ -544,7 +542,6 @@ fn katalog_lesen(stand: &serde_json::Value) -> Vec<Eintrag> {
                 .filter(|e| !e.slug.is_empty())
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 fn zeigen(geraet: &str, modus: &str, gewaehlt: &BTreeSet<String>, katalog: &[Eintrag]) {
@@ -605,7 +602,10 @@ fn speichern(
         }),
     )?;
 
-    let anzahl = ergebnis.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
+    let anzahl = ergebnis
+        .get("count")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
 
     println!();
     if modus == MODUS_ALLES {

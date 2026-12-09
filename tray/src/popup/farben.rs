@@ -148,7 +148,7 @@ impl Farbe {
                 zahl(0)?,
                 zahl(2)?,
                 zahl(4)?,
-                zahl(6)? as f32 / 255.0,
+                f32::from(zahl(6)?) / 255.0,
             )),
             _ => None,
         }
@@ -306,8 +306,7 @@ impl Stil {
         let basis = werte
             .zahl("font", "base-size")
             .filter(|v| v.is_finite())
-            .map(|v| v.max(1.0))
-            .unwrap_or(12.0);
+            .map_or(12.0, |v| v.max(1.0));
 
         let schrift_faktor = basis / 12.0;
 
@@ -325,8 +324,7 @@ impl Stil {
         stil.schriftgrad = werte
             .zahl("font", "body-small")
             .filter(|v| v.is_finite() && *v > 0.0)
-            .map(f32::round)
-            .unwrap_or_else(|| font_px(0.917));
+            .map_or_else(|| font_px(0.917), f32::round);
 
         stil.zeilenhoehe = space(30.0);
         stil.infohoehe = space(22.0);

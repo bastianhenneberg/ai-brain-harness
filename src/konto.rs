@@ -102,7 +102,7 @@ pub fn angemeldet(umgebung: &BTreeMap<String, String>) -> bool {
 ///
 /// `CLAUDE_CONFIG_DIR`, sonst `~/.claude`. Oeffentlich, weil auch das
 /// Gedaechtnis diesen Ort braucht — Claude Code fuehrt es unter
-/// `<ordner>/projects/<pfad>/memory/`. Siehe {@link crate::erinnerungen::gedaechtnis_pfad}.
+/// `<ordner>/projects/<pfad>/memory/`. Siehe {@link `crate::erinnerungen::gedaechtnis_pfad`}.
 pub fn konfigurationsordner(umgebung: &BTreeMap<String, String>) -> Option<String> {
     if let Some(pfad) = umgebung
         .get("CLAUDE_CONFIG_DIR")
@@ -188,8 +188,7 @@ pub fn kette(umgebung: &mut BTreeMap<String, String>) -> (Quelle, Option<String>
         .get("CLAUDE_CONFIG_DIR")
         .cloned()
         .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok())
-        .map(|p| p.contains("/accounts/"))
-        .unwrap_or(false);
+        .is_some_and(|p| p.contains("/accounts/"));
 
     if aus_imkr && angemeldet(umgebung) {
         return (Quelle::Imkr, None);

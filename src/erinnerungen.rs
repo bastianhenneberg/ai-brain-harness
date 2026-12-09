@@ -52,7 +52,7 @@ struct Antwort {
 /// ## Warum hier `CLAUDE_CONFIG_DIR` gilt — und bei der MCP-Datei nicht
 ///
 /// Der Unterschied sieht nach Inkonsequenz aus und ist keine:
-/// {@link crate::config::claude_config_path} nimmt bewusst **immer**
+/// {@link `crate::config::claude_config_path`} nimmt bewusst **immer**
 /// `~/.claude.json`, weil `imkr account sync` die `mcpServers`-Struktur eines
 /// Kontos bei jedem Abgleich durch die aus `~/.claude.json` ERSETZT — ein
 /// Eintrag, den nur das Konto kennt, waere still wieder weg. Das Gedaechtnis
@@ -85,7 +85,7 @@ pub fn gedaechtnis_pfad(verzeichnis: &Path) -> Option<PathBuf> {
     Some(gedaechtnis_pfad_in(Path::new(&ordner), verzeichnis))
 }
 
-/// Der reine Teil von {@link gedaechtnis_pfad}: Ordner plus Claudes Regel.
+/// Der reine Teil von {@link `gedaechtnis_pfad}`: Ordner plus Claudes Regel.
 ///
 /// Eigene Funktion, damit die Regel ohne Umgebungsvariablen pruefbar ist.
 /// Rust laesst Tests im selben Prozess nebenlaeufig laufen, und `HOME` oder

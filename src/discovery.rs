@@ -49,7 +49,7 @@ pub struct Companion {
 }
 
 /// Nimmt entgegen, was ein Mensch tippt („brain.example.com",
-/// „https://brain.example.com", mit oder ohne Schrägstrich am Ende) und macht
+/// „<https://brain.example.com>", mit oder ohne Schrägstrich am Ende) und macht
 /// eine brauchbare Basis-URL daraus.
 pub fn normalize_domain(input: &str) -> String {
     let trimmed = input.trim().trim_end_matches('/');

@@ -247,7 +247,7 @@ fn gelesen(args: &[String]) -> Result<(), String> {
             g.id,
             g.art.as_deref().unwrap_or("?"),
             g.sitzung.as_deref().unwrap_or("?"),
-            g.pane.map(|p| p.to_string()).unwrap_or("?".into()),
+            g.pane.map_or("?".into(), |p| p.to_string()),
             // Grösser als eins heisst: schon einmal geholt, nie bestätigt.
             if g.abholungen > 1 {
                 format!(" (fetched {} times)", g.abholungen)

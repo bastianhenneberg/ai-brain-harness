@@ -344,10 +344,7 @@ fn lage_text(status: &Status, an: bool) -> (Option<String>, bool, bool) {
 /// Platz. Fällt nichts ab, bleibt die Adresse, wie sie ist — lieber zu viel
 /// zeigen als nichts.
 fn rechnername(basis: &str) -> String {
-    let ohne_schema = basis
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(basis);
+    let ohne_schema = basis.split_once("://").map_or(basis, |(_, rest)| rest);
 
     let host = ohne_schema.split('/').next().unwrap_or(ohne_schema).trim();
 

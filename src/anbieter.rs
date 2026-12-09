@@ -5,7 +5,7 @@
 //!
 //! | Form        | Weg                       | Deckt ab                          |
 //! |-------------|---------------------------|-----------------------------------|
-//! | `openai`    | `/v1/chat/completions`    | OpenRouter, Ollama, vLLM, Groq, … |
+//! | `openai`    | `/v1/chat/completions`    | `OpenRouter`, Ollama, vLLM, Groq, … |
 //! | `anthropic` | `/v1/messages`            | Anthropic mit API-Schluessel      |
 //!
 //! Ollama hat zwar einen **eigenen** Weg (`/api/chat`) mit eigenem
@@ -145,8 +145,10 @@ impl Anbieter {
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            werkzeuge: Werkzeugfaehig::lesen(wert.get("werkzeuge").and_then(|v| v.as_bool())),
-            kontext: wert.get("kontext").and_then(|v| v.as_u64()),
+            werkzeuge: Werkzeugfaehig::lesen(
+                wert.get("werkzeuge").and_then(serde_json::Value::as_bool),
+            ),
+            kontext: wert.get("kontext").and_then(serde_json::Value::as_u64),
         })
     }
 
@@ -502,7 +504,7 @@ fn antwort_openai(roh: &serde_json::Value) -> Result<Antwort, String> {
     let griffe = nachricht
         .get("tool_calls")
         .and_then(|g| g.as_array())
-        .map(|liste| {
+        .map_or_default(|liste| {
             liste
                 .iter()
                 .enumerate()
@@ -513,15 +515,13 @@ fn antwort_openai(roh: &serde_json::Value) -> Result<Antwort, String> {
                         id: g
                             .get("id")
                             .and_then(|i| i.as_str())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| format!("griff_{nr}")),
+                            .map_or_else(|| format!("griff_{nr}"), str::to_string),
                         name,
                         argumente: argumente_lesen(g.pointer("/function/arguments")),
                     })
                 })
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     Ok(Antwort {
         text,
@@ -675,26 +675,25 @@ impl Ablage {
 
     /// Der Anbieter fuer diesen Lauf — benannt oder der Standard.
     pub fn waehlen(&self, wunsch: Option<&str>) -> Result<&Anbieter, String> {
-        match wunsch {
-            Some(name) => self.finden(name).ok_or_else(|| {
+        if let Some(name) = wunsch {
+            self.finden(name).ok_or_else(|| {
                 format!(
                     "Provider '{name}' is not registered. Registered: {}",
                     self.namen()
                 )
-            }),
-            None => {
-                let standard = self.standard.as_deref().ok_or_else(|| {
-                    "No default provider set. Set one with 'ai-brain-harness loop --default <name>'."
-                        .to_string()
-                })?;
+            })
+        } else {
+            let standard = self.standard.as_deref().ok_or_else(|| {
+                "No default provider set. Set one with 'ai-brain-harness loop --default <name>'."
+                    .to_string()
+            })?;
 
-                self.finden(standard).ok_or_else(|| {
-                    format!(
-                        "The default provider '{standard}' is not registered. Registered: {}",
-                        self.namen()
-                    )
-                })
-            }
+            self.finden(standard).ok_or_else(|| {
+                format!(
+                    "The default provider '{standard}' is not registered. Registered: {}",
+                    self.namen()
+                )
+            })
         }
     }
 

@@ -39,7 +39,7 @@ pub struct Bild {
 
 impl Bild {
     /// Dasselbe Bild als ARGB32 in Netzwerk-Byte-Reihenfolge — so will es
-    /// StatusNotifierItem.
+    /// `StatusNotifierItem`.
     pub fn argb(&self) -> Vec<u8> {
         let mut aus = Vec::with_capacity(self.rgba.len());
 
@@ -84,9 +84,9 @@ pub fn zeichnen(farbe: Farbe, gefuellt: bool, kante: u32) -> Bild {
 
                     let (pr, pg, pb, pa) = schicht(r, (fr, fg, fb), gefuellt);
 
-                    summe[0] += pr as f32 * pa;
-                    summe[1] += pg as f32 * pa;
-                    summe[2] += pb as f32 * pa;
+                    summe[0] += f32::from(pr) * pa;
+                    summe[1] += f32::from(pg) * pa;
+                    summe[2] += f32::from(pb) * pa;
                     alpha += pa;
                 }
             }

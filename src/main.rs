@@ -266,7 +266,7 @@ fn main() -> ExitCode {
         Some("freigabe") => freigabe::verwalten(&args[1..]),
         // Die Maske ist der Normalfall; `--durchreichen` gibt das Terminal
         // wie fruehr direkt an das Werkzeug ab.
-        Some("chat") | Some("maske") => {
+        Some("chat" | "maske") => {
             if args[1..].iter().any(|a| a == "--durchreichen") {
                 chat::starten(&args[1..])
             } else {
@@ -292,9 +292,9 @@ fn main() -> ExitCode {
         Some("logs") => register::protokoll_zeigen(&args[1..]),
         Some("stop") => register::stoppen(&args[1..]),
         Some("status") => stand::zeigen(&args[1..]),
-        Some("configure") | Some("configure-claude") => configure_tools(),
+        Some("configure" | "configure-claude") => configure_tools(),
         Some("disconnect") => config::disconnect(),
-        Some("--help") | Some("-h") | Some("help") | None => {
+        Some("--help" | "-h" | "help") | None => {
             print!("{USAGE}");
             return ExitCode::SUCCESS;
         }

@@ -569,7 +569,7 @@ impl Aufbau {
                 let t = kuerzen(t, platz, schrift);
 
                 schrift.schreiben(&t, text_x, grundlinie, |x, y, d| {
-                    mischen(puffer, breite, hoehe, x, y, farbe, d as f32 / 255.0);
+                    mischen(puffer, breite, hoehe, x, y, farbe, f32::from(d) / 255.0);
                 });
             }
 
@@ -598,7 +598,7 @@ impl Aufbau {
                     let x = mitte_x - schrift.breite(&zeichen) / 2.0;
 
                     schrift.schreiben(&zeichen, x, grundlinie, |px, py, d| {
-                        mischen(puffer, breite, hoehe, px, py, farbe, d as f32 / 255.0);
+                        mischen(puffer, breite, hoehe, px, py, farbe, f32::from(d) / 255.0);
                     });
                 } else {
                     haken(
@@ -814,9 +814,9 @@ fn mischen(
 
     let rest = 1.0 - a;
     let neu_a = a + alt_a * rest;
-    let neu_r = (farbe.r as f32 / 255.0) * a + alt_r * rest;
-    let neu_g = (farbe.g as f32 / 255.0) * a + alt_g * rest;
-    let neu_b = (farbe.b as f32 / 255.0) * a + alt_b * rest;
+    let neu_r = (f32::from(farbe.r) / 255.0) * a + alt_r * rest;
+    let neu_g = (f32::from(farbe.g) / 255.0) * a + alt_g * rest;
+    let neu_b = (f32::from(farbe.b) / 255.0) * a + alt_b * rest;
 
     let acht = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
 

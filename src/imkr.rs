@@ -31,8 +31,7 @@ pub fn verfuegbar() -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// Die Sitzung, in der dieses Programm läuft — falls es in imkr läuft.
@@ -151,8 +150,7 @@ pub fn zustand_aus_json(json: &str, adresse: &str) -> PaneZustand {
             return eintrag
                 .get("state")
                 .and_then(|s| s.as_str())
-                .map(zustand_aus_wort)
-                .unwrap_or(PaneZustand::Weg);
+                .map_or(PaneZustand::Weg, zustand_aus_wort);
         }
     }
 

@@ -120,7 +120,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
             return None;
         }
 
-        puffer = (puffer << 6) | v as u32;
+        puffer = (puffer << 6) | u32::from(v);
         bits += 6;
 
         if bits >= 8 {
@@ -407,8 +407,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // Typgenau: Ein gleichnamiger Skill wählt den Server nicht mit.
         let ausdruecklich = gewaehlt
             .as_ref()
-            .map(|g| g.enthaelt("mcp", &item.slug))
-            .unwrap_or(false);
+            .is_some_and(|g| g.enthaelt("mcp", &item.slug));
 
         if !ausdruecklich {
             mcp_nicht_gewaehlt.push(item.clone());
@@ -429,9 +428,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
         let key = format!("mcp/{}", item.slug);
         let bekannt = state.items.get(&key);
-        let fern_gleich = bekannt
-            .map(|b| b.remote_checksum == item.checksum)
-            .unwrap_or(false);
+        let fern_gleich = bekannt.is_some_and(|b| b.remote_checksum == item.checksum);
 
         let mut orte: Vec<McpOrt> = Vec::new();
 
@@ -764,25 +761,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 continue;
             }
 
-            let ergebnis = match &ort.pfad {
-                Some(pfad) => mcp_eintraege::claude_schreiben(
+            let ergebnis = if let Some(pfad) = &ort.pfad {
+                mcp_eintraege::claude_schreiben(
                     pfad,
                     &plan.item.slug,
                     Some(&ort.gewuenscht),
                     &mut gesichert,
-                ),
-                None => {
-                    // Codex hat keine Datei, die wir sichern koennten — die
-                    // alte Angabe wird deshalb daneben abgelegt.
-                    if let Some(alt) = &ort.vorhanden {
-                        mcp_sicherung_ablegen(&plan.item.slug, alt)?;
-                    }
-                    mcp_eintraege::codex_schreiben(
-                        &plan.item.slug,
-                        &plan.definition,
-                        browser.as_deref(),
-                    )
+                )
+            } else {
+                // Codex hat keine Datei, die wir sichern koennten — die
+                // alte Angabe wird deshalb daneben abgelegt.
+                if let Some(alt) = &ort.vorhanden {
+                    mcp_sicherung_ablegen(&plan.item.slug, alt)?;
                 }
+                mcp_eintraege::codex_schreiben(
+                    &plan.item.slug,
+                    &plan.definition,
+                    browser.as_deref(),
+                )
             };
 
             match ergebnis {
@@ -863,11 +859,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
             // Was hier geaendert wurde, bleibt im Stand — sonst gilt es beim
             // naechsten Lauf als fremd, obwohl der Harness es einmal schrieb.
-            let leer = state
-                .items
-                .get(key)
-                .map(|b| b.orte.is_empty())
-                .unwrap_or(true);
+            let leer = state.items.get(key).is_none_or(|b| b.orte.is_empty());
 
             if alle_weg && leer {
                 state.items.remove(key);
@@ -1115,8 +1107,7 @@ fn entscheiden_mcp(plan: &McpPlan, strittig: &[&McpOrt]) -> Result<bool, String>
                         "    here     : {}",
                         ort.vorhanden
                             .as_ref()
-                            .map(|v| v.to_string())
-                            .unwrap_or_else(|| "—".to_string())
+                            .map_or_else(|| "—".to_string(), std::string::ToString::to_string)
                     );
                     println!("    instance : {}", ort.gewuenscht);
                 }
@@ -1254,7 +1245,7 @@ fn report(plan: &[(ManifestItem, Verdict, PathBuf)]) {
 
 /// Holt einen Eintrag über MCP.
 ///
-/// **Nur noch dieser Weg** — siehe {@link fetch_manifest}. Der Rückfall auf
+/// **Nur noch dieser Weg** — siehe {@link `fetch_manifest`}. Der Rückfall auf
 /// `GET /api/v1/repository/items/{kind}/{slug}` ist am 14.10.2026 entfallen.
 fn fetch_item_ueber(
     connection: &Connection,

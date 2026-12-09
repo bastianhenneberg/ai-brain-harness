@@ -109,7 +109,7 @@ fn schalter_pfad() -> Result<PathBuf, String> {
 /// Nachsehen sofort, woran es liegt, und `verbrauch aus` lässt sich ohne
 /// JSON-Bearbeitung rückgängig machen.
 pub fn eingeschaltet() -> bool {
-    schalter_pfad().map(|p| !p.exists()).unwrap_or(true)
+    schalter_pfad().map_or(true, |p| !p.exists())
 }
 
 fn hinweis_pfad() -> Result<PathBuf, String> {
@@ -299,12 +299,11 @@ fn claude_lesen(pfad: &Path, mit_posten: bool) -> Option<Sitzung> {
         let zeit = satz
             .get("timestamp")
             .and_then(|v| v.as_str())
-            .map(sekunde)
-            .unwrap_or_default();
+            .map_or_default(sekunde);
 
         // Die Zugdauer steht in eigenen Saetzen, nicht am `usage`.
         if satz.get("subtype").and_then(|v| v.as_str()) == Some("turn_duration") {
-            if let Some(ms) = satz.get("durationMs").and_then(|v| v.as_u64()) {
+            if let Some(ms) = satz.get("durationMs").and_then(serde_json::Value::as_u64) {
                 s.dauer_ms = Some(s.dauer_ms.unwrap_or(0) + ms);
                 if mit_posten {
                     s.posten.push(Posten {
@@ -328,7 +327,7 @@ fn claude_lesen(pfad: &Path, mit_posten: bool) -> Option<Sitzung> {
             continue;
         };
 
-        let zahl = |name: &str| u.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        let zahl = |name: &str| u.get(name).and_then(serde_json::Value::as_u64).unwrap_or(0);
 
         let frisch = zahl("input_tokens");
         let schreiben = zahl("cache_creation_input_tokens");
@@ -454,7 +453,9 @@ fn codex_lesen(pfad: &Path, mit_posten: bool) -> Option<Sitzung> {
                 }
 
                 let lies = |wo: &serde_json::Value, name: &str| -> u64 {
-                    wo.get(name).and_then(|v| v.as_u64()).unwrap_or(0)
+                    wo.get(name)
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
                 };
 
                 if let Some(zug) = p.get("turn_token_usage") {
@@ -473,8 +474,7 @@ fn codex_lesen(pfad: &Path, mit_posten: bool) -> Option<Sitzung> {
                             zeit: satz
                                 .get("timestamp")
                                 .and_then(|v| v.as_str())
-                                .map(sekunde)
-                                .unwrap_or_default(),
+                                .map_or_default(sekunde),
                             ein: roh.saturating_sub(gecacht)
                                 + lies(zug, "cache_write_input_tokens"),
                             aus: lies(zug, "output_tokens"),
@@ -574,7 +574,7 @@ fn konten_pfad() -> Result<PathBuf, String> {
 /// Der Merkzettel loest das, ohne zu raten: Jede Zeile stammt aus einer
 /// MESSUNG — entweder aus dem Hook (dort ist `CLAUDE_CONFIG_DIR` die Wahrheit
 /// ueber DIESE Sitzung) oder aus den Kontoordnern selbst
-/// ({@link konten_aus_kontoordnern}).
+/// ({@link `konten_aus_kontoordnern`}).
 ///
 /// Dass der Merkzettel bleibt, ist der halbe Zweck: `lastSessionId` kennt je
 /// Projekt nur die JUENGSTE Sitzung. Was heute dort steht, ist morgen
@@ -620,7 +620,7 @@ fn kontoordner(heim: &Path) -> Vec<PathBuf> {
 
     if let Ok(eintraege) = std::fs::read_dir(&imkr) {
         let mut weitere: Vec<PathBuf> = eintraege
-            .filter_map(|e| e.ok())
+            .filter_map(std::result::Result::ok)
             .map(|e| e.path())
             .filter(|p| p.is_dir())
             .collect();
@@ -896,7 +896,7 @@ fn nutzlast_mit(s: &Sitzung, konto: Option<&str>, imkr: Option<&ImkrSitzung>) ->
         _ => None,
     };
     let s = mit_posten.as_ref().unwrap_or(s);
-    let teile = imkr.map(|i| abschnitte(s, i)).unwrap_or_default();
+    let teile = imkr.map_or_default(|i| abschnitte(s, i));
 
     if teile.is_empty() {
         setzen("konto", konto.map(str::to_string).into());
@@ -1080,8 +1080,8 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         Some("an") => einschalten(),
         Some("stand") => stand_zeigen(),
         Some("hook") => match args.get(1).map(String::as_str) {
-            Some("ein") | Some("einrichten") => hook_einrichten(),
-            Some("aus") | Some("entfernen") => hook_entfernen(),
+            Some("ein" | "einrichten") => hook_einrichten(),
+            Some("aus" | "entfernen") => hook_entfernen(),
             _ => {
                 println!("usage hook install — register the SessionEnd hook");
                 println!("usage hook remove  — remove it again");
@@ -1172,7 +1172,7 @@ fn grenze(args: &[String]) -> usize {
 /// **Nachtrag vom 29.10.2026:** Hier stand bis dahin nur der Satz oben, und er
 /// liest sich wie „nachholend gibt es nie ein Konto". Das gilt fuer DIESE
 /// Funktion weiter, aber nicht mehr fuer die Meldung: Ein nachholender Lauf
-/// holt das Konto jeder Sitzung einzeln aus {@link konten_laden}. Was hier
+/// holt das Konto jeder Sitzung einzeln aus {@link `konten_laden`}. Was hier
 /// `None` liefert, ist also nicht das Ende der Zuordnung, sondern ihr Anfang —
 /// der Merkzettel entscheidet danach, und auch er raet nicht.
 fn konto(args: &[String], gemeinte: Option<&str>) -> Option<String> {
@@ -1283,8 +1283,7 @@ fn zeigen(args: &[String]) -> Result<(), String> {
             s.cache,
             s.dauer_ms
                 .filter(|d| *d > 0)
-                .map(|d| format!("  {:.1} h", d as f64 / 3_600_000.0))
-                .unwrap_or_default()
+                .map_or_default(|d| format!("  {:.1} h", d as f64 / 3_600_000.0))
         );
     }
 

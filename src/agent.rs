@@ -6,7 +6,7 @@
 //!
 //! 1. Der Claude Agent SDK *ist* Claude Code als Bibliothek — eine eigene
 //!    Schleife brächte bei Claude nichts, was es nicht schon gibt.
-//! 2. Für Codex, Ollama und OpenRouter löst sie gar nichts. NanoClaw braucht
+//! 2. Für Codex, Ollama und `OpenRouter` löst sie gar nichts. `NanoClaw` braucht
 //!    heute **zwei** Mechanismen (SDK für Claude, codex-CLI für Codex); mieten
 //!    ergibt **einen** für alle.
 //!
@@ -35,7 +35,7 @@ use crate::register::{self, NeuerLauf};
 ///
 /// Wird `claude` aus einer laufenden Claude-Code-Sitzung gestartet, hält es sich
 /// für ein Kind davon: „Transcript saving is off — inherited
-/// CLAUDE_CODE_CHILD_SESSION marker". Dieselbe Falle hat imkr bei seinem
+/// `CLAUDE_CODE_CHILD_SESSION` marker". Dieselbe Falle hat imkr bei seinem
 /// Server-Daemon getroffen (v0.9.6). Ein langlebiger Prozess, den ein Agent
 /// starten kann, darf dessen Sitzungsumgebung nicht weitergeben.
 const FREMDE_SITZUNGSVARIABLEN: &[&str] = &[
@@ -211,7 +211,7 @@ impl Modell {
             // Interaktives codex setzt die Sitzung über `codex resume`; das ist
             // ein anderer Aufruf und hier bewusst nicht gebaut, statt einen
             // Schalter zu erfinden.
-            (Modell::Codex, Sitzungswahl::Letzte) | (Modell::Codex, Sitzungswahl::Bestimmte(_)) => {
+            (Modell::Codex, Sitzungswahl::Letzte | Sitzungswahl::Bestimmte(_)) => {
                 return Err(
                     "Continuing in a pane works only with `--model claude`; for codex \
                             the interactive way is `codex resume`, and it is not \
@@ -571,8 +571,7 @@ fn ist_git_verzeichnis(verzeichnis: &Path) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        .is_ok_and(|s| s.success())
 }
 
 /// Hat Claude Code dieses Verzeichnis schon als vertrauenswürdig vermerkt?
@@ -774,8 +773,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             "Timeout      : {}",
             auftrag
                 .zeitgrenze
-                .map(|g| format!("{} s", g.as_secs()))
-                .unwrap_or_else(|| "none".to_string())
+                .map_or_else(|| "none".to_string(), |g| format!("{} s", g.as_secs()))
         );
         println!();
         println!("--- Preamble ---");
@@ -936,7 +934,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
                 let _ = register::herzschlag(&lauf.id);
             }
             Tat::Abbrechen => {
-                let grenze = auftrag.zeitgrenze.map(|g| g.as_secs()).unwrap_or(0);
+                let grenze = auftrag.zeitgrenze.map_or(0, |g| g.as_secs());
                 eprintln!("\nTimeout of {grenze} s reached — the run is stopped.");
 
                 // Erst freundlich, dann hart: Ein Agent soll seine Sitzung noch
@@ -979,7 +977,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
                 raus,
                 "\nRun {} finished{}.",
                 lauf.id,
-                code.map(|c| format!(" (code {c})")).unwrap_or_default()
+                code.map_or_default(|c| format!(" (code {c})"))
             );
 
             if let Some(grund) = abgebrochen {
@@ -991,7 +989,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             } else {
                 Err(format!(
                     "The run ended with code {}. Log: ai-brain-harness logs {}",
-                    code.map(|c| c.to_string()).unwrap_or_else(|| "?".into()),
+                    code.map_or_else(|| "?".into(), |c| c.to_string()),
                     lauf.id
                 ))
             }

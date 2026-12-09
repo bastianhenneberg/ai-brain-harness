@@ -3,7 +3,7 @@
 //! **Warum ueberhaupt.** Bis hierhin mietet der Harness fremde Loops: `claude`
 //! und `codex`. Das heisst, er kann nur, was die koennen, und wer ihn benutzen
 //! will, muss erst die Befehlszeile eines Wettbewerbers installieren. Fuer
-//! OpenRouter, Ollama und alles OpenAI-kompatible gibt es gar keinen Mietweg.
+//! `OpenRouter`, Ollama und alles OpenAI-kompatible gibt es gar keinen Mietweg.
 //!
 //! **Was er bewusst NICHT ist.** Kein Ersatz fuer `claude`. Kompaktierung,
 //! Unteragenten, Hooks und der Plan-Modus bleiben dort, und `--durchreichen`
@@ -664,8 +664,7 @@ fn liste_zeigen() -> Result<(), String> {
             "    Key    : {}",
             a.schluessel_variable
                 .as_deref()
-                .map(|v| format!("${v}"))
-                .unwrap_or_else(|| "no key needed".to_string())
+                .map_or_else(|| "no key needed".to_string(), |v| format!("${v}"))
         );
         println!("    {}", a.werkzeuge.zeichen());
 
@@ -714,15 +713,12 @@ fn eintragen(args: &[String]) -> Result<(), String> {
         kontext: None,
     };
 
-    match ablage.anbieter.iter_mut().find(|a| a.name == name) {
-        Some(alt) => {
-            println!("Provider '{name}' overwritten.");
-            *alt = neu;
-        }
-        None => {
-            println!("Provider '{name}' registered.");
-            ablage.anbieter.push(neu);
-        }
+    if let Some(alt) = ablage.anbieter.iter_mut().find(|a| a.name == name) {
+        println!("Provider '{name}' overwritten.");
+        *alt = neu;
+    } else {
+        println!("Provider '{name}' registered.");
+        ablage.anbieter.push(neu);
     }
 
     if ablage.standard.is_none() {
@@ -789,7 +785,7 @@ fn messung_fahren(args: &[String]) -> Result<(), String> {
                          without saying so."
                     ),
                     None => {
-                        println!("      Context window: no cap found at {KONTEXTPROBE} tokens.")
+                        println!("      Context window: no cap found at {KONTEXTPROBE} tokens.");
                     }
                 }
 

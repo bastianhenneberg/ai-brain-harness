@@ -181,7 +181,7 @@ fn abgleichen(args: &[String]) -> Result<(), String> {
     for (pfad, datei) in dateien(&ordner) {
         hier.insert(pfad.clone());
 
-        let groesse = std::fs::metadata(&datei).map(|m| m.len()).unwrap_or(0);
+        let groesse = std::fs::metadata(&datei).map_or(0, |m| m.len());
 
         if groesse > GRENZE_BYTES {
             uebersprungen.push(format!(
@@ -208,12 +208,12 @@ fn abgleichen(args: &[String]) -> Result<(), String> {
             Ok(text) => {
                 nutzlast["inhalt_base64"] = serde_json::json!(
                     base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
-                )
+                );
             }
             Err(e) => {
                 nutzlast["inhalt_base64"] = serde_json::json!(
                     base64::engine::general_purpose::STANDARD.encode(e.as_bytes())
-                )
+                );
             }
         }
 
@@ -292,9 +292,7 @@ fn holen(args: &[String]) -> Result<(), String> {
     let (rechner, name, ordner) = adresse(args, true)?;
     let ordner = ordner.unwrap_or_default();
 
-    let leer = std::fs::read_dir(&ordner)
-        .map(|mut d| d.next().is_none())
-        .unwrap_or(true);
+    let leer = std::fs::read_dir(&ordner).map_or(true, |mut d| d.next().is_none());
 
     if !leer {
         return Err(format!(

@@ -379,12 +379,11 @@ fn dienste(args: &serde_json::Value) -> Result<String, String> {
     let namen: Vec<String> = args
         .get("dienste")
         .and_then(|d| d.as_array())
-        .map(|a| {
+        .map_or_default(|a| {
             a.iter()
                 .filter_map(|w| w.as_str().map(str::to_string))
                 .collect()
-        })
-        .unwrap_or_default();
+        });
 
     if namen.is_empty() {
         let aus = fahren(
@@ -573,7 +572,7 @@ fn befehl_fahren(args: &serde_json::Value) -> Result<String, String> {
 
     let frist = args
         .get("frist")
-        .and_then(|f| f.as_u64())
+        .and_then(serde_json::Value::as_u64)
         .unwrap_or(60)
         .clamp(1, 600);
 
@@ -594,7 +593,7 @@ fn bildschirmfoto() -> Result<String, String> {
 
     fahren("grim", &[&ziel], None, 30)?;
 
-    let groesse = std::fs::metadata(&ziel).map(|m| m.len()).unwrap_or(0);
+    let groesse = std::fs::metadata(&ziel).map_or(0, |m| m.len());
 
     if groesse == 0 {
         return Err(format!(
@@ -813,8 +812,7 @@ fn fahren(
         ausgabe
             .status
             .code()
-            .map(|c| c.to_string())
-            .unwrap_or_else(|| "signal".to_string()),
+            .map_or_else(|| "signal".to_string(), |c| c.to_string()),
         if err.trim().is_empty() { "" } else { ":\n" },
         err.trim()
     ))

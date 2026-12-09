@@ -458,12 +458,12 @@ fn kurz(grund: &str) -> String {
 /// „Eintrag „ai-brain" angelegt", und zwar bei jedem Lauf: Codex und `pi`
 /// ersetzen einen vorhandenen Eintrag stillschweigend, also war die Zeile beim
 /// zweiten Lauf eine Behauptung über etwas, das nicht geschehen war. Siehe
-/// {@link config::Eintragsstand}.
+/// {@link `config::Eintragsstand`}.
 fn melden(spalte: &str, ergebnis: Result<Option<config::Eintragsstand>, String>) -> String {
     match ergebnis {
         Ok(Some(stand)) => {
             println!("{spalte}: {}", stand.wort());
-            stand.kurz().to_string()
+            stand.kurz().clone()
         }
         Ok(None) => {
             println!("{spalte}: not installed, skipped");
@@ -478,10 +478,7 @@ fn melden(spalte: &str, ergebnis: Result<Option<config::Eintragsstand>, String>)
 
 /// Schritt 5. Die zwei Fragen, die ausdrücklich gewollt sind — und nur die.
 fn leitung_und_leiste(wunsch: &Wunsch, bericht: &mut Bericht) {
-    bericht.leitung = if !wunsch.dienst {
-        println!("Relay service: skipped as asked.");
-        "not set up (--no-service)".to_string()
-    } else {
+    bericht.leitung = if wunsch.dienst {
         println!("The live relay lets AI Brain see this machine's windows —");
         println!("but only while a channel there has shared it. Without that it");
         println!("stays off, and `relay off` switches it off at any time.");
@@ -496,15 +493,18 @@ fn leitung_und_leiste(wunsch: &Wunsch, bericht: &mut Bericht) {
             println!("Later:  ai-brain-harness relay autostart");
             "declined".to_string()
         }
+    } else {
+        println!("Relay service: skipped as asked.");
+        "not set up (--no-service)".to_string()
     };
 
     println!();
 
-    bericht.tray = if !wunsch.tray {
+    bericht.tray = if wunsch.tray {
+        tray_anbieten(wunsch.fragen)
+    } else {
         println!("Tray: skipped as asked.");
         "not set up (--no-tray)".to_string()
-    } else {
-        tray_anbieten(wunsch.fragen)
     };
 
     println!();

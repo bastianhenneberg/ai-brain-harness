@@ -13,7 +13,7 @@
 //! ## Ein Programm, drei Leisten (Stand 27.10.2026)
 //!
 //! Bis zum 27.10.2026 gab es den Tray nur für Linux, und in der Begründung
-//! stand: ksni spricht StatusNotifierItem über D-Bus, das gibt es unter macOS
+//! stand: ksni spricht `StatusNotifierItem` über D-Bus, das gibt es unter macOS
 //! und Windows nicht — ein Tray dort wäre ein **eigenes Programm**. Richtig
 //! war daran die Technik, falsch die Folgerung. Ein eigenes Programm wäre
 //! eine zweite Bedienung, die auseinanderläuft: andere Beschriftungen, andere
@@ -23,9 +23,9 @@
 //!
 //! | | Leiste | Kiste |
 //! |---|---|---|
-//! | Linux | StatusNotifierItem (D-Bus) | `ksni` |
-//! | macOS | NSStatusItem | `tray-icon` + `winit` |
-//! | Windows | Shell_NotifyIcon | `tray-icon` + `winit` |
+//! | Linux | `StatusNotifierItem` (D-Bus) | `ksni` |
+//! | macOS | `NSStatusItem` | `tray-icon` + `winit` |
+//! | Windows | `Shell_NotifyIcon` | `tray-icon` + `winit` |
 //!
 //! Was angezeigt wird (`ansicht`), was ein Klick tut (`kern`), wie das
 //! Symbol aussieht (`symbol`) und wie der Harness gefunden wird
@@ -131,7 +131,7 @@ fn main() {
         // `magick bild.ppm bild.png` macht daraus, was ein Mensch ansieht.
         #[cfg(target_os = "linux")]
         Some("--menue-bild") => popup::als_bild(args.get(1).map(String::as_str)),
-        Some("--help") | Some("-h") => {
+        Some("--help" | "-h") => {
             print!("{HILFE}");
             Ok(())
         }

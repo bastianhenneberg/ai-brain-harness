@@ -17,8 +17,7 @@ use crate::anbieter::{Griff, Nachricht};
 fn jetzt() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn ordner() -> Result<std::path::PathBuf, String> {
@@ -61,16 +60,18 @@ impl Sitzung {
                 Nachricht::Nutzer(text) => Some(text.clone()),
                 _ => None,
             })
-            .map(|t| {
-                let einzeilig = t.replace('\n', " ");
+            .map_or_else(
+                || "(no question)".to_string(),
+                |t| {
+                    let einzeilig = t.replace('\n', " ");
 
-                if einzeilig.chars().count() <= 60 {
-                    einzeilig
-                } else {
-                    einzeilig.chars().take(60).collect::<String>() + "…"
-                }
-            })
-            .unwrap_or_else(|| "(no question)".to_string())
+                    if einzeilig.chars().count() <= 60 {
+                        einzeilig
+                    } else {
+                        einzeilig.chars().take(60).collect::<String>() + "…"
+                    }
+                },
+            )
     }
 
     pub fn zuege(&self) -> usize {
@@ -116,7 +117,7 @@ fn nachricht_aus_json(wert: &serde_json::Value) -> Option<Nachricht> {
             griffe: wert
                 .get("griffe")
                 .and_then(|g| g.as_array())
-                .map(|liste| {
+                .map_or_default(|liste| {
                     liste
                         .iter()
                         .filter_map(|g| {
@@ -130,15 +131,14 @@ fn nachricht_aus_json(wert: &serde_json::Value) -> Option<Nachricht> {
                             })
                         })
                         .collect()
-                })
-                .unwrap_or_default(),
+                }),
         }),
         "ergebnis" => Some(Nachricht::Ergebnis {
             id: wert.get("id")?.as_str()?.to_string(),
             inhalt: wert.get("inhalt")?.as_str()?.to_string(),
             fehler: wert
                 .get("fehler")
-                .and_then(|f| f.as_bool())
+                .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
         }),
         // Eine unbekannte Rolle wird **uebersprungen**, nicht geraten. Ein
@@ -196,13 +196,18 @@ pub fn laden(kennung: &str) -> Result<Sitzung, String> {
             .and_then(|a| a.as_str())
             .unwrap_or_default()
             .to_string(),
-        angelegt: roh.get("angelegt").and_then(|a| a.as_u64()).unwrap_or(0),
-        beruehrt: roh.get("beruehrt").and_then(|a| a.as_u64()).unwrap_or(0),
+        angelegt: roh
+            .get("angelegt")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
+        beruehrt: roh
+            .get("beruehrt")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0),
         verlauf: roh
             .get("verlauf")
             .and_then(|v| v.as_array())
-            .map(|liste| liste.iter().filter_map(nachricht_aus_json).collect())
-            .unwrap_or_default(),
+            .map_or_default(|liste| liste.iter().filter_map(nachricht_aus_json).collect()),
     })
 }
 

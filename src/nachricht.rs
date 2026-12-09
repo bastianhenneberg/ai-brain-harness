@@ -259,14 +259,8 @@ fn abholen(args: &[String]) -> Result<(), String> {
             "#{} from {}{}{}",
             n.id,
             n.von_person.as_deref().unwrap_or("?"),
-            n.von
-                .as_deref()
-                .map(|v| format!(" ({v})"))
-                .unwrap_or_default(),
-            n.ziel
-                .as_deref()
-                .map(|z| format!(" → {z}"))
-                .unwrap_or_default()
+            n.von.as_deref().map_or_default(|v| format!(" ({v})")),
+            n.ziel.as_deref().map_or_default(|z| format!(" → {z}"))
         );
 
         println!("  {}", n.text.replace('\n', "\n  "));

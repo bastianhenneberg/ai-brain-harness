@@ -252,8 +252,7 @@ fn betreiber(wunsch: &Wunsch) -> Result<(String, String), String> {
 fn eigener_name() -> String {
     if let Ok(heim) = config::heimat() {
         let pfad = std::env::var("IMKR_CONFIG")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| heim.join(".config/imkr/config.toml"));
+            .map_or_else(|_| heim.join(".config/imkr/config.toml"), PathBuf::from);
 
         if let Ok(text) = std::fs::read_to_string(pfad) {
             if let Some(name) = imkr_name(&text) {
@@ -443,8 +442,7 @@ fn beenden(port: u16, was: &str) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
+        .is_ok_and(|s| s.success());
 
     let _ = merker(port, was).map(std::fs::remove_file);
 
@@ -529,8 +527,7 @@ fn schloss_aufraeumen(port: u16) {
     let eigener = gethostname::gethostname().to_string_lossy().to_string();
     let lebt = pid
         .parse::<u32>()
-        .map(|p| PathBuf::from(format!("/proc/{p}")).exists())
-        .unwrap_or(false);
+        .is_ok_and(|p| PathBuf::from(format!("/proc/{p}")).exists());
 
     if rechner != eigener || !lebt {
         for name in ["SingletonLock", "SingletonCookie", "SingletonSocket"] {
@@ -1211,7 +1208,7 @@ pub fn fuer_mcp(name: &str, argumente: &serde_json::Value) -> Option<Result<Stri
         nach: None,
         port: argumente
             .get("port")
-            .and_then(|v| v.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .and_then(|v| u16::try_from(v).ok())
             .unwrap_or(PORT_STANDARD),
         hier: false,

@@ -6,7 +6,7 @@
 //! ## Warum das Suchen mehr als `PATH` ist (Stand 27.10.2026)
 //!
 //! Der Tray startet beim Anmelden — aus einem `.desktop`-Eintrag, einem
-//! LaunchAgent oder dem Windows-Run-Key. Alle drei starten ihn **ohne**
+//! `LaunchAgent` oder dem Windows-Run-Key. Alle drei starten ihn **ohne**
 //! die Shell des Nutzers: `~/.local/bin` steht dort oft nicht im `PATH`,
 //! obwohl es im Terminal da ist. Der Tray wäre dann in der Leiste und fände
 //! sein eigenes Programm nicht — und zu sehen wäre „Harness antwortet

@@ -127,7 +127,10 @@ impl Verbindung {
 
         // Reverb nennt 30 s; ein Wert, der fehlt oder unsinnig klein ist, darf
         // keinen Ping-Sturm auslösen.
-        if let Some(sek) = daten.get("activity_timeout").and_then(|s| s.as_u64()) {
+        if let Some(sek) = daten
+            .get("activity_timeout")
+            .and_then(serde_json::Value::as_u64)
+        {
             verbindung.stille = Duration::from_secs(sek.clamp(10, 600));
         }
 

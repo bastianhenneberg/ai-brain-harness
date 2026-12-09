@@ -71,6 +71,7 @@ impl Eintrag<'_> {
 // Die Textbausteine (überall übersetzt, überall testbar)
 // ---------------------------------------------------------------------------
 
+#[must_use]
 pub fn desktop_eintrag(e: &Eintrag, programm: &str) -> String {
     format!(
         "[Desktop Entry]\n\
@@ -86,7 +87,7 @@ pub fn desktop_eintrag(e: &Eintrag, programm: &str) -> String {
     )
 }
 
-/// Der LaunchAgent für macOS.
+/// Der `LaunchAgent` für macOS.
 ///
 /// `RunAtLoad` ja, `KeepAlive` **nein** — und das gilt für beide Aufrufer,
 /// aus zwei verschiedenen Gründen:
@@ -100,6 +101,7 @@ pub fn desktop_eintrag(e: &Eintrag, programm: &str) -> String {
 ///
 /// Beim nächsten Anmelden sind beide wieder da, und das ist das Versprechen
 /// von Autostart.
+#[must_use]
 pub fn plist(e: &Eintrag, programm: &str) -> String {
     let mut argumente = format!("        <string>{programm}</string>\n");
 
@@ -312,7 +314,7 @@ fn entfernen(pfad: &std::path::Path) -> Result<(), String> {
     match std::fs::remove_file(pfad) {
         Ok(()) => println!("Autostart removed: {}", pfad.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            println!("No autostart set up.")
+            println!("No autostart set up.");
         }
         Err(e) => return Err(format!("{} cannot be deleted: {e}", pfad.display())),
     }

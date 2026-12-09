@@ -1,7 +1,7 @@
 //! Der Autostart des Trays — die Mechanismen liegen im geteilten Crate.
 //!
 //! Hier bleibt nur, WAS gestartet werden soll. Die drei Plattform-Wege
-//! (XDG-`.desktop`, LaunchAgent, Windows-Run-Key) standen bis zum 27.10.2026
+//! (XDG-`.desktop`, `LaunchAgent`, Windows-Run-Key) standen bis zum 27.10.2026
 //! in dieser Datei; seit der Harness selbst einen Dienst beim Anmelden
 //! startet, wohnen sie in `ai-brain-plattform` — ein Crate, ein Satz
 //! Tests, zwei Aufrufer. Siehe dort, warum nicht abgeschrieben wurde.

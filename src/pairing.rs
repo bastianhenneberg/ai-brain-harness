@@ -53,73 +53,124 @@ struct Owner {
     name: String,
 }
 
+/// What `connect` was asked to do.
+struct Options {
+    domain: Option<String>,
+    device_name: Option<String>,
+    configure_claude: bool,
+    another: bool,
+    browser: bool,
+}
+
 pub fn connect(args: &[String]) -> Result<(), String> {
-    let mut domain: Option<String> = None;
-    let mut device_name: Option<String> = None;
-    let mut configure_claude = true;
-    let mut another = false;
-    let mut browser = true;
+    let options = parse_options(args)?;
+
+    if !options.another {
+        refuse_if_connected()?;
+    }
+
+    // ----------------------------------------------------- discovery ----
+    let (base_url, instance, client_id) = discover(options.domain)?;
+
+    let device_name = options.device_name.unwrap_or_else(default_device_name);
+
+    // --------------------------------------------------- device flow ----
+    let access_token = device_flow(&instance, &client_id, options.browser)?;
+
+    // ---------------------------------------------------------- save ----
+    println!();
+    println!("Confirmed. Setting up the device access …");
+
+    save(&base_url, &instance, &access_token, &device_name)?;
+
+    if options.configure_claude {
+        configure_tools();
+    }
+
+    println!();
+    println!("You can revoke the device at any time at:");
+    println!("  {}", instance.companion.devices_url);
+
+    Ok(())
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut options = Options {
+        domain: None,
+        device_name: None,
+        configure_claude: true,
+        another: false,
+        browser: true,
+    };
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--name" => {
                 i += 1;
-                device_name = Some(
+                options.device_name = Some(
                     args.get(i)
                         .ok_or_else(|| "--name needs a value.".to_string())?
                         .clone(),
                 );
             }
-            "--neu" => another = true,
-            "--no-claude-config" => configure_claude = false,
-            "--kein-browser" => browser = false,
+            "--neu" => options.another = true,
+            "--no-claude-config" => options.configure_claude = false,
+            "--kein-browser" => options.browser = false,
             other if other.starts_with("--") => {
                 return Err(format!("Unknown option: {other}"));
             }
-            other => domain = Some(other.to_string()),
+            other => options.domain = Some(other.to_string()),
         }
         i += 1;
     }
 
-    // Connected already? Then a second run is almost always a mistake.
-    //
-    // It would not renew the existing connection but create a SECOND device
-    // access: the same machine would show up twice under "My devices", the new
-    // one starts with the defaults instead of the curated selection, and time
-    // tracking splits across two names — `started_by` is the device name.
-    //
-    // The usual way there: running `connect` again after an update. An update
-    // does not need it; replacing the program leaves the connection alone.
-    if !another {
-        if let Ok(existing) = config::load() {
-            // Indentation spelled out in the text: `main` puts an error prefix
-            // in front, and a line continuation in the source would swallow
-            // the leading spaces.
-            let z = "\n           ";
+    Ok(options)
+}
 
-            return Err([
-                "This machine is connected already.".to_string(),
-                format!("{z}Instance : {}", existing.base_url),
-                format!("{z}Device   : {}", existing.device_name),
-                z.to_string(),
-                format!("{z}For an update, replacing the program is enough — the connection"),
-                format!("{z}stays. Carry on with:"),
-                z.to_string(),
-                format!("{z}  ai-brain-harness status"),
-                format!("{z}  ai-brain-harness sync --apply"),
-                z.to_string(),
-                format!("{z}If you really want a SECOND device access (say for a second"),
-                format!("{z}account on this machine), ask for it explicitly:"),
-                z.to_string(),
-                format!("{z}  ai-brain-harness connect --new"),
-                z.to_string(),
-                format!("{z}To replace the connection: disconnect first, then connect."),
-            ]
-            .concat());
-        }
+/// Connected already? Then a second run is almost always a mistake.
+///
+/// It would not renew the existing connection but create a SECOND device
+/// access: the same machine would show up twice under "My devices", the new
+/// one starts with the defaults instead of the curated selection, and time
+/// tracking splits across two names — `started_by` is the device name.
+///
+/// The usual way there: running `connect` again after an update. An update
+/// does not need it; replacing the program leaves the connection alone.
+fn refuse_if_connected() -> Result<(), String> {
+    if let Ok(existing) = config::load() {
+        // Indentation spelled out in the text: `main` puts an error prefix
+        // in front, and a line continuation in the source would swallow
+        // the leading spaces.
+        let z = "\n           ";
+
+        return Err([
+            "This machine is connected already.".to_string(),
+            format!("{z}Instance : {}", existing.base_url),
+            format!("{z}Device   : {}", existing.device_name),
+            z.to_string(),
+            format!("{z}For an update, replacing the program is enough — the connection"),
+            format!("{z}stays. Carry on with:"),
+            z.to_string(),
+            format!("{z}  ai-brain-harness status"),
+            format!("{z}  ai-brain-harness sync --apply"),
+            z.to_string(),
+            format!("{z}If you really want a SECOND device access (say for a second"),
+            format!("{z}account on this machine), ask for it explicitly:"),
+            z.to_string(),
+            format!("{z}  ai-brain-harness connect --new"),
+            z.to_string(),
+            format!("{z}To replace the connection: disconnect first, then connect."),
+        ]
+        .concat());
     }
 
+    Ok(())
+}
+
+/// Finds the instance and its CLI client: base URL, discovery document,
+/// client id.
+fn discover(domain: Option<String>) -> Result<(String, discovery::Discovery, String), String> {
     // If the program came from an instance's install script, its address is
     // known already — then `connect` needs no argument. That is why the
     // instance serves the script itself.
@@ -144,11 +195,19 @@ pub fn connect(args: &[String]) -> Result<(), String> {
         )
     })?;
 
-    let device_name = device_name.unwrap_or_else(default_device_name);
+    Ok((base_url, instance, client_id))
+}
 
+/// The device flow: request a code, show it, wait for the confirmation.
+/// Returns the access token.
+fn device_flow(
+    instance: &discovery::Discovery,
+    client_id: &str,
+    browser: bool,
+) -> Result<String, String> {
     let device = request_device_code(
         &instance.oauth.device_authorization_endpoint,
-        &client_id,
+        client_id,
         &instance.mcp.scope,
     )?;
 
@@ -187,25 +246,30 @@ pub fn connect(args: &[String]) -> Result<(), String> {
     print!("Waiting for the confirmation ");
     let _ = std::io::stdout().flush();
 
-    let access_token = poll_for_token(
+    poll_for_token(
         &instance.oauth.token_endpoint,
-        &client_id,
+        client_id,
         &device.device_code,
         device.interval,
         device.expires_in,
-    )?;
+    )
+}
 
-    println!();
-    println!("Confirmed. Setting up the device access …");
-
+/// Turns the confirmed grant into a device access of its own and stores it.
+fn save(
+    base_url: &str,
+    instance: &discovery::Discovery,
+    access_token: &str,
+    device_name: &str,
+) -> Result<(), String> {
     let provisioned = provision(
         &instance.companion.provision_endpoint,
-        &access_token,
-        &device_name,
+        access_token,
+        device_name,
     )?;
 
     let connection = Connection {
-        base_url: base_url.clone(),
+        base_url: base_url.to_string(),
         instance_name: instance.name.clone(),
         device_name: provisioned.device_name.clone(),
         client_id: provisioned.client_id,
@@ -224,42 +288,39 @@ pub fn connect(args: &[String]) -> Result<(), String> {
     println!("  Belongs to     : {}", connection.owner);
     println!("  Stored in      : {}", stored.display());
 
-    if configure_claude {
-        match config::write_claude_config() {
-            Ok(path) => {
-                println!(
-                    "  Claude Code    : entry \"ai-brain\" in {}",
-                    path.display()
-                );
+    Ok(())
+}
 
-                // Codex ships `codex mcp add` and knows its own TOML format —
-                // better than writing config.toml by hand. Codex missing is not
-                // an error but the normal case.
-                match config::write_codex_config() {
-                    Ok(Some(state)) => println!("  Codex          : {}", state.wort()),
-                    Ok(None) => {}
-                    Err(err) => eprintln!("  Codex          : not registered ({err})"),
-                }
+/// Registers the MCP server with Claude Code and, if present, Codex.
+fn configure_tools() {
+    match config::write_claude_config() {
+        Ok(path) => {
+            println!(
+                "  Claude Code    : entry \"ai-brain\" in {}",
+                path.display()
+            );
 
-                println!();
-                println!("Restart your tools, then the commands are there.");
+            // Codex ships `codex mcp add` and knows its own TOML format —
+            // better than writing config.toml by hand. Codex missing is not
+            // an error but the normal case.
+            match config::write_codex_config() {
+                Ok(Some(state)) => println!("  Codex          : {}", state.wort()),
+                Ok(None) => {}
+                Err(err) => eprintln!("  Codex          : not registered ({err})"),
             }
-            Err(err) => {
-                // No abort: the pairing worked and is stored. Only the
-                // convenience part failed — that must not cost the user the
-                // result.
-                eprintln!();
-                eprintln!("Note: Claude Code configuration not changed ({err}).");
-                eprintln!("Add the MCP server \"ai-brain\" by hand, command: ai-brain-harness mcp");
-            }
+
+            println!();
+            println!("Restart your tools, then the commands are there.");
+        }
+        Err(err) => {
+            // No abort: the pairing worked and is stored. Only the
+            // convenience part failed — that must not cost the user the
+            // result.
+            eprintln!();
+            eprintln!("Note: Claude Code configuration not changed ({err}).");
+            eprintln!("Add the MCP server \"ai-brain\" by hand, command: ai-brain-harness mcp");
         }
     }
-
-    println!();
-    println!("You can revoke the device at any time at:");
-    println!("  {}", instance.companion.devices_url);
-
-    Ok(())
 }
 
 /// Is it worth opening a browser here?

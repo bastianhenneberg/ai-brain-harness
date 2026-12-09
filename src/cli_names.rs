@@ -48,8 +48,14 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ("verbrauch", "report", "melden"),
     ("verbrauch", "show", "zeigen"),
     ("verbrauch", "state", "stand"),
-    ("verbrauch", "install", "einrichten"),
-    ("verbrauch", "remove", "entfernen"),
+];
+
+/// Second-level actions: (internal command, internal action, English, internal).
+const SUBACTIONS: &[(&str, &str, &str, &str)] = &[
+    ("verbrauch", "hook", "install", "einrichten"),
+    ("verbrauch", "hook", "remove", "entfernen"),
+    ("verbrauch", "hook", "on", "ein"),
+    ("verbrauch", "hook", "off", "aus"),
 ];
 
 /// Flags: (internal command, English, internal). The flag is renamed
@@ -153,6 +159,15 @@ pub fn normalize(args: Vec<String>) -> Vec<String> {
             *action = (*internal).to_owned();
         }
     }
+    let action = args.get(1).cloned().unwrap_or_default();
+    if let Some(sub) = args.get_mut(2) {
+        if let Some((_, _, _, internal)) = SUBACTIONS
+            .iter()
+            .find(|(c, a, en, _)| *c == command && *a == action && *en == sub.as_str())
+        {
+            *sub = (*internal).to_owned();
+        }
+    }
     let mut flag_before: Option<String> = None;
     for arg in args.iter_mut().skip(1) {
         if arg == "--" {
@@ -198,6 +213,10 @@ mod tests {
             n("imker abgleichen --rechner m --name k --ordner /f")
         );
         assert_eq!(n("relay on --duration 30m"), n("leitung an --dauer 30m"));
+        assert_eq!(n("usage hook install"), n("verbrauch hook einrichten"));
+        assert_eq!(n("usage hook off"), n("verbrauch hook aus"));
+        // `install` is no action of its own: only below `hook`.
+        assert_eq!(n("usage install").join(" "), "verbrauch install");
         assert_eq!(n("loop --rights control"), n("schleife --rechte steuernd"));
         assert_eq!(n("setup --yes --no-tray"), n("einrichten --ja --kein-tray"));
     }

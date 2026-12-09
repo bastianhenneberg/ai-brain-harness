@@ -1060,7 +1060,7 @@ ai-brain-harness usage — report tokens and time of this machine's sessions
   usage off               Turn recording off on this machine
   usage on                Turn it back on
   usage state             What was reported last
-  usage hook ein|aus      Register or remove the SessionEnd hook
+  usage hook install|remove Register or remove the SessionEnd hook
 
 Options:
   --account <name>  Account the sessions ran under. It can NOT be derived from
@@ -1083,8 +1083,8 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
             Some("ein") | Some("einrichten") => hook_einrichten(),
             Some("aus") | Some("entfernen") => hook_entfernen(),
             _ => {
-                println!("usage hook ein   — register the SessionEnd hook");
-                println!("usage hook aus   — remove it again");
+                println!("usage hook install — register the SessionEnd hook");
+                println!("usage hook remove  — remove it again");
                 Ok(())
             }
         },

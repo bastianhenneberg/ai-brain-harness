@@ -1559,7 +1559,7 @@ objects, session IDs, working directories and model names are read.
 ```bash
 ai-brain-harness usage show          # what would be reported
 ai-brain-harness usage report        # catch up on everything still open
-ai-brain-harness usage hook ein      # automatically at the end of a session
+ai-brain-harness usage hook install  # automatically at the end of a session
 ai-brain-harness usage off           # switch off on this machine
 ```
 
@@ -1614,7 +1614,7 @@ total. On a subscription that is the more telling number anyway.
 
 ### The hook sits next to the others
 
-`usage hook ein` hooks into `SessionEnd` **in addition**; existing entries stay
+`usage hook install` hooks into `SessionEnd` **in addition**; existing entries stay
 (on this machine, for example, imkr's state report). The file is backed up
 before writing. Only its own entry is removed, recognized by its marker — not
 by its position.

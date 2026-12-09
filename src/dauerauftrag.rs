@@ -1,26 +1,26 @@
-//! Daueraufträge dieses Rechners.
+//! Standing jobs (routines) of this machine.
 //!
-//! **Der Abholer ist das fehlende Stück.** AI Brain kennt die Daueraufträge und
-//! die Fristen, aber es kann auf diesem Rechner nichts ausführen. Dieses Modul
-//! holt, was fällig ist, fährt es und meldet zurück.
+//! **The fetcher is the missing piece.** AI Brain knows the routines and their
+//! deadlines, but it cannot run anything on this machine. This module fetches
+//! what is due, runs it and reports back.
 //!
-//! ## Ohne Modell, und das ist der Punkt
+//! ## Without a model, and that is the point
 //!
-//! Hermes' beide Wächter waren `no_agent: true` — Skripte auf einem Taktgeber.
-//! Das war richtig: „Ist der jüngste Snapshot jünger als 26 Stunden" ist eine
-//! Schwellenfrage, keine Denkaufgabe. Ein Modell pro Durchlauf kostet Geld für
-//! eine Antwort, die feststeht. `art: befehl` fährt deshalb durch die
-//! Werkzeugschicht aus `rechner.rs`, ohne dass ein Motor startet.
+//! Most routines are watchers — scripts on a timer. "Is the newest snapshot
+//! younger than 26 hours" is a threshold question, not a thinking task. A model
+//! per run costs money for an answer that is already fixed. `art: befehl`
+//! therefore runs through the tool layer in `rechner.rs` without starting an
+//! engine.
 //!
-//! `art: auftrag` ist der andere Fall — dafür gibt es den Motor, und dafür
-//! ruft dieses Modul `agent`.
+//! `art: auftrag` is the other case — that is what the engine is for, and that
+//! is where this module calls `agent`.
 //!
-//! ## Gemeldet wird immer
+//! ## Every run reports
 //!
-//! Auch der Lauf, bei dem alles in Ordnung war. Das ist nicht Höflichkeit: Aus
-//! den Meldungen ergibt sich, ob die Überwachung selbst noch läuft. Ein
-//! Dauerauftrag, der nur bei Problemen meldet, kann seinen eigenen Ausfall
-//! nicht anzeigen — und Schweigen sähe dann aus wie Ruhe.
+//! Including the run where everything was fine. That is not politeness: the
+//! reports show whether the monitoring itself still runs. A routine that only
+//! reports problems cannot show its own failure — and silence would then look
+//! like calm.
 
 use serde::Deserialize;
 
@@ -28,59 +28,61 @@ use crate::config::{self, Connection};
 use crate::mcp;
 
 #[derive(Debug, Deserialize)]
-struct Antwort {
-    #[serde(default)]
-    auftraege: Vec<Dauerauftrag>,
+struct Response {
+    #[serde(default, rename = "auftraege")]
+    routines: Vec<Routine>,
 }
 
 #[derive(Debug, Deserialize)]
-pub struct Dauerauftrag {
-    pub id: u64,
-    pub name: String,
-    pub art: String,
-    pub inhalt: String,
+struct Routine {
+    id: u64,
+    name: String,
+    #[serde(rename = "art")]
+    kind: String,
+    #[serde(rename = "inhalt")]
+    content: String,
+    #[serde(default, rename = "aktiv")]
+    active: bool,
+    #[serde(default, rename = "takt_minuten")]
+    interval_minutes: Option<u64>,
     #[serde(default)]
-    pub aktiv: bool,
-    #[serde(default)]
-    pub takt_minuten: Option<u64>,
-    #[serde(default)]
-    pub cron: Option<String>,
-    #[serde(default)]
-    pub naechster_lauf: Option<String>,
-    #[serde(default)]
-    pub letzte_meldung: Option<String>,
-    #[serde(default)]
-    pub letzter_status: Option<String>,
-    #[serde(default)]
-    pub verstummt: bool,
+    cron: Option<String>,
+    #[serde(default, rename = "naechster_lauf")]
+    next_run: Option<String>,
+    #[serde(default, rename = "letzte_meldung")]
+    last_report: Option<String>,
+    #[serde(default, rename = "letzter_status")]
+    last_status: Option<String>,
+    #[serde(default, rename = "verstummt")]
+    silent: bool,
 }
 
-const ART_BEFEHL: &str = "befehl";
+const KIND_COMMAND: &str = "befehl";
 
-/// Die Frist, nach der ein Befehl abgebrochen wird.
+/// The deadline after which a command is aborted.
 ///
-/// Fünf Minuten sind für eine Prüfung reichlich und für einen Taktgeber die
-/// Obergrenze: Ein Befehl, der länger hängt, hält den nächsten Lauf auf und
-/// verschiebt damit die eigene Meldung in die Stillfrist hinein.
-const FRIST_SEKUNDEN: u64 = 300;
+/// Five minutes are plenty for a check and the upper bound for a timer: a
+/// command that hangs longer holds up the next run and so pushes its own report
+/// into the quiet period.
+const TIMEOUT_SECONDS: u64 = 300;
 
-fn holen(connection: &Connection, nur_faellige: bool) -> Result<Vec<Dauerauftrag>, String> {
+fn fetch(connection: &Connection, due_only: bool) -> Result<Vec<Routine>, String> {
     let token = mcp::access_token(connection)?;
 
-    let roh = mcp::call_tool(
+    let raw = mcp::call_tool(
         connection,
         &token,
         "list-device-jobs-tool",
-        serde_json::json!({ "nur_faellige": nur_faellige, "json": true }),
+        serde_json::json!({ "nur_faellige": due_only, "json": true }),
     )?;
 
-    let antwort: Antwort = serde_json::from_value(roh)
+    let response: Response = serde_json::from_value(raw)
         .map_err(|e| format!("Cannot read the answer of list-device-jobs-tool: {e}"))?;
 
-    Ok(antwort.auftraege)
+    Ok(response.routines)
 }
 
-fn melden(connection: &Connection, id: u64, status: &str, antwort: &str) -> Result<(), String> {
+fn report(connection: &Connection, id: u64, status: &str, output: &str) -> Result<(), String> {
     let token = mcp::access_token(connection)?;
 
     mcp::call_tool_text(
@@ -90,51 +92,51 @@ fn melden(connection: &Connection, id: u64, status: &str, antwort: &str) -> Resu
         serde_json::json!({
             "id": id,
             "status": status,
-            // Lang genug, um das Messergebnis zu tragen, kurz genug, um eine
-            // Spalte nicht zu sprengen. Ein Befehl, der Seiten ausgibt, hat
-            // sein Ergebnis am Ende — deshalb der Schwanz, nicht der Kopf.
-            "antwort": schwanz(antwort, 2000),
+            // Long enough to carry the measurement, short enough not to burst
+            // a column. A command that prints pages has its result at the
+            // end — hence the tail, not the head.
+            "antwort": tail(output, 2000),
         }),
     )?;
 
     Ok(())
 }
 
-/// Die letzten `grenze` Zeichen, auf einer Zeichengrenze.
+/// The last `limit` characters, cut on a character boundary.
 ///
-/// `len()` zählt Bytes, nicht Zeichen — ein Schnitt mitten in einem Umlaut
-/// ergibt ungültiges UTF-8 und die Meldung geht gar nicht durch.
-pub fn schwanz(text: &str, grenze: usize) -> String {
-    let zeichen: Vec<char> = text.trim().chars().collect();
+/// `len()` counts bytes, not characters — a cut in the middle of a multi-byte
+/// character gives invalid UTF-8 and the report does not get through at all.
+fn tail(text: &str, limit: usize) -> String {
+    let chars: Vec<char> = text.trim().chars().collect();
 
-    if zeichen.len() <= grenze {
-        return zeichen.iter().collect();
+    if chars.len() <= limit {
+        return chars.iter().collect();
     }
 
-    let ab = zeichen.len() - grenze;
+    let from = chars.len() - limit;
 
-    format!("…{}", zeichen[ab..].iter().collect::<String>())
+    format!("…{}", chars[from..].iter().collect::<String>())
 }
 
-/// `daueraufgaben` — was ist für diesen Rechner eingerichtet?
+/// `daueraufgaben` — what is set up for this machine?
 pub fn anzeigen(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--fahren") {
-        return fahren(args);
+        return run_due(args);
     }
 
     let connection = config::load()?;
-    let auftraege = holen(&connection, false)?;
+    let routines = fetch(&connection, false)?;
 
     if args.iter().any(|a| a == "--json") {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "auftraege": auftraege.iter().map(|a| serde_json::json!({
+                "auftraege": routines.iter().map(|a| serde_json::json!({
                     "id": a.id,
                     "name": a.name,
-                    "art": a.art,
-                    "aktiv": a.aktiv,
-                    "verstummt": a.verstummt,
+                    "art": a.kind,
+                    "aktiv": a.active,
+                    "verstummt": a.silent,
                 })).collect::<Vec<_>>()
             }))
             .map_err(|e| format!("{e}"))?
@@ -143,7 +145,7 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    if auftraege.is_empty() {
+    if routines.is_empty() {
         println!("No routine is set up for this machine.");
         println!();
         println!("You can create one in a conversation — tell the chat what should be");
@@ -152,50 +154,50 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    println!("{} routine(s) for this machine:", auftraege.len());
+    println!("{} routine(s) for this machine:", routines.len());
     println!();
     println!(
         "  \x1b[2m{:<5} {:<30} {:<10} {:<8} {:<13} State\x1b[0m",
         "#", "Name", "Interval", "Kind", "Last report"
     );
 
-    for a in &auftraege {
-        let takt = match (&a.cron, a.takt_minuten) {
+    for a in &routines {
+        let interval = match (&a.cron, a.interval_minutes) {
             (Some(c), _) if !c.is_empty() => c.clone(),
             (_, Some(m)) => format!("{m} min"),
             _ => "—".to_string(),
         };
 
-        let zustand = if !a.aktiv {
+        let state = if !a.active {
             "\x1b[2mOFF\x1b[0m".to_string()
-        } else if a.verstummt {
+        } else if a.silent {
             "\x1b[31mSILENT\x1b[0m".to_string()
         } else {
-            a.letzter_status.clone().unwrap_or_else(|| "—".to_string())
+            a.last_status.clone().unwrap_or_else(|| "—".to_string())
         };
 
         println!(
             "  #{:<4} {:<30} {:<10} {:<8} {:<13} {}",
             a.id,
-            kurz(&a.name, 30),
-            takt,
-            a.art,
-            // Wann zuletzt etwas kam, ist die Zahl, auf die es ankommt: die
-            // Stillfrist rechnet von hier.
-            crate::auftrag::seit(a.letzte_meldung.as_deref()),
-            zustand
+            shorten(&a.name, 30),
+            interval,
+            a.kind,
+            // When something last came in is the number that matters: the
+            // quiet period counts from here.
+            crate::auftrag::since(a.last_report.as_deref()),
+            state
         );
     }
 
     println!();
 
-    if let Some(naechster) = auftraege
+    if let Some(next) = routines
         .iter()
-        .filter(|a| a.aktiv)
-        .filter_map(|a| a.naechster_lauf.as_deref())
+        .filter(|a| a.active)
+        .filter_map(|a| a.next_run.as_deref())
         .min()
     {
-        println!("Next run:  {}", crate::auftrag::seit(Some(naechster)));
+        println!("Next run:  {}", crate::auftrag::since(Some(next)));
     }
 
     println!("Run what is due now:  ai-brain-harness routines --run");
@@ -203,111 +205,107 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn kurz(text: &str, grenze: usize) -> String {
-    let zeichen: Vec<char> = text.chars().collect();
+fn shorten(text: &str, limit: usize) -> String {
+    let chars: Vec<char> = text.chars().collect();
 
-    if zeichen.len() <= grenze {
+    if chars.len() <= limit {
         return text.to_string();
     }
 
     format!(
         "{}…",
-        zeichen[..grenze.saturating_sub(1)]
-            .iter()
-            .collect::<String>()
+        chars[..limit.saturating_sub(1)].iter().collect::<String>()
     )
 }
 
-/// `daueraufgaben --fahren` — holen, fahren, melden.
+/// `daueraufgaben --fahren` — fetch, run, report.
 ///
-/// Dafür gedacht, in einem Taktgeber zu laufen (systemd-Timer). Jeder Lauf
-/// meldet, auch der erfolgreiche — siehe Modulkopf.
-pub fn fahren(args: &[String]) -> Result<(), String> {
-    let still = args.iter().any(|a| a == "--still");
+/// Meant to run from a timer (systemd timer). Every run reports, the
+/// successful one too — see the module header.
+fn run_due(args: &[String]) -> Result<(), String> {
+    let quiet = args.iter().any(|a| a == "--still");
     let connection = config::load()?;
-    let faellige = holen(&connection, true)?;
+    let due = fetch(&connection, true)?;
 
-    if faellige.is_empty() {
-        if !still {
+    if due.is_empty() {
+        if !quiet {
             println!("Nothing due.");
         }
 
         return Ok(());
     }
 
-    // Das Arbeitsverzeichnis einmal bestimmen, nicht je Auftrag: ein
-    // Taktgeber-Lauf startet in einem beliebigen Verzeichnis, und ein Befehl
-    // mit relativem Pfad traefe sonst je nach Startweg etwas anderes.
-    let arbeitsplatz = std::env::var("HOME")
+    // Pick the working directory once, not per routine: a timer run starts in
+    // an arbitrary directory, and a command with a relative path would
+    // otherwise hit something different depending on how it was started.
+    let workdir = std::env::var("HOME")
         .ok()
         .filter(|h| std::path::Path::new(h).is_dir())
         .unwrap_or_else(|| "/".to_string());
 
-    let mut gefahren = 0;
-    let mut gescheitert = 0;
+    let mut reported = 0;
+    let mut failed = 0;
 
-    for auftrag in &faellige {
-        if !auftrag.aktiv {
+    for routine in &due {
+        if !routine.active {
             continue;
         }
 
-        if auftrag.art != ART_BEFEHL {
-            // `art: auftrag` braucht einen Motor. Den startet dieser Weg
-            // bewusst NICHT: ein Taktgeber, der unbeaufsichtigt Modelle
-            // anwirft, ist eine Kostenquelle ohne Aufsicht. Das gehört in
-            // einen eigenen Schritt, mit eigener Entscheidung.
-            if !still {
+        if routine.kind != KIND_COMMAND {
+            // `art: auftrag` needs an engine. This path deliberately does NOT
+            // start one: a timer that starts models unattended costs money
+            // without oversight. That belongs in its own step, with its own
+            // decision.
+            if !quiet {
                 println!(
                     "  #{} {} — kind `{}` needs an engine, skipped here.",
-                    auftrag.id, auftrag.name, auftrag.art
+                    routine.id, routine.name, routine.kind
                 );
             }
 
             continue;
         }
 
-        // Nicht `fuer_maske`: das ist das Rechtegitter des GESPRAECHS. Die
-        // Vollmacht eines Dauerauftrags stammt aus seiner Anlage — siehe
+        // Not `fuer_maske`: that is the CONVERSATION's permission grid. A
+        // routine's authority comes from when it was set up — see
         // `rechner::fuer_dauerauftrag`.
-        let ergebnis =
-            crate::rechner::fuer_dauerauftrag(&auftrag.inhalt, FRIST_SEKUNDEN, &arbeitsplatz);
+        let result = crate::rechner::fuer_dauerauftrag(&routine.content, TIMEOUT_SECONDS, &workdir);
 
-        let (status, text) = match ergebnis {
-            Ok(aus) => ("ok", aus),
-            // Ein Befehl, der mit einem Rückgabewert ungleich null endet, ist
-            // bei einer Prüfung die NORMALE Art, „nicht in Ordnung" zu sagen.
-            // Das ist `fehler` für den Dauerauftrag — und nicht ein Fehler des
-            // Harness.
+        let (status, text) = match result {
+            Ok(out) => ("ok", out),
+            // For a check, a command ending with a non-zero exit code is the
+            // NORMAL way to say "not fine". That is `fehler` for the routine —
+            // not an error of the harness.
             Err(e) => ("fehler", e),
         };
 
-        if !still {
-            println!("  #{} {} → {}", auftrag.id, auftrag.name, status);
+        if !quiet {
+            println!("  #{} {} → {}", routine.id, routine.name, status);
         }
 
-        match melden(&connection, auftrag.id, status, &text) {
-            Ok(()) => gefahren += 1,
+        match report(&connection, routine.id, status, &text) {
+            Ok(()) => reported += 1,
             Err(e) => {
-                gescheitert += 1;
+                failed += 1;
                 eprintln!(
                     "  #{} {}: report did not arrive — {e}",
-                    auftrag.id, auftrag.name
+                    routine.id, routine.name
                 );
             }
         }
     }
 
-    if !still || gescheitert > 0 {
+    if !quiet || failed > 0 {
         println!();
-        println!("{gefahren} reported, {gescheitert} without a report.");
+        println!("{reported} reported, {failed} without a report.");
     }
 
-    // **Eine nicht angekommene Meldung ist ein Fehlschlag des Laufs.** Sonst
-    // meldet der Taktgeber Erfolg, während AI Brain den Auftrag für verstummt
-    // hält — und man sucht den Fehler auf der falschen Seite.
-    if gescheitert > 0 {
+    // **A report that did not arrive is a failed run.** Otherwise the timer
+    // reports success while AI Brain considers the routine silent — and one
+    // looks for the fault on the wrong side.
+    if failed > 0 {
         return Err(format!(
-            "{gescheitert} report(s) did not arrive. AI Brain still considers these routines \
+            "{failed} report(s) did not arrive. AI Brain still considers these routines \
              open and raises an alarm after their quiet period."
         ));
     }
@@ -315,37 +313,37 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Was die Maske unter `/daueraufgaben` zeigt.
+/// What the prompt screen shows under `/daueraufgaben`.
 pub fn fuer_maske() -> Result<String, String> {
     let connection = config::load()?;
-    let auftraege = holen(&connection, false)?;
+    let routines = fetch(&connection, false)?;
 
-    if auftraege.is_empty() {
+    if routines.is_empty() {
         return Ok("No routine is set up for this machine.".to_string());
     }
 
-    let mut zeilen = Vec::new();
+    let mut lines = Vec::new();
 
-    for a in &auftraege {
-        let zustand = if !a.aktiv {
+    for a in &routines {
+        let state = if !a.active {
             "off"
-        } else if a.verstummt {
+        } else if a.silent {
             "SILENT"
         } else {
-            a.letzter_status.as_deref().unwrap_or("—")
+            a.last_status.as_deref().unwrap_or("—")
         };
 
-        zeilen.push(format!(
+        lines.push(format!(
             "  #{:<4} {:<30} {:<8} {:<13} {}",
             a.id,
-            kurz(&a.name, 30),
-            a.art,
-            crate::auftrag::seit(a.letzte_meldung.as_deref()),
-            zustand
+            shorten(&a.name, 30),
+            a.kind,
+            crate::auftrag::since(a.last_report.as_deref()),
+            state
         ));
     }
 
-    Ok(zeilen.join("\n"))
+    Ok(lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -353,49 +351,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn der_schwanz_schneidet_auf_zeichengrenzen() {
-        // `len()` zaehlt Bytes: ein Schnitt mitten in einem Umlaut ergaebe
-        // ungueltiges UTF-8, und die Meldung ginge gar nicht durch.
+    fn tail_cuts_on_character_boundaries() {
+        // `len()` counts bytes: a cut in the middle of a multi-byte character
+        // would give invalid UTF-8, and the report would not get through.
         let text = "ä".repeat(50);
-        let gekuerzt = schwanz(&text, 10);
+        let cut = tail(&text, 10);
 
-        assert_eq!(gekuerzt.chars().count(), 11, "zehn Zeichen plus Auslassung");
-        assert!(gekuerzt.starts_with('…'));
+        assert_eq!(cut.chars().count(), 11, "ten characters plus ellipsis");
+        assert!(cut.starts_with('…'));
     }
 
     #[test]
-    fn kurzer_text_bleibt_unangetastet() {
-        assert_eq!(schwanz("  knapp  ", 100), "knapp");
+    fn short_text_stays_untouched() {
+        assert_eq!(tail("  short  ", 100), "short");
     }
 
     #[test]
-    fn der_schwanz_behaelt_das_ende_nicht_den_anfang() {
-        // Das Messergebnis eines Befehls steht am ENDE seiner Ausgabe.
-        assert_eq!(schwanz("Anfang-Mitte-ENDE", 4), "…ENDE");
+    fn tail_keeps_the_end_not_the_start() {
+        // A command's measurement is at the END of its output.
+        assert_eq!(tail("start-middle-END", 3), "…END");
     }
 
     #[test]
-    fn namen_werden_mit_auslassung_gekuerzt() {
-        assert_eq!(kurz("abcdefghij", 5), "abcd…");
-        assert_eq!(kurz("abc", 5), "abc");
+    fn names_are_shortened_with_ellipsis() {
+        assert_eq!(shorten("abcdefghij", 5), "abcd…");
+        assert_eq!(shorten("abc", 5), "abc");
     }
 
     #[test]
-    fn die_antwort_wird_auch_ohne_auftraege_gelesen() {
-        // Ohne `#[serde(default)]` scheiterte das Zerlegen einer leeren
-        // Antwort — und „nichts faellig" sieht dann wie ein Ausfall aus.
-        let a: Antwort = serde_json::from_value(serde_json::json!({})).unwrap();
+    fn response_without_routines_is_read() {
+        // Without `#[serde(default)]` an empty response would fail to parse —
+        // and "nothing due" would look like an outage.
+        let a: Response = serde_json::from_value(serde_json::json!({})).unwrap();
 
-        assert!(a.auftraege.is_empty());
+        assert!(a.routines.is_empty());
     }
 
     #[test]
-    fn ein_auftrag_wird_vollstaendig_gelesen() {
-        let a: Antwort = serde_json::from_value(serde_json::json!({
+    fn a_routine_is_read_completely() {
+        let a: Response = serde_json::from_value(serde_json::json!({
             "geraet": "omarchy",
             "auftraege": [{
                 "id": 7,
-                "name": "Restic prüfen",
+                "name": "Check restic",
                 "art": "befehl",
                 "inhalt": "systemctl show restic-backup.service -p Result --value",
                 "aktiv": true,
@@ -410,13 +408,13 @@ mod tests {
         }))
         .unwrap();
 
-        let j = &a.auftraege[0];
+        let j = &a.routines[0];
 
         assert_eq!(j.id, 7);
-        assert_eq!(j.art, ART_BEFEHL);
-        assert!(j.aktiv);
-        assert!(j.verstummt);
-        assert_eq!(j.takt_minuten, Some(1440));
+        assert_eq!(j.kind, KIND_COMMAND);
+        assert!(j.active);
+        assert!(j.silent);
+        assert_eq!(j.interval_minutes, Some(1440));
         assert!(j.cron.is_none());
     }
 }

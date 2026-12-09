@@ -1,18 +1,17 @@
-//! Nachrichten zwischen den imkrs verschiedener Personen.
+//! Messages between the imkr instances of different people.
 //!
-//! **Holprinzip wie bei den Aufträgen.** AI Brain stellt nicht zu — dieser
-//! Rechner fragt, was für ihn anliegt, und meldet zurück, was er eingereiht
-//! hat. Kein offener Port, keine Erreichbarkeitspflicht.
+//! **Pull, as with jobs.** AI Brain does not deliver — this machine asks what
+//! is waiting for it and reports back what it has queued. No open port, no
+//! duty to be reachable.
 //!
-//! **Mindestens einmal, nicht genau einmal.** `abholen` gibt eine Nachricht
-//! heraus, ohne sie abzuschliessen; erst `bestaetigen` tut das. Stirbt imkr
-//! zwischen beidem, kommt sie wieder — doppelt zustellen ist zu verkraften,
-//! verlieren nicht. imkr überspringt Kennungen, die es schon hatte.
+//! **At least once, not exactly once.** `abholen` hands out a message without
+//! closing it; only `bestaetigen` does that. If imkr dies in between, the
+//! message comes again — delivering twice is bearable, losing it is not. imkr
+//! skips ids it has already seen.
 //!
-//! **`abholen --json` ist ein Maschinenvertrag.** Die Antwort wird von imkr
-//! geparst. Sie wird deshalb **unverändert durchgereicht**, nicht hier neu
-//! zusammengesetzt: Ein zweiter Ort, der dieselbe Form beschreibt, ist ein
-//! zweiter Ort, der von ihr abweichen kann.
+//! **`abholen --json` is a machine contract.** imkr parses the answer. It is
+//! therefore **passed through unchanged**, not rebuilt here: a second place
+//! that describes the same shape is a second place that can drift from it.
 
 use serde::Deserialize;
 
@@ -20,91 +19,92 @@ use crate::config;
 use crate::mcp;
 
 #[derive(Debug, Deserialize)]
-struct Kontakt {
+struct Contact {
     person: String,
     #[serde(default)]
     email: Option<String>,
-    #[serde(default)]
-    rechner: Vec<String>,
+    #[serde(default, rename = "rechner")]
+    machines: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Ich {
+struct Me {
     person: String,
-    rechner: String,
+    #[serde(rename = "rechner")]
+    machine: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct Kontakte {
-    ich: Ich,
-    #[serde(default)]
-    kontakte: Vec<Kontakt>,
+struct Contacts {
+    #[serde(rename = "ich")]
+    me: Me,
+    #[serde(default, rename = "kontakte")]
+    contacts: Vec<Contact>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Nachricht {
+struct Message {
     id: u64,
-    #[serde(default)]
-    von_person: Option<String>,
-    #[serde(default)]
-    von: Option<String>,
-    #[serde(default)]
-    ziel: Option<String>,
+    #[serde(default, rename = "von_person")]
+    from_person: Option<String>,
+    #[serde(default, rename = "von")]
+    from: Option<String>,
+    #[serde(default, rename = "ziel")]
+    target: Option<String>,
     text: String,
-    #[serde(default)]
-    abholungen: u64,
+    #[serde(default, rename = "abholungen")]
+    fetches: u64,
 }
 
 #[derive(Debug, Deserialize)]
-struct Postfach {
-    #[serde(default)]
-    nachrichten: Vec<Nachricht>,
+struct Mailbox {
+    #[serde(default, rename = "nachrichten")]
+    messages: Vec<Message>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Gesendet {
+struct Sent {
     id: u64,
-    #[serde(default)]
-    an: Option<String>,
+    #[serde(default, rename = "an")]
+    to: Option<String>,
 }
 
 /// `nachricht <kontakte|senden|abholen|bestaetigen> …`
 pub fn fuehren(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("kontakte") => kontakte(&args[1..]),
-        Some("senden") => senden(&args[1..]),
-        Some("abholen") => abholen(&args[1..]),
-        Some("bestaetigen") => bestaetigen(&args[1..]),
-        Some(anderes) => Err(format!(
-            "I do not know `{anderes}`. Possible: contacts, send, fetch, confirm."
+        Some("kontakte") => contacts(&args[1..]),
+        Some("senden") => send(&args[1..]),
+        Some("abholen") => fetch(&args[1..]),
+        Some("bestaetigen") => confirm(&args[1..]),
+        Some(other) => Err(format!(
+            "I do not know `{other}`. Possible: contacts, send, fetch, confirm."
         )),
         None => Err("`ai-brain-harness message <contacts|send|fetch|confirm>`".to_string()),
     }
 }
 
-/// Flaggenwert herausziehen (`--ziel arbeit/2`).
+/// Pulls out a flag's value (`--ziel work/2`).
 ///
-/// Gibt den Wert und die beiden verbrauchten Stellen zurück, damit der
-/// Aufrufer sie nicht als Text mitzählt — sonst landete „--ziel" in der
-/// Nachricht.
+/// Returns the value and the flag's position, so the caller does not count
+/// both slots as text — otherwise "--ziel" would end up in the message.
 ///
-/// Auch von [`crate::meldung`] benutzt: Eine zweite Umsetzung derselben Regel
-/// ist eine zweite, die abweichen kann.
+/// Also used by [`crate::meldung`]: a second implementation of the same rule
+/// is a second one that can drift.
 pub(crate) fn flagge(args: &[String], name: &str) -> Option<(String, usize)> {
     let pos = args.iter().position(|a| a == name)?;
-    let wert = args.get(pos + 1)?;
+    let value = args.get(pos + 1)?;
 
-    if wert.starts_with("--") {
+    if value.starts_with("--") {
         return None;
     }
 
-    Some((wert.clone(), pos))
+    Some((value.clone(), pos))
 }
 
-fn kontakte(args: &[String]) -> Result<(), String> {
+fn contacts(args: &[String]) -> Result<(), String> {
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
-    let roh = mcp::call_tool(
+    let raw = mcp::call_tool(
         &connection,
         &token,
         "list-agent-contacts-tool",
@@ -114,19 +114,19 @@ fn kontakte(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--json") {
         println!(
             "{}",
-            serde_json::to_string_pretty(&roh).map_err(|e| format!("{e}"))?
+            serde_json::to_string_pretty(&raw).map_err(|e| format!("{e}"))?
         );
 
         return Ok(());
     }
 
-    let daten: Kontakte = serde_json::from_value(roh)
+    let data: Contacts = serde_json::from_value(raw)
         .map_err(|e| format!("Cannot read the answer of list-agent-contacts-tool: {e}"))?;
 
-    println!("This machine: {} ({})", daten.ich.rechner, daten.ich.person);
+    println!("This machine: {} ({})", data.me.machine, data.me.person);
     println!();
 
-    if daten.kontakte.is_empty() {
+    if data.contacts.is_empty() {
         println!("Nobody else has connected a machine — there is no one to fetch it.");
 
         return Ok(());
@@ -134,14 +134,14 @@ fn kontakte(args: &[String]) -> Result<(), String> {
 
     println!("Reachable:");
 
-    for k in &daten.kontakte {
+    for k in &data.contacts {
         println!(
             "  {:<20} {:<34} {}",
             k.person,
             k.email.as_deref().unwrap_or("—"),
-            // Die Rechner stehen hier, weil rechner-genaues Adressieren noch
-            // nicht geht — man sieht wenigstens, wohin es gehen KÖNNTE.
-            k.rechner.join(", ")
+            // The machines are listed because addressing a single machine
+            // does not work yet — at least you see where it COULD go.
+            k.machines.join(", ")
         );
     }
 
@@ -151,22 +151,22 @@ fn kontakte(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn senden(args: &[String]) -> Result<(), String> {
-    let von = flagge(args, "--von");
-    let ziel = flagge(args, "--ziel");
+fn send(args: &[String]) -> Result<(), String> {
+    let from = flagge(args, "--von");
+    let target = flagge(args, "--ziel");
 
-    // Die Stellen der Flaggen und ihrer Werte sind kein Text.
-    let mut belegt: Vec<usize> = Vec::new();
+    // The positions of the flags and their values are not text.
+    let mut taken: Vec<usize> = Vec::new();
 
-    for (_, pos) in [&von, &ziel].into_iter().flatten() {
-        belegt.push(*pos);
-        belegt.push(pos + 1);
+    for (_, pos) in [&from, &target].into_iter().flatten() {
+        taken.push(*pos);
+        taken.push(pos + 1);
     }
 
     let rest: Vec<&String> = args
         .iter()
         .enumerate()
-        .filter(|(i, _)| !belegt.contains(i))
+        .filter(|(i, _)| !taken.contains(i))
         .map(|(_, a)| a)
         .collect();
 
@@ -183,13 +183,13 @@ fn senden(args: &[String]) -> Result<(), String> {
         .collect::<Vec<_>>()
         .join(" ");
 
-    // `-`: der Text kommt über stdin. So steht eine Nachricht nicht in der
-    // Befehlszeile, die jedes Konto des Rechners mit `ps` lesen kann.
+    // `-`: the text comes from stdin. That way a message is not on the command
+    // line, which every account on the machine can read with `ps`.
     let text = if text == "-" {
-        let mut gelesen = String::new();
-        std::io::Read::read_to_string(&mut std::io::stdin(), &mut gelesen)
+        let mut read = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut read)
             .map_err(|e| format!("Cannot read the message from stdin: {e}"))?;
-        gelesen
+        read
     } else {
         text
     };
@@ -201,73 +201,73 @@ fn senden(args: &[String]) -> Result<(), String> {
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
 
-    let mut nutzlast = serde_json::json!({ "an": person, "text": text });
+    let mut payload = serde_json::json!({ "an": person, "text": text });
 
-    if let Some((v, _)) = &von {
-        nutzlast["von"] = serde_json::json!(v);
+    if let Some((v, _)) = &from {
+        payload["von"] = serde_json::json!(v);
     }
 
-    if let Some((z, _)) = &ziel {
-        nutzlast["ziel"] = serde_json::json!(z);
+    if let Some((z, _)) = &target {
+        payload["ziel"] = serde_json::json!(z);
     }
 
-    let roh = mcp::call_tool(&connection, &token, "send-agent-message-tool", nutzlast)?;
+    let raw = mcp::call_tool(&connection, &token, "send-agent-message-tool", payload)?;
 
-    let gesendet: Gesendet = serde_json::from_value(roh)
+    let sent: Sent = serde_json::from_value(raw)
         .map_err(|e| format!("Cannot read the answer of send-agent-message-tool: {e}"))?;
 
     println!(
         "Message #{} is ready for {}.",
-        gesendet.id,
-        gesendet.an.as_deref().unwrap_or(person.as_str())
+        sent.id,
+        sent.to.as_deref().unwrap_or(person.as_str())
     );
 
     Ok(())
 }
 
-fn abholen(args: &[String]) -> Result<(), String> {
+fn fetch(args: &[String]) -> Result<(), String> {
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
-    let roh = mcp::call_tool(
+    let raw = mcp::call_tool(
         &connection,
         &token,
         "fetch-agent-messages-tool",
         serde_json::json!({}),
     )?;
 
-    // Unverändert durchreichen — das ist die Form, auf die sich imkr verlässt.
+    // Pass through unchanged — this is the shape imkr relies on.
     if args.iter().any(|a| a == "--json") {
         println!(
             "{}",
-            serde_json::to_string(&roh).map_err(|e| format!("{e}"))?
+            serde_json::to_string(&raw).map_err(|e| format!("{e}"))?
         );
 
         return Ok(());
     }
 
-    let postfach: Postfach = serde_json::from_value(roh)
+    let mailbox: Mailbox = serde_json::from_value(raw)
         .map_err(|e| format!("Cannot read the answer of fetch-agent-messages-tool: {e}"))?;
 
-    if postfach.nachrichten.is_empty() {
+    if mailbox.messages.is_empty() {
         println!("No messages.");
 
         return Ok(());
     }
 
-    for n in &postfach.nachrichten {
+    for n in &mailbox.messages {
         println!(
             "#{} from {}{}{}",
             n.id,
-            n.von_person.as_deref().unwrap_or("?"),
-            n.von.as_deref().map_or_default(|v| format!(" ({v})")),
-            n.ziel.as_deref().map_or_default(|z| format!(" → {z}"))
+            n.from_person.as_deref().unwrap_or("?"),
+            n.from.as_deref().map_or_default(|v| format!(" ({v})")),
+            n.target.as_deref().map_or_default(|z| format!(" → {z}"))
         );
 
         println!("  {}", n.text.replace('\n', "\n  "));
 
-        // Grösser als eins heisst: schon einmal geholt, nie bestätigt.
-        if n.abholungen > 1 {
-            println!("  (fetched {} times — not confirmed yet)", n.abholungen);
+        // More than one means: fetched before, never confirmed.
+        if n.fetches > 1 {
+            println!("  (fetched {} times — not confirmed yet)", n.fetches);
         }
 
         println!();
@@ -278,27 +278,27 @@ fn abholen(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn bestaetigen(args: &[String]) -> Result<(), String> {
-    let Some(roh) = args.first() else {
+fn confirm(args: &[String]) -> Result<(), String> {
+    let Some(raw) = args.first() else {
         return Err("`ai-brain-harness message confirm <number>`".to_string());
     };
 
-    let nummer: u64 = roh
+    let number: u64 = raw
         .trim_start_matches('#')
         .parse()
-        .map_err(|_| format!("`{roh}` is not a message number."))?;
+        .map_err(|_| format!("`{raw}` is not a message number."))?;
 
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
 
-    let antwort = mcp::call_tool_text(
+    let answer = mcp::call_tool_text(
         &connection,
         &token,
         "confirm-agent-message-tool",
-        serde_json::json!({ "message_id": nummer }),
+        serde_json::json!({ "message_id": number }),
     )?;
 
-    println!("{}", antwort.trim());
+    println!("{}", answer.trim());
 
     Ok(())
 }
@@ -308,22 +308,22 @@ mod tests {
     use super::flagge;
 
     fn args(v: &[&str]) -> Vec<String> {
-        v.iter().map(|s| s.to_string()).collect()
+        v.iter().map(ToString::to_string).collect()
     }
 
     #[test]
-    fn flagge_findet_wert_und_stelle() {
-        let a = args(&["Martin", "hallo", "--ziel", "arbeit/2"]);
+    fn flag_finds_value_and_position() {
+        let a = args(&["alice", "hello", "--ziel", "work/2"]);
 
-        assert_eq!(flagge(&a, "--ziel"), Some(("arbeit/2".to_string(), 2)));
+        assert_eq!(flagge(&a, "--ziel"), Some(("work/2".to_string(), 2)));
         assert_eq!(flagge(&a, "--von"), None);
     }
 
     #[test]
-    fn flagge_ohne_wert_gilt_nicht() {
-        // `--ziel --von x` darf nicht „--von" als Ziel nehmen, und ein
-        // abschliessendes `--ziel` ohne Wert darf nicht abstürzen.
+    fn flag_without_value_does_not_count() {
+        // `--ziel --von x` must not take "--von" as the target, and a trailing
+        // `--ziel` without a value must not crash.
         assert_eq!(flagge(&args(&["--ziel", "--von", "x"]), "--ziel"), None);
-        assert_eq!(flagge(&args(&["hallo", "--ziel"]), "--ziel"), None);
+        assert_eq!(flagge(&args(&["hello", "--ziel"]), "--ziel"), None);
     }
 }

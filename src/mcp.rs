@@ -1,45 +1,44 @@
-//! MCP-Server über stdio.
+//! MCP server over stdio.
 //!
-//! Claude Code startet diesen Prozess und spricht JSON-RPC über stdin/stdout.
-//! Wir reichen jede Nachricht an den MCP-Endpunkt der Instanz weiter und geben
-//! die Antwort zurück — mit einem gültigen Token davor.
+//! Claude Code starts this process and speaks JSON-RPC over stdin/stdout. We
+//! pass every message on to the instance's MCP endpoint and return the
+//! answer — with a valid token in front.
 //!
-//! Das ist der Teil, der den bisherigen Sonderweg ersetzt: Bisher hing dieser
-//! Rechner über `php artisan mcp:start brain` am Repo-Verzeichnis, ohne
-//! OAuth, ohne Gerät, nicht widerrufbar und nur hier lauffähig. Jetzt geht
-//! jeder Rechner denselben Weg über die Domain.
+//! This replaces the earlier special path, where this machine was attached to
+//! the repository directory through `php artisan mcp:start brain`: no OAuth,
+//! no device, not revocable and only runnable here. Now every machine takes
+//! the same way over the domain.
 //!
-//! Zwei Dinge sind hier heikel:
+//! Two things are delicate here:
 //!
-//! * **stdout gehört dem Protokoll.** Jede Ausgabe, die kein JSON-RPC ist,
-//!   bricht die Verbindung. Alle Meldungen gehen deshalb nach stderr.
-//! * **Benachrichtigungen haben keine Antwort.** JSON-RPC-Nachrichten ohne
-//!   `id` sind Notifications; auf sie darf nichts zurückgeschrieben werden,
-//!   sonst wartet die Gegenseite auf eine Antwort, die es nicht gibt.
+//! * **stdout belongs to the protocol.** Any output that is not JSON-RPC
+//!   breaks the connection, so all messages go to stderr.
+//! * **Notifications have no answer.** JSON-RPC messages without an `id` are
+//!   notifications; nothing may be written back for them, or the other side
+//!   waits for an answer that never comes.
 
 use crate::config::{self, Connection};
 use serde::Deserialize;
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
 
-/// Frist fuer einen Werkzeugaufruf an die Instanz.
+/// Timeout for one tool call to the instance.
 ///
-/// **Ohne Frist legt eine festgefahrene Verbindung die ganze Sitzung lahm.**
-/// Dieser Server arbeitet stdin streng der Reihe nach ab: haengt eine Anfrage,
-/// steht alles dahinter an. Am 16.10.2026 genau so erlebt — der MCP-Server
-/// einer 25 Stunden alten Sitzung wartete mit vier offenen Sockets, und jeder
-/// weitere Werkzeugaufruf lief ins Leere, waehrend derselbe Aufruf durch einen
-/// frischen Prozess in 0,4 s antwortete. Von aussen sah es aus, als sei die
-/// Instanz krank; sie war es nicht.
+/// **Without a timeout, one stuck connection stalls the whole session.** This
+/// server handles stdin strictly in order: if one request hangs, everything
+/// behind it waits. Seen exactly so — the MCP server of a 25-hour-old session
+/// sat on four open sockets and every further tool call went nowhere, while
+/// the same call through a fresh process answered in 0.4 s. From outside it
+/// looked as if the instance were sick; it was not.
 ///
-/// Grosszuegig gewaehlt: `get-context-tool` liefert sechsstellige Zeichenmengen,
-/// und ein Abbruch mitten in einer echten Antwort waere schlimmer als Warten.
-/// Entscheidend ist nicht die Hoehe, sondern dass es ueberhaupt eine gibt.
-const FRIST_WERKZEUG: Duration = Duration::from_secs(180);
+/// Chosen generously: `get-context-tool` returns six-figure character counts,
+/// and aborting in the middle of a real answer would be worse than waiting.
+/// What matters is not the value but that there is one.
+const TOOL_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Frist fuer die Token-Beschaffung. Kurz: das ist ein kleiner Austausch, und
-/// ohne Token geht ohnehin nichts weiter.
-const FRIST_TOKEN: Duration = Duration::from_secs(20);
+/// Timeout for getting a token. Short: it is a small exchange, and without a
+/// token nothing goes on anyway.
+const TOKEN_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Deserialize)]
 struct TokenResponse {
@@ -55,9 +54,9 @@ fn default_expiry() -> u64 {
 struct TokenCache {
     value: String,
     valid_until: Instant,
-    /// Laufzeit laut Instanz, damit die Ablage auf der Platte dieselbe Frist
-    /// benutzt wie der Speicher — sonst laufen zwei Regeln nebeneinander.
-    laufzeit: u64,
+    /// Lifetime as the instance gave it, so the store on disk uses the same
+    /// deadline as the memory cache — otherwise two rules run side by side.
+    lifetime: u64,
 }
 
 pub fn serve() -> Result<(), String> {
@@ -91,14 +90,13 @@ pub fn serve() -> Result<(), String> {
 
         let is_notification = message.get("id").is_none();
 
-        // **Eigene Werkzeuge VOR dem Token.** Der Tunnel hat mit AI Brain
-        // nichts zu tun: er oeffnet den Browser des Menschen auf dessen
-        // Rechner. Wer ihn erst nach einem Token-Abruf bedient, macht ihn von
-        // etwas abhaengig, das er nicht braucht — und unbrauchbar, wenn die
-        // Instanz gerade nicht erreichbar ist.
-        if let Some(antwort) = eigenes_werkzeug(&message) {
+        // **Own tools BEFORE the token.** The tunnel has nothing to do with
+        // AI Brain: it opens the person's browser on their machine. Serving
+        // it only after fetching a token makes it depend on something it
+        // does not need — and useless while the instance is unreachable.
+        if let Some(answer) = own_tool(&message) {
             if !is_notification {
-                writeln!(stdout, "{antwort}").map_err(|e| format!("cannot write stdout: {e}"))?;
+                writeln!(stdout, "{answer}").map_err(|e| format!("cannot write stdout: {e}"))?;
                 stdout
                     .flush()
                     .map_err(|e| format!("cannot flush stdout: {e}"))?;
@@ -113,7 +111,7 @@ pub fn serve() -> Result<(), String> {
                 eprintln!("ai-brain-harness: {err}");
 
                 if !is_notification {
-                    respond_with_error(&mut stdout, &message, err.meldung())?;
+                    respond_with_error(&mut stdout, &message, err.message())?;
                 }
 
                 continue;
@@ -123,7 +121,7 @@ pub fn serve() -> Result<(), String> {
         match forward(&connection, &token, trimmed) {
             Ok(Some(body)) => {
                 if !is_notification {
-                    let body = mit_eigenen_werkzeugen(&message, body);
+                    let body = with_own_tools(&message, body);
 
                     writeln!(stdout, "{body}").map_err(|e| format!("cannot write stdout: {e}"))?;
                     stdout
@@ -132,7 +130,7 @@ pub fn serve() -> Result<(), String> {
                 }
             }
             Ok(None) => {
-                // Leere Antwort — bei Notifications der Normalfall.
+                // Empty answer — the normal case for notifications.
             }
             Err(err) => {
                 eprintln!("ai-brain-harness: {err}");
@@ -147,89 +145,87 @@ pub fn serve() -> Result<(), String> {
     Ok(())
 }
 
-/// Einmalig einen Token holen — für Aufrufe ausserhalb der Dauerschleife
-/// (etwa die Synchronisation), die keinen Zwischenspeicher brauchen.
-/// Abstand zum Ablauf, in Sekunden.
+/// Margin before expiry, in seconds.
 ///
-/// Ein Token, das in einer Sekunde abläuft, ist für einen Aufruf, der gerade
-/// beginnt, schon zu alt — und die Uhren von Rechner und Server stimmen nie
-/// genau.
-const TOKEN_ABSTAND: i64 = 120;
+/// A token that expires in one second is already too old for a call that is
+/// just starting — and the clocks of machine and server never agree exactly.
+const TOKEN_MARGIN: i64 = 120;
 
+/// The token as stored on disk. The field names are the file format.
 #[derive(serde::Serialize, serde::Deserialize)]
-struct TokenAblage {
+struct StoredToken {
     access_token: String,
-    gueltig_bis: i64,
+    #[serde(rename = "gueltig_bis")]
+    valid_until: i64,
 }
 
-fn token_pfad() -> Option<std::path::PathBuf> {
+fn token_path() -> Option<std::path::PathBuf> {
     config::config_dir().ok().map(|d| d.join("token.json"))
 }
 
-/// Bis wann ein Token als gültig gelten soll.
+/// Until when a token should count as valid.
 ///
-/// Eigene Funktion, damit die Regel prüfbar ist, ohne eine Uhr zu stellen.
-fn ablauf(jetzt: i64, laufzeit: i64) -> i64 {
-    jetzt + (laufzeit - TOKEN_ABSTAND).max(0)
+/// A function of its own so the rule can be tested without setting a clock.
+fn expiry(now: i64, lifetime: i64) -> i64 {
+    now.saturating_add((lifetime - TOKEN_MARGIN).max(0))
 }
 
-fn jetzt() -> i64 {
+fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn token_aus_ablage() -> Option<String> {
-    let roh = std::fs::read_to_string(token_pfad()?).ok()?;
-    let ablage: TokenAblage = serde_json::from_str(&roh).ok()?;
+fn stored_token() -> Option<String> {
+    let raw = std::fs::read_to_string(token_path()?).ok()?;
+    let stored: StoredToken = serde_json::from_str(&raw).ok()?;
 
-    (ablage.gueltig_bis > jetzt()).then_some(ablage.access_token)
+    (stored.valid_until > now()).then_some(stored.access_token)
 }
 
-fn token_ablegen(token: &str, laufzeit: u64) -> Option<()> {
-    let pfad = token_pfad()?;
+fn store_token(token: &str, lifetime: u64) -> Option<()> {
+    let path = token_path()?;
 
-    let inhalt = serde_json::to_string(&TokenAblage {
+    let content = serde_json::to_string(&StoredToken {
         access_token: token.to_string(),
-        gueltig_bis: ablauf(jetzt(), laufzeit as i64),
+        valid_until: expiry(now(), i64::try_from(lifetime).unwrap_or(i64::MAX)),
     })
     .ok()?;
 
-    // Die Datei trägt ein Bearer-Token mit einer Stunde Laufzeit.
-    crate::config::geheim_schreiben(&pfad, inhalt.as_bytes()).ok()?;
+    // The file holds a bearer token with an hour's lifetime.
+    crate::config::geheim_schreiben(&path, content.as_bytes()).ok()?;
 
     Some(())
 }
 
-/// Ein abgelehntes Token aus der Ablage werfen.
+/// Throws a refused token out of the store.
 ///
-/// Ohne das blieb ein serverseitig ungültig gewordenes Token bis zu einer
-/// Stunde liegen und JEDER Aufruf scheiterte — mit einer Meldung, die nach
-/// einem Fehler der Instanz aussieht.
+/// Without this, a token the server had invalidated stayed for up to an hour
+/// and EVERY call failed — with a message that looks like an error of the
+/// instance.
 pub fn token_verwerfen() {
-    if let Some(pfad) = token_pfad() {
-        let _ = std::fs::remove_file(pfad);
+    if let Some(path) = token_path() {
+        let _ = std::fs::remove_file(path);
     }
 }
 
-/// Warum ein Zugangstoken nicht zu haben war.
+/// Why no access token could be had.
 ///
-/// **Die beiden Fälle sind nicht derselbe Befund, und ein Mensch liest sie
-/// verschieden.** „Der Zugang ist weg" heisst: neu koppeln. „Die Instanz
-/// antwortet nicht" heisst: warten oder ans Netz denken. Solange beides eine
-/// Zeichenkette war, musste jeder Aufrufer sie nach Wörtern durchsuchen, um
-/// das eine vom anderen zu unterscheiden — und eine umformulierte Meldung
-/// hätte die Unterscheidung still gekippt.
+/// **The two cases are not the same finding, and a person reads them
+/// differently.** "The access is gone" means: pair again. "The instance does
+/// not answer" means: wait or check the network. While both were a string,
+/// every caller had to search it for words to tell them apart — and a
+/// reworded message would have silently broken the distinction.
 pub enum TokenFehler {
-    /// Die Instanz weist den Gerätezugang ab (401 am Token-Endpunkt). Entzogen
-    /// unter „Meine Geräte", oder das Geheimnis stimmt nicht mehr.
+    /// The instance refuses the device access (401 at the token endpoint).
+    /// Revoked under "My devices", or the secret no longer matches.
     Abgewiesen(String),
-    /// Alles andere: kein Netz, Zeitüberschreitung, unlesbare Antwort.
+    /// Everything else: no network, timeout, unreadable answer.
     Sonst(String),
 }
 
 impl TokenFehler {
-    pub fn meldung(&self) -> &str {
+    pub fn message(&self) -> &str {
         match self {
             TokenFehler::Abgewiesen(m) | TokenFehler::Sonst(m) => m,
         }
@@ -238,46 +234,45 @@ impl TokenFehler {
 
 impl std::fmt::Display for TokenFehler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.meldung())
+        f.write_str(self.message())
     }
 }
 
-/// Ein Zugangstoken für einen einzelnen Befehl.
+/// An access token for a single command.
 ///
-/// **Über Prozessgrenzen zwischengespeichert, nicht nur im Arbeitsspeicher.**
-/// Der Speicher in {@link serve} hilft nur dem langlebigen Proxy; ein kurzer
-/// Aufruf startet, prägt und endet. Ein Abholer, der alle 30 Sekunden ruft,
-/// erzeugte damit 120 Token pro Stunde — am 14.10.2026 gemessen: 600 bis 760
-/// pro Stunde auf diesem Rechner, weil mehrere Abholer liefen. Jede Prägung
-/// kostet die Instanz knapp eine halbe Sekunde.
+/// **Cached across processes, not only in memory.** The cache in [`serve`]
+/// only helps the long-lived proxy; a short call starts, mints and ends. A
+/// poller calling every 30 seconds would mint 120 tokens an hour — measured
+/// on one machine: 600 to 760 an hour, because several pollers ran. Every
+/// mint costs the instance almost half a second.
 pub fn access_token(connection: &Connection) -> Result<String, String> {
-    access_token_typisiert(connection).map_err(|e| e.meldung().to_string())
+    access_token_typisiert(connection).map_err(|e| e.message().to_string())
 }
 
-/// Dasselbe, mit dem Grund als Typ statt als Satz.
+/// The same, with the reason as a type instead of a sentence.
 ///
-/// Für Aufrufer, die „abgemeldet" von „nicht erreichbar" unterscheiden müssen —
-/// `status` tut das.
+/// For callers that must tell "signed out" from "unreachable" — `status`
+/// does.
 pub fn access_token_typisiert(connection: &Connection) -> Result<String, TokenFehler> {
-    if let Some(token) = token_aus_ablage() {
+    if let Some(token) = stored_token() {
         return Ok(token);
     }
 
     let mut cache = None;
-    let wert = token(connection, &mut cache)?;
+    let value = token(connection, &mut cache)?;
 
-    // Scheitert das Ablegen, ist das kein Grund, den Aufruf abzubrechen — es
-    // kostet nur den nächsten Aufruf eine Prägung.
-    token_ablegen(&wert, cache.as_ref().map_or(3600, |c| c.laufzeit));
+    // Failing to store is no reason to abort the call — it only costs the
+    // next call a mint.
+    store_token(&value, cache.as_ref().map_or(3600, |c| c.lifetime));
 
-    Ok(wert)
+    Ok(value)
 }
 
-/// Holt einen Token und behält ihn, bis er fast abgelaufen ist.
+/// Gets a token and keeps it until it has almost expired.
 ///
-/// Der Puffer von 60 Sekunden ist kein Zierrat: ohne ihn läuft ein Token
-/// zwischen Prüfung und Ankunft beim Server ab, und der Aufruf scheitert mit
-/// einem 401, für den es keine erkennbare Ursache gibt.
+/// The 60-second buffer is not decoration: without it a token expires
+/// between the check and its arrival at the server, and the call fails with a
+/// 401 that has no visible cause.
 fn token(connection: &Connection, cache: &mut Option<TokenCache>) -> Result<String, TokenFehler> {
     if let Some(cached) = cache {
         if Instant::now() < cached.valid_until {
@@ -286,7 +281,7 @@ fn token(connection: &Connection, cache: &mut Option<TokenCache>) -> Result<Stri
     }
 
     let response = ureq::post(&connection.token_endpoint)
-        .timeout(FRIST_TOKEN)
+        .timeout(TOKEN_TIMEOUT)
         .set("Accept", "application/json")
         .send_form(&[
             ("grant_type", "client_credentials"),
@@ -312,20 +307,20 @@ fn token(connection: &Connection, cache: &mut Option<TokenCache>) -> Result<Stri
     *cache = Some(TokenCache {
         value: token.access_token.clone(),
         valid_until: Instant::now() + lifetime,
-        laufzeit: token.expires_in,
+        lifetime: token.expires_in,
     });
 
     Ok(token.access_token)
 }
 
-/// Ruft ein Werkzeug der Instanz auf und gibt dessen Nutzlast als JSON zurück.
+/// Calls a tool of the instance and returns its payload as JSON.
 ///
-/// Der `mcp`-Unterbefehl reicht fremde Anfragen nur durch; hier formt der
-/// ai-brain-harness selbst eine. Beides läuft über denselben Kanal und dieselbe
-/// Anmeldung — es gibt genau einen Weg zur Instanz, und der ist MCP.
+/// The `mcp` subcommand only passes other clients' requests through; here the
+/// harness builds one itself. Both use the same channel and the same sign-in
+/// — there is exactly one way to the instance, and that is MCP.
 ///
-/// Ein `initialize` ist nicht nötig: Der HTTP-Weg ist zustandslos, jede
-/// Anfrage trägt ihre Anmeldung selbst.
+/// No `initialize` is needed: the HTTP transport is stateless, every request
+/// carries its own sign-in.
 pub fn call_tool(
     connection: &Connection,
     token: &str,
@@ -343,28 +338,28 @@ pub fn call_tool(
     let body = forward(connection, token, &payload)?
         .ok_or_else(|| format!("The instance gave no answer to {name}."))?;
 
-    let antwort: serde_json::Value = serde_json::from_str(&nutzlast(&body))
+    let answer: serde_json::Value = serde_json::from_str(&payload_of(&body))
         .map_err(|e| format!("The answer to {name} cannot be read: {e}"))?;
 
-    if let Some(fehler) = antwort.get("error") {
-        let grund = fehler
+    if let Some(error) = answer.get("error") {
+        let reason = error
             .get("message")
             .and_then(|m| m.as_str())
             .unwrap_or("no reason given");
 
-        return Err(format!("The instance refuses {name}: {grund}"));
+        return Err(format!("The instance refuses {name}: {reason}"));
     }
 
-    let text = antwort
+    let text = answer
         .pointer("/result/content/0/text")
         .and_then(|t| t.as_str())
         .ok_or_else(|| format!("The answer to {name} has no content."))?;
 
-    // Ein abgelehnter Aufruf kommt als gewöhnliche Antwort mit `isError` —
-    // der Text ist dann eine Meldung, kein JSON. Ohne diese Abzweigung
-    // scheiterte er als "unlesbares JSON" und die eigentliche Begründung
-    // (etwa: das Gerät gehört jemand anderem) ginge verloren.
-    if antwort
+    // A refused call comes as an ordinary answer with `isError` — the text is
+    // then a message, not JSON. Without this branch it failed as "unreadable
+    // JSON" and the actual reason (say: the device belongs to someone else)
+    // was lost.
+    if answer
         .pointer("/result/isError")
         .and_then(serde_json::Value::as_bool)
         == Some(true)
@@ -376,13 +371,13 @@ pub fn call_tool(
         .map_err(|e| format!("The content of {name} is not JSON: {e} — {text}"))
 }
 
-/// Wie `call_tool`, gibt aber den Text zurück statt ihn als JSON zu lesen.
+/// Like `call_tool`, but returns the text instead of reading it as JSON.
 ///
-/// Für Werkzeuge, die bewusst Prosa liefern (`get-task-tool` und Verwandte).
-/// Das ist **kein** Bruch der Regel „ein Programm liest keine Prosa": Der Text
-/// wird hier nicht zerlegt, sondern an ein Sprachmodell weitergegeben — und
-/// dafür ist er gemacht. Wer aus so einer Antwort Felder herausziehen will,
-/// braucht ein Bundle-Werkzeug, nicht diese Funktion.
+/// For tools that deliberately return prose (`get-task-tool` and relatives).
+/// This does **not** break the rule "a program reads no prose": the text is
+/// not taken apart here but handed to a language model — which is what it is
+/// made for. Whoever wants fields out of such an answer needs a bundle tool,
+/// not this function.
 pub fn call_tool_text(
     connection: &Connection,
     token: &str,
@@ -400,24 +395,24 @@ pub fn call_tool_text(
     let body = forward(connection, token, &payload)?
         .ok_or_else(|| format!("The instance gave no answer to {name}."))?;
 
-    let antwort: serde_json::Value = serde_json::from_str(&nutzlast(&body))
+    let answer: serde_json::Value = serde_json::from_str(&payload_of(&body))
         .map_err(|e| format!("The answer to {name} cannot be read: {e}"))?;
 
-    if let Some(fehler) = antwort.get("error") {
-        let grund = fehler
+    if let Some(error) = answer.get("error") {
+        let reason = error
             .get("message")
             .and_then(|m| m.as_str())
             .unwrap_or("no reason given");
 
-        return Err(format!("The instance refuses {name}: {grund}"));
+        return Err(format!("The instance refuses {name}: {reason}"));
     }
 
-    let text = antwort
+    let text = answer
         .pointer("/result/content/0/text")
         .and_then(|t| t.as_str())
         .ok_or_else(|| format!("The answer to {name} has no content."))?;
 
-    if antwort
+    if answer
         .pointer("/result/isError")
         .and_then(serde_json::Value::as_bool)
         == Some(true)
@@ -428,36 +423,45 @@ pub fn call_tool_text(
     Ok(text.to_string())
 }
 
-/// Zieht aus der Antwort das JSON heraus.
+/// Pulls the JSON out of the answer.
 ///
-/// Die Instanz darf laut Protokoll auch als Ereignisstrom antworten
-/// (`text/event-stream`). Dann steht die Nutzlast hinter `data:`, und der Rest
-/// sind Rahmenzeilen, an denen ein JSON-Parser scheitert.
-fn nutzlast(body: &str) -> String {
-    if !body.lines().any(|z| z.starts_with("data:")) {
+/// By the protocol the instance may also answer as an event stream
+/// (`text/event-stream`). Then the payload follows `data:`, and the rest are
+/// framing lines a JSON parser fails on.
+fn payload_of(body: &str) -> String {
+    if !body.lines().any(|l| l.starts_with("data:")) {
         return body.trim().to_string();
     }
 
     body.lines()
-        .filter_map(|z| z.strip_prefix("data:"))
+        .filter_map(|l| l.strip_prefix("data:"))
         .map(str::trim)
-        .rfind(|z| !z.is_empty())
+        .rfind(|l| !l.is_empty())
         .unwrap_or("")
         .to_string()
 }
 
 fn forward(connection: &Connection, token: &str, payload: &str) -> Result<Option<String>, String> {
+    // NOT `into_string()`: that caps at 10 MB and fails with "response too
+    // big". An entry with a binary attachment is above that — `kami` brings a
+    // 9 MB ZIP that grows to about 12 MB as Base64. The cap would hit exactly
+    // the case Base64 encoding was introduced for.
+    //
+    // The limit stays, but generous: without any limit a misdirected answer
+    // could fill the memory.
+    const MAX_BODY: u64 = 256 * 1024 * 1024;
+
     let response = ureq::post(&connection.mcp_url)
-        .timeout(FRIST_WERKZEUG)
+        .timeout(TOOL_TIMEOUT)
         .set("Authorization", &format!("Bearer {token}"))
         .set("Content-Type", "application/json")
         .set("Accept", "application/json, text/event-stream")
         .send_string(payload)
         .map_err(|e| match e {
             ureq::Error::Status(code, resp) => {
-                // Ein abgelehnter Token gehört nicht in die Ablage. Sonst
-                // scheitert jeder weitere Aufruf bis zum Ablauf an demselben
-                // Token, und die Meldung zeigt auf die Instanz.
+                // A refused token does not belong in the store. Otherwise
+                // every further call fails on the same token until it
+                // expires, and the message points at the instance.
                 if code == 401 {
                     token_verwerfen();
                 }
@@ -465,23 +469,13 @@ fn forward(connection: &Connection, token: &str, payload: &str) -> Result<Option
                 let body = resp.into_string().unwrap_or_default();
                 format!("The instance answers with HTTP {code}: {}", body.trim())
             }
-            other => format!("Cannot reach the instance: {other}"),
+            other @ ureq::Error::Transport(_) => format!("Cannot reach the instance: {other}"),
         })?;
-
-    // NICHT `into_string()`: Das deckelt bei 10 MB und bricht mit „response too
-    // big" ab. Ein Eintrag mit Binäranhang liegt darüber — `kami` bringt eine
-    // 9 MB grosse ZIP mit, die als Base64 auf rund 12 MB wächst. Der Deckel
-    // träfe damit ausgerechnet den Fall, für den die Base64-Kodierung überhaupt
-    // eingeführt wurde.
-    //
-    // Die Obergrenze bleibt, aber grosszügig: ohne jede Grenze könnte eine
-    // fehlgeleitete Antwort den Arbeitsspeicher füllen.
-    const OBERGRENZE: u64 = 256 * 1024 * 1024;
 
     let mut body = String::new();
     response
         .into_reader()
-        .take(OBERGRENZE)
+        .take(MAX_BODY)
         .read_to_string(&mut body)
         .map_err(|e| format!("The instance's answer cannot be read: {e}"))?;
 
@@ -494,32 +488,32 @@ fn forward(connection: &Connection, token: &str, payload: &str) -> Result<Option
     Ok(Some(trimmed.to_string()))
 }
 
-/// Gehoert dieser Aufruf einem Werkzeug, das der Harness SELBST bedient?
+/// Does this call belong to a tool the harness serves ITSELF?
 ///
-/// Nur `tools/call`, und nur fuer die Namen, die `tunnel::fuer_mcp` kennt.
-/// Alles andere geht unveraendert an die Instanz — dieser Server ist ein Proxy
-/// und soll es bleiben.
-fn eigenes_werkzeug(message: &serde_json::Value) -> Option<String> {
+/// Only `tools/call`, and only for the names `tunnel::fuer_mcp` knows.
+/// Everything else goes to the instance unchanged — this server is a proxy
+/// and should stay one.
+fn own_tool(message: &serde_json::Value) -> Option<String> {
     if message.get("method").and_then(|m| m.as_str()) != Some("tools/call") {
         return None;
     }
 
     let name = message.pointer("/params/name")?.as_str()?;
 
-    let argumente = message
+    let arguments = message
         .pointer("/params/arguments")
         .cloned()
         .unwrap_or_else(|| serde_json::json!({}));
 
-    let ergebnis = crate::tunnel::fuer_mcp(name, &argumente)?;
+    let result = crate::tunnel::fuer_mcp(name, &arguments)?;
     let id = message
         .get("id")
         .cloned()
         .unwrap_or(serde_json::Value::Null);
 
-    let (text, fehler) = match ergebnis {
+    let (text, is_error) = match result {
         Ok(text) => (text, false),
-        Err(grund) => (grund, true),
+        Err(reason) => (reason, true),
     };
 
     Some(
@@ -528,43 +522,43 @@ fn eigenes_werkzeug(message: &serde_json::Value) -> Option<String> {
             "id": id,
             "result": {
                 "content": [{ "type": "text", "text": text }],
-                "isError": fehler,
+                "isError": is_error,
             },
         })
         .to_string(),
     )
 }
 
-/// Die eigenen Werkzeuge in eine `tools/list`-Antwort einfuegen.
+/// Adds the own tools to a `tools/list` answer.
 ///
-/// Schlaegt das Anreichern fehl — unerwartete Antwortform, kaputtes JSON —,
-/// geht die Antwort der Instanz **unveraendert** durch. Eine Werkzeugliste
-/// halb zu ersetzen waere schlimmer als eine ohne unsere drei.
-fn mit_eigenen_werkzeugen(message: &serde_json::Value, body: String) -> String {
+/// If that fails — unexpected answer shape, broken JSON — the instance's
+/// answer goes through **unchanged**. Replacing half a tool list would be
+/// worse than one without our three.
+fn with_own_tools(message: &serde_json::Value, body: String) -> String {
     if message.get("method").and_then(|m| m.as_str()) != Some("tools/list") {
         return body;
     }
 
-    // Der Ereignisstrom (`data:`-Zeilen) wird nicht angefasst: dort muesste die
-    // Rahmung mitgeschrieben werden, und das ist dieser Stelle nicht wert.
-    if body.lines().any(|z| z.starts_with("data:")) {
+    // The event stream (`data:` lines) is left alone: the framing would have
+    // to be rewritten too, and that is not worth it here.
+    if body.lines().any(|l| l.starts_with("data:")) {
         return body;
     }
 
-    let Ok(mut antwort) = serde_json::from_str::<serde_json::Value>(&body) else {
+    let Ok(mut answer) = serde_json::from_str::<serde_json::Value>(&body) else {
         return body;
     };
 
-    let Some(liste) = antwort
+    let Some(list) = answer
         .pointer_mut("/result/tools")
         .and_then(|t| t.as_array_mut())
     else {
         return body;
     };
 
-    liste.extend(crate::tunnel::werkzeuge());
+    list.extend(crate::tunnel::werkzeuge());
 
-    antwort.to_string()
+    answer.to_string()
 }
 
 fn respond_with_error(
@@ -589,12 +583,12 @@ fn respond_with_error(
     Ok(())
 }
 
-/// Fragt die Instanz, welche Werkzeuge sie anbietet.
+/// Asks the instance which tools it offers.
 ///
-/// **Wofuer.** Der eigene Loop muss dem Modell die Werkzeuge beschreiben, und
-/// die Beschreibungen gehoeren der Instanz — nicht einer Liste hier im Harness.
-/// Eine solche Liste waere ab dem naechsten neuen Werkzeug in AI Brain falsch,
-/// und zwar stillschweigend: das Modell wuesste nichts davon.
+/// **What for.** The harness' own loop must describe the tools to the model,
+/// and the descriptions belong to the instance — not to a list here in the
+/// harness. Such a list would be wrong from the next new tool in AI Brain on,
+/// and silently so: the model would know nothing about it.
 pub fn tools_list(connection: &Connection, token: &str) -> Result<Vec<serde_json::Value>, String> {
     let payload = serde_json::json!({
         "jsonrpc": "2.0",
@@ -606,19 +600,19 @@ pub fn tools_list(connection: &Connection, token: &str) -> Result<Vec<serde_json
     let body = forward(connection, token, &payload)?
         .ok_or_else(|| "The instance gave no answer to tools/list.".to_string())?;
 
-    let antwort: serde_json::Value = serde_json::from_str(&nutzlast(&body))
+    let answer: serde_json::Value = serde_json::from_str(&payload_of(&body))
         .map_err(|e| format!("The answer to tools/list cannot be read: {e}"))?;
 
-    if let Some(fehler) = antwort.get("error") {
-        let grund = fehler
+    if let Some(error) = answer.get("error") {
+        let reason = error
             .get("message")
             .and_then(|m| m.as_str())
             .unwrap_or("no reason given");
 
-        return Err(format!("The instance refuses tools/list: {grund}"));
+        return Err(format!("The instance refuses tools/list: {reason}"));
     }
 
-    Ok(antwort
+    Ok(answer
         .pointer("/result/tools")
         .and_then(|t| t.as_array())
         .cloned()
@@ -627,52 +621,49 @@ pub fn tools_list(connection: &Connection, token: &str) -> Result<Vec<serde_json
 
 #[cfg(test)]
 mod tests {
-    use super::{ablauf, TOKEN_ABSTAND};
+    use super::{expiry, TOKEN_MARGIN};
 
     #[test]
-    fn ablauf_zieht_den_abstand_ab_und_wird_nie_negativ() {
-        // Eine Stunde Laufzeit, zwei Minuten Abstand: 58 Minuten gueltig.
-        assert_eq!(ablauf(1_000, 3600), 1_000 + 3600 - TOKEN_ABSTAND);
+    fn expiry_subtracts_the_margin_and_never_goes_negative() {
+        // One hour lifetime, two minutes margin: valid for 58 minutes.
+        assert_eq!(expiry(1_000, 3600), 1_000 + 3600 - TOKEN_MARGIN);
 
-        // Eine Laufzeit KUERZER als der Abstand darf nicht in die
-        // Vergangenheit zeigen — sonst gilt das Token nie und jeder Aufruf
-        // praegt neu, also genau der Zustand, den die Ablage behebt.
-        assert_eq!(ablauf(1_000, 60), 1_000);
-        assert_eq!(ablauf(1_000, 0), 1_000);
+        // A lifetime SHORTER than the margin must not point into the past —
+        // otherwise the token never counts and every call mints anew, exactly
+        // the state the store fixes.
+        assert_eq!(expiry(1_000, 60), 1_000);
+        assert_eq!(expiry(1_000, 0), 1_000);
 
-        // Und die Grenze selbst: genau der Abstand ergibt sofort ablaufend,
-        // nicht negativ.
-        assert_eq!(ablauf(1_000, TOKEN_ABSTAND), 1_000);
+        // And the edge itself: exactly the margin means expiring now, not
+        // negative.
+        assert_eq!(expiry(1_000, TOKEN_MARGIN), 1_000);
     }
 
-    use super::nutzlast;
+    use super::payload_of;
 
-    /// `nutzlast` war bis zum 14.10.2026 ungetestet — aufgefallen beim
-    /// Aufräumen eines clippy-Befundes (`filter(..).last()` → `rfind`). Ein
-    /// Umbau an einer Parse-Funktion ohne Test ist eine Wette; hier ist der
-    /// Test, der sie unnötig macht.
+    /// Guards the `filter(..).last()` → `rfind` rewrite: changing a parse
+    /// function without a test is a bet.
     #[test]
-    fn nutzlast_nimmt_das_letzte_datenfeld() {
-        // Der Normalfall: eine gewöhnliche JSON-Antwort ohne SSE-Rahmen.
-        assert_eq!(nutzlast("  {\"ok\":true}  "), "{\"ok\":true}");
+    fn payload_takes_the_last_data_field() {
+        // The normal case: a plain JSON answer without SSE framing.
+        assert_eq!(payload_of("  {\"ok\":true}  "), "{\"ok\":true}");
 
-        // SSE: Es zählt das LETZTE nicht-leere `data:` — bei MCP über HTTP
-        // kommt die Antwort als Ereignisstrom, und davor können Kommentar-
-        // und Leerzeilen stehen.
-        let strom = ": ping\n\
+        // SSE: the LAST non-empty `data:` counts — MCP over HTTP answers as
+        // an event stream, and comment and blank lines may come first.
+        let stream = ": ping\n\
                      event: message\n\
                      data: {\"erste\":1}\n\
                      \n\
                      data:\n\
                      data: {\"letzte\":2}\n\
                      \n";
-        assert_eq!(nutzlast(strom), "{\"letzte\":2}");
+        assert_eq!(payload_of(stream), "{\"letzte\":2}");
 
-        // Nur leere Datenfelder: leere Zeichenkette, kein Absturz.
-        assert_eq!(nutzlast("data:\ndata:   \n"), "");
+        // Only empty data fields: empty string, no crash.
+        assert_eq!(payload_of("data:\ndata:   \n"), "");
 
-        // Ein einzelnes Feld ohne Leerzeichen hinter dem Doppelpunkt.
-        assert_eq!(nutzlast("data:{\"a\":1}"), "{\"a\":1}");
+        // A single field without a space after the colon.
+        assert_eq!(payload_of("data:{\"a\":1}"), "{\"a\":1}");
     }
 }
 
@@ -681,37 +672,37 @@ mod proxy_tests {
     use super::*;
 
     #[test]
-    fn nur_tools_call_wird_abgefangen() {
-        // Alles andere ist Sache der Instanz. Dieser Server ist ein Proxy.
-        for methode in ["tools/list", "initialize", "ping"] {
-            let m = serde_json::json!({"jsonrpc":"2.0","id":1,"method":methode});
+    fn only_tools_call_is_intercepted() {
+        // Everything else is the instance's business. This server is a proxy.
+        for method in ["tools/list", "initialize", "ping"] {
+            let m = serde_json::json!({"jsonrpc":"2.0","id":1,"method":method});
 
-            assert!(eigenes_werkzeug(&m).is_none(), "{methode}");
+            assert!(own_tool(&m).is_none(), "{method}");
         }
     }
 
     #[test]
-    fn ein_fremdes_werkzeug_geht_an_die_instanz() {
+    fn a_foreign_tool_goes_to_the_instance() {
         let m = serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": "list-tasks-tool", "arguments": {} },
         });
 
-        assert!(eigenes_werkzeug(&m).is_none());
+        assert!(own_tool(&m).is_none());
     }
 
     #[test]
-    fn die_werkzeugliste_wird_angereichert() {
+    fn the_tool_list_is_extended() {
         let m = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
-        let koerper = serde_json::json!({
+        let body = serde_json::json!({
             "jsonrpc": "2.0", "id": 1,
             "result": { "tools": [{ "name": "list-tasks-tool" }] },
         })
         .to_string();
 
-        let neu = mit_eigenen_werkzeugen(&m, koerper);
-        let wert: serde_json::Value = serde_json::from_str(&neu).expect("readable");
-        let namen: Vec<&str> = wert["result"]["tools"]
+        let extended = with_own_tools(&m, body);
+        let value: serde_json::Value = serde_json::from_str(&extended).expect("readable");
+        let names: Vec<&str> = value["result"]["tools"]
             .as_array()
             .unwrap()
             .iter()
@@ -719,39 +710,38 @@ mod proxy_tests {
             .collect();
 
         assert!(
-            namen.contains(&"list-tasks-tool"),
+            names.contains(&"list-tasks-tool"),
             "the instance's tools stay"
         );
-        assert!(namen.contains(&"tunnel-start"));
-        assert_eq!(namen.len(), 4);
+        assert!(names.contains(&"tunnel-start"));
+        assert_eq!(names.len(), 4);
     }
 
     #[test]
-    fn eine_unerwartete_antwort_geht_unveraendert_durch() {
-        // **Halb ersetzen waere schlimmer als nicht anreichern.** Wer hier bei
-        // einer unbekannten Form etwas zurueckgibt, kann eine ganze
-        // Werkzeugliste verschlucken.
+    fn an_unexpected_answer_passes_unchanged() {
+        // **Replacing half is worse than not extending.** Returning something
+        // for an unknown shape here can swallow a whole tool list.
         let m = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
 
-        for koerper in [
+        for body in [
             "not json".to_string(),
             serde_json::json!({"result": {}}).to_string(),
             serde_json::json!({"error": {"message":"nein"}}).to_string(),
             "data: {\"result\":{\"tools\":[]}}\n".to_string(),
         ] {
             assert_eq!(
-                mit_eigenen_werkzeugen(&m, koerper.clone()),
-                koerper,
+                with_own_tools(&m, body.clone()),
+                body,
                 "pass through unchanged"
             );
         }
     }
 
     #[test]
-    fn eine_andere_methode_wird_nicht_angereichert() {
+    fn another_method_is_not_extended() {
         let m = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/call"});
-        let koerper = serde_json::json!({"result": {"tools": []}}).to_string();
+        let body = serde_json::json!({"result": {"tools": []}}).to_string();
 
-        assert_eq!(mit_eigenen_werkzeugen(&m, koerper.clone()), koerper);
+        assert_eq!(with_own_tools(&m, body.clone()), body);
     }
 }

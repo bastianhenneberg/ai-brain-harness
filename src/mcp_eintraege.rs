@@ -1,37 +1,38 @@
-//! MCP-Server aus dem Repository — eingetragen in Claude Code und Codex.
+//! MCP servers from the repository — registered in Claude Code and Codex.
 //!
-//! Ein Repository-Eintrag vom Typ `mcp` ist kein Dateibestand, sondern eine
-//! Server-Definition: Befehl, Argumente, Umgebung. `sync` schreibt sie als
-//! `mcpServers.<slug>` in jede Claude-Konfiguration des Rechners und über
-//! `codex mcp add` in Codex.
+//! A repository entry of type `mcp` is not a set of files but a server
+//! definition: command, arguments, environment. `sync` writes it as
+//! `mcpServers.<slug>` into every Claude configuration of the machine and
+//! through `codex mcp add` into Codex.
 //!
-//! ## Warum strenger als Skills
+//! ## Why stricter than skills
 //!
-//! Ein MCP-Server ist — wie ein Hook — ein Befehl, der von selbst läuft:
-//! `npx -y @playwright/mcp@latest` lädt Code aus npm und führt ihn aus, sobald
-//! Claude Code startet. Deshalb gilt:
+//! An MCP server is — like a hook — a command that runs on its own:
+//! `npx -y @playwright/mcp@latest` loads code from npm and runs it as soon as
+//! Claude Code starts. Therefore:
 //!
-//! * Eingetragen wird nur, was auf diesem Rechner **ausdrücklich** gewählt ist
-//!   (`select`, Liste `slugs`). Der Modus „alles" nimmt MCP-Server nie mit —
-//!   das prüft die Instanz beim Manifest, und hier wird es noch einmal geprüft.
-//! * Ein gleichnamiger Server, den der Harness nicht selbst geschrieben hat,
-//!   wird nicht still ersetzt — wie ein fremder Skill.
-//! * `--aufraeumen` entfernt nur, was der Harness selbst geschrieben hat und
-//!   was seither unverändert ist.
+//! * Only what is **explicitly** chosen on this machine is registered
+//!   (`select`, list `slugs`). The "all" mode never takes MCP servers — the
+//!   instance checks that for the manifest, and it is checked here again.
+//! * A server of the same name that the harness did not write itself is not
+//!   replaced silently — like a foreign skill.
+//! * `--aufraeumen` only removes what the harness wrote itself and what is
+//!   unchanged since.
 //!
-//! ## Wo eingetragen wird
+//! ## Where entries go
 //!
-//! Claude Code hat auf einem Rechner oft mehrere Konfigurationen: die im
-//! Heimatordner, die unter `$CLAUDE_CONFIG_DIR` und je eine pro imkr-Konto
-//! (`~/.local/state/imkr/accounts/claude/<konto>/.claude.json`). Ein Server,
-//! der nur in einer davon steht, fehlt in allen Sitzungen der anderen — genau
-//! das war bei `configure` der Fall, das nur `~/.claude.json` kannte.
+//! Claude Code often has several configurations on one machine: the one in
+//! the home directory, the one under `$CLAUDE_CONFIG_DIR` and one per imkr
+//! account (`~/.local/state/imkr/accounts/claude/<account>/.claude.json`). A
+//! server that is in only one of them is missing in every session of the
+//! others — exactly what happened with `configure`, which only knew
+//! `~/.claude.json`.
 //!
-//! ## Wie Änderungen erkannt werden
+//! ## How changes are detected
 //!
-//! Wie bei Dateien: Je Konfigurationsdatei merkt sich der Harness einen
-//! eigenen Hash über den Eintrag, so wie er ihn geschrieben hat. Verglichen
-//! wird immer nur mit diesem eigenen Wert, nie mit der Server-Prüfsumme.
+//! As with files: per configuration file the harness keeps its own hash of
+//! the entry as it wrote it. It only ever compares against this own value,
+//! never against the server checksum.
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -40,11 +41,11 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Schlüssel im Abgleichstand für den Codex-Eintrag — neben den Pfaden der
-/// Claude-Konfigurationen.
+/// Key of the Codex entry in the sync state — next to the paths of the
+/// Claude configurations.
 pub const CODEX: &str = "codex";
 
-/// Was die Instanz als Inhalt eines `mcp`-Eintrags liefert.
+/// What the instance delivers as the content of an `mcp` entry.
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 pub struct Definition {
     pub command: String,
@@ -52,81 +53,81 @@ pub struct Definition {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Vorgabe: beide. Ein Eintrag, der nur für Claude gedacht ist, sagt das.
-    #[serde(default = "alle_ziele")]
+    /// Default: both. An entry meant only for Claude says so.
+    #[serde(default = "all_targets")]
     pub targets: Vec<String>,
-    /// Steht hier z. B. `--executable-path`, wird der lokale Browser gesucht
-    /// und mit diesem Schalter angehängt. Ohne Browser fällt der Schalter weg.
+    /// If this holds e.g. `--executable-path`, the local browser is looked up
+    /// and appended with this flag. Without a browser the flag is dropped.
     #[serde(default)]
     pub browser_flag: Option<String>,
 }
 
-fn alle_ziele() -> Vec<String> {
+fn all_targets() -> Vec<String> {
     vec!["claude".to_string(), "codex".to_string()]
 }
 
 impl Definition {
     pub fn fuer_claude(&self) -> bool {
-        self.targets.iter().any(|z| z == "claude")
+        self.targets.iter().any(|t| t == "claude")
     }
 
     pub fn fuer_codex(&self) -> bool {
-        self.targets.iter().any(|z| z == "codex")
+        self.targets.iter().any(|t| t == "codex")
     }
 
-    /// Die Argumente, wie sie auf DIESEM Rechner gelten.
-    pub fn argumente(&self, browser: Option<&Path>) -> Vec<String> {
+    /// The arguments as they apply on THIS machine.
+    pub fn args_for(&self, browser: Option<&Path>) -> Vec<String> {
         let mut args = self.args.clone();
 
-        if let (Some(schalter), Some(pfad)) = (&self.browser_flag, browser) {
-            if !schalter.trim().is_empty() {
-                args.push(schalter.clone());
-                args.push(pfad.to_string_lossy().to_string());
+        if let (Some(flag), Some(path)) = (&self.browser_flag, browser) {
+            if !flag.trim().is_empty() {
+                args.push(flag.clone());
+                args.push(path.to_string_lossy().to_string());
             }
         }
 
         args
     }
 
-    /// Der Eintrag für `mcpServers.<slug>` in einer Claude-Konfiguration.
+    /// The entry for `mcpServers.<slug>` in a Claude configuration.
     pub fn claude_eintrag(&self, browser: Option<&Path>) -> serde_json::Value {
         serde_json::json!({
             "type": "stdio",
             "command": self.command,
-            "args": self.argumente(browser),
+            "args": self.args_for(browser),
             "env": self.env,
         })
     }
 
-    /// Dieselbe Angabe in der Form, in der `codex mcp get --json` sie liefert
-    /// — nur die Teile, die der Harness selbst setzt.
+    /// The same in the shape `codex mcp get --json` returns it — only the
+    /// parts the harness sets itself.
     pub fn codex_eintrag(&self, browser: Option<&Path>) -> serde_json::Value {
         serde_json::json!({
             "command": self.command,
-            "args": self.argumente(browser),
+            "args": self.args_for(browser),
             "env": self.env,
         })
     }
 }
 
-/// Liest den Inhalt eines `mcp`-Eintrags.
+/// Reads the content of an `mcp` entry.
 ///
-/// Die Instanz liefert im Bündel den Schlüssel `mcp`: die schon geprüfte und
-/// mit Vorgaben aufgefüllte Definition. Die gilt — die Regeln der Instanz
-/// werden hier nicht nachgebaut. Nur wenn er fehlt (ältere Instanz), wird die
-/// Datei `mcp.json` aus `files` gelesen. Fehlt `command`, ist das kein Server,
-/// und es wird nichts eingetragen.
+/// The instance delivers the key `mcp` in the bundle: the definition, already
+/// checked and filled with defaults. That one counts — the instance's rules
+/// are not rebuilt here. Only when it is missing (older instance) is the file
+/// `mcp.json` read from `files`. Without `command` it is no server, and
+/// nothing is registered.
 pub fn definition_lesen(bundle: &serde_json::Value) -> Result<Definition, String> {
-    let roh =
-        inhalt_finden(bundle).ok_or_else(|| "the entry holds no server definition".to_string())?;
+    let raw =
+        find_content(bundle).ok_or_else(|| "the entry holds no server definition".to_string())?;
 
-    let wert: serde_json::Value = match roh {
+    let value: serde_json::Value = match raw {
         serde_json::Value::String(text) => serde_json::from_str(text.trim())
             .map_err(|e| format!("the server definition is not valid JSON: {e}"))?,
-        anderes => anderes.clone(),
+        other => other.clone(),
     };
 
-    let definition: Definition = serde_json::from_value(wert)
+    let definition: Definition = serde_json::from_value(value)
         .map_err(|e| format!("the server definition is incomplete: {e}"))?;
 
     if definition.command.trim().is_empty() {
@@ -136,50 +137,50 @@ pub fn definition_lesen(bundle: &serde_json::Value) -> Result<Definition, String
     Ok(definition)
 }
 
-fn inhalt_finden(bundle: &serde_json::Value) -> Option<&serde_json::Value> {
-    for feld in ["mcp", "definition"] {
-        if let Some(wert) = bundle.get(feld) {
-            if !wert.is_null() {
-                return Some(wert);
+fn find_content(bundle: &serde_json::Value) -> Option<&serde_json::Value> {
+    for field in ["mcp", "definition"] {
+        if let Some(value) = bundle.get(field) {
+            if !value.is_null() {
+                return Some(value);
             }
         }
     }
 
-    let dateien = bundle.get("files")?.as_array()?;
+    let files = bundle.get("files")?.as_array()?;
 
-    dateien
+    files
         .iter()
-        .find(|d| d.get("path").and_then(|p| p.as_str()) == Some("mcp.json"))
+        .find(|f| f.get("path").and_then(|p| p.as_str()) == Some("mcp.json"))
         .or_else(|| {
-            dateien.iter().find(|d| {
-                d.get("path")
+            files.iter().find(|f| {
+                f.get("path")
                     .and_then(|p| p.as_str())
-                    .is_some_and(|p| p.ends_with(".json"))
+                    .is_some_and(|p| Path::new(p).extension().is_some_and(|e| e == "json"))
             })
         })
         .or_else(|| {
-            if dateien.len() == 1 {
-                dateien.first()
+            if files.len() == 1 {
+                files.first()
             } else {
                 None
             }
         })
-        .and_then(|d| d.get("content"))
+        .and_then(|f| f.get("content"))
 }
 
 // --------------------------------------------------------------- Browser ----
 
-/// Sucht den Browser dieses Rechners.
+/// Looks for this machine's browser.
 ///
-/// Reihenfolge wie im chezmoi-Skript, aus dem diese Funktion stammt: zuerst
-/// Chromium, dann Chrome. Auf macOS und Windows liegen die Browser nicht im
-/// PATH — dort helfen nur die üblichen Installationsorte.
+/// Same order as the chezmoi script this function comes from: Chromium
+/// first, then Chrome. On macOS and Windows browsers are not on the PATH —
+/// only the usual install locations help there.
 pub fn browser_finden() -> Option<PathBuf> {
-    browser_finden_in(std::env::var_os("PATH"), &feste_browserorte())
+    find_browser_in(std::env::var_os("PATH"), &fixed_browser_locations())
 }
 
-pub fn browser_finden_in(path: Option<OsString>, feste_orte: &[PathBuf]) -> Option<PathBuf> {
-    const NAMEN: &[&str] = &[
+pub fn find_browser_in(path: Option<OsString>, fixed_locations: &[PathBuf]) -> Option<PathBuf> {
+    const NAMES: &[&str] = &[
         "chromium",
         "chromium-browser",
         "google-chrome-stable",
@@ -188,38 +189,38 @@ pub fn browser_finden_in(path: Option<OsString>, feste_orte: &[PathBuf]) -> Opti
     ];
 
     if let Some(path) = path {
-        for verzeichnis in std::env::split_paths(&path) {
-            for name in NAMEN {
-                let kandidat = verzeichnis.join(name);
+        for dir in std::env::split_paths(&path) {
+            for name in NAMES {
+                let candidate = dir.join(name);
 
-                if kandidat.is_file() {
-                    return Some(kandidat);
+                if candidate.is_file() {
+                    return Some(candidate);
                 }
 
                 if cfg!(windows) {
-                    let mit_endung = verzeichnis.join(format!("{name}.exe"));
+                    let with_ext = dir.join(format!("{name}.exe"));
 
-                    if mit_endung.is_file() {
-                        return Some(mit_endung);
+                    if with_ext.is_file() {
+                        return Some(with_ext);
                     }
                 }
             }
         }
     }
 
-    feste_orte.iter().find(|p| p.is_file()).cloned()
+    fixed_locations.iter().find(|p| p.is_file()).cloned()
 }
 
-fn feste_browserorte() -> Vec<PathBuf> {
-    let mut orte = vec![
+fn fixed_browser_locations() -> Vec<PathBuf> {
+    let mut locations = vec![
         PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
         PathBuf::from("/Applications/Chromium.app/Contents/MacOS/Chromium"),
     ];
 
     for variable in ["PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"] {
-        if let Some(basis) = std::env::var_os(variable) {
-            orte.push(
-                PathBuf::from(basis)
+        if let Some(base) = std::env::var_os(variable) {
+            locations.push(
+                PathBuf::from(base)
                     .join("Google")
                     .join("Chrome")
                     .join("Application")
@@ -228,229 +229,227 @@ fn feste_browserorte() -> Vec<PathBuf> {
         }
     }
 
-    orte
+    locations
 }
 
-// ------------------------------------------------- Claude-Konfigurationen ----
+// ------------------------------------------------- Claude configurations ----
 
-/// Alle Claude-Konfigurationen dieses Rechners.
+/// All Claude configurations of this machine.
 ///
-/// Die im Heimatordner gehört immer dazu — auch wenn sie noch nicht existiert,
-/// denn `configure` legt sie ebenso an. Die übrigen nur, wenn sie schon da
-/// sind: Ein Konto, das es nicht gibt, bekommt keine Konfiguration erfunden.
-pub fn claude_konfigurationen(heimat: &Path, config_dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut pfade: Vec<PathBuf> = vec![heimat.join(".claude.json")];
+/// The one in the home directory always belongs — even if it does not exist
+/// yet, since `configure` creates it too. The others only if they exist
+/// already: an account that does not exist gets no invented configuration.
+pub fn claude_konfigurationen(home: &Path, config_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = vec![home.join(".claude.json")];
 
     if let Some(dir) = config_dir {
-        let pfad = dir.join(".claude.json");
+        let path = dir.join(".claude.json");
 
-        if pfad.is_file() {
-            pfade.push(pfad);
+        if path.is_file() {
+            paths.push(path);
         }
     }
 
-    let konten = heimat
+    let accounts = home
         .join(".local")
         .join("state")
         .join("imkr")
         .join("accounts")
         .join("claude");
 
-    if let Ok(eintraege) = fs::read_dir(&konten) {
-        let mut gefunden: Vec<PathBuf> = eintraege
+    if let Ok(entries) = fs::read_dir(&accounts) {
+        let mut found: Vec<PathBuf> = entries
             .flatten()
             .map(|e| e.path().join(".claude.json"))
             .filter(|p| p.is_file())
             .collect();
 
-        gefunden.sort();
-        pfade.extend(gefunden);
+        found.sort();
+        paths.extend(found);
     }
 
-    // Derselbe Ort darf nicht zweimal vorkommen — $CLAUDE_CONFIG_DIR zeigt in
-    // einer imkr-Sitzung genau auf eines der Konten.
-    let mut gesehen: BTreeSet<PathBuf> = BTreeSet::new();
-    pfade.retain(|p| gesehen.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
+    // The same place must not appear twice — in an imkr session
+    // $CLAUDE_CONFIG_DIR points at exactly one of the accounts.
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    paths.retain(|p| seen.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
 
-    pfade
+    paths
 }
 
-/// Der Eintrag `mcpServers.<name>` einer Konfiguration, falls vorhanden.
-pub fn claude_lesen(pfad: &Path, name: &str) -> Result<Option<serde_json::Value>, String> {
-    if !pfad.exists() {
+/// The entry `mcpServers.<name>` of a configuration, if there is one.
+pub fn claude_lesen(path: &Path, name: &str) -> Result<Option<serde_json::Value>, String> {
+    if !path.exists() {
         return Ok(None);
     }
 
-    let wurzel = json_lesen(pfad)?;
+    let root = read_json(path)?;
 
-    Ok(wurzel.get("mcpServers").and_then(|s| s.get(name)).cloned())
+    Ok(root.get("mcpServers").and_then(|s| s.get(name)).cloned())
 }
 
-/// Setzt oder entfernt genau `mcpServers.<name>` — alles andere bleibt.
+/// Sets or removes exactly `mcpServers.<name>` — everything else stays.
 ///
-/// `~/.claude.json` gehört Claude Code und enthält weit mehr als unsere
-/// Einträge. Deshalb: einmal pro Lauf eine Sicherung daneben, nur den einen
-/// Schlüssel anfassen, über eine Zwischendatei schreiben. Ein halb
-/// geschriebenes JSON dort kostet den Nutzer seine ganze Konfiguration.
+/// `~/.claude.json` belongs to Claude Code and holds far more than our
+/// entries. Hence: one backup next to it per run, touch only the one key,
+/// write through a temporary file. A half-written JSON there costs the user
+/// their whole configuration.
 pub fn claude_schreiben(
-    pfad: &Path,
+    path: &Path,
     name: &str,
-    eintrag: Option<&serde_json::Value>,
-    gesichert: &mut BTreeSet<PathBuf>,
+    entry: Option<&serde_json::Value>,
+    backed_up: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
-    let mut wurzel = if pfad.exists() {
-        if gesichert.insert(pfad.to_path_buf()) {
-            let sicherung = sicherungspfad(pfad);
-            fs::copy(pfad, &sicherung)
-                .map_err(|e| format!("backup {} failed: {e}", sicherung.display()))?;
+    let mut root = if path.exists() {
+        if backed_up.insert(path.to_path_buf()) {
+            let backup = backup_path(path);
+            fs::copy(path, &backup)
+                .map_err(|e| format!("backup {} failed: {e}", backup.display()))?;
         }
 
-        json_lesen(pfad)?
+        read_json(path)?
     } else {
-        if eintrag.is_none() {
+        if entry.is_none() {
             return Ok(());
         }
 
         serde_json::json!({})
     };
 
-    let objekt = wurzel
+    let object = root
         .as_object_mut()
-        .ok_or_else(|| format!("{} is not a JSON object.", pfad.display()))?;
+        .ok_or_else(|| format!("{} is not a JSON object.", path.display()))?;
 
-    match eintrag {
-        Some(wert) => {
-            objekt
+    match entry {
+        Some(value) => {
+            object
                 .entry("mcpServers")
                 .or_insert_with(|| serde_json::json!({}))
                 .as_object_mut()
-                .ok_or_else(|| format!("mcpServers in {} is not a JSON object.", pfad.display()))?
-                .insert(name.to_string(), wert.clone());
+                .ok_or_else(|| format!("mcpServers in {} is not a JSON object.", path.display()))?
+                .insert(name.to_string(), value.clone());
         }
         None => {
-            if let Some(server) = objekt.get_mut("mcpServers").and_then(|s| s.as_object_mut()) {
-                server.remove(name);
+            if let Some(servers) = object.get_mut("mcpServers").and_then(|s| s.as_object_mut()) {
+                servers.remove(name);
             }
         }
     }
 
-    let json = serde_json::to_string_pretty(&wurzel)
+    let json = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("cannot write the configuration: {e}"))?;
 
-    atomar_schreiben(pfad, json.as_bytes())
+    write_atomic(path, json.as_bytes())
 }
 
-pub fn sicherungspfad(pfad: &Path) -> PathBuf {
-    let mut name = pfad.file_name().map_or_else(
+pub fn backup_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map_or_else(
         || OsString::from(".claude.json"),
         std::ffi::OsStr::to_os_string,
     );
     name.push(".vor-harness-sync");
 
-    pfad.with_file_name(name)
+    path.with_file_name(name)
 }
 
-fn json_lesen(pfad: &Path) -> Result<serde_json::Value, String> {
-    let roh =
-        fs::read_to_string(pfad).map_err(|e| format!("cannot read {}: {e}", pfad.display()))?;
+fn read_json(path: &Path) -> Result<serde_json::Value, String> {
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
-    serde_json::from_str(&roh).map_err(|e| format!("{} holds no valid JSON: {e}", pfad.display()))
+    serde_json::from_str(&raw).map_err(|e| format!("{} holds no valid JSON: {e}", path.display()))
 }
 
-fn atomar_schreiben(pfad: &Path, inhalt: &[u8]) -> Result<(), String> {
-    let mut name = pfad
+fn write_atomic(path: &Path, content: &[u8]) -> Result<(), String> {
+    let mut name = path
         .file_name()
         .map_or_default(std::ffi::OsStr::to_os_string);
     name.push(format!(".harness-{}", std::process::id()));
-    let zwischen = pfad.with_file_name(name);
+    let temp = path.with_file_name(name);
 
-    if let Some(eltern) = pfad.parent() {
-        fs::create_dir_all(eltern)
-            .map_err(|e| format!("cannot create {}: {e}", eltern.display()))?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
 
-    fs::write(&zwischen, inhalt)
-        .map_err(|e| format!("cannot write {}: {e}", zwischen.display()))?;
+    fs::write(&temp, content).map_err(|e| format!("cannot write {}: {e}", temp.display()))?;
 
-    // Rechte der alten Datei übernehmen — `.claude.json` kann Zugangsdaten
-    // enthalten und ist oft nur für den Besitzer lesbar.
-    if let Ok(alt) = fs::metadata(pfad) {
-        let _ = fs::set_permissions(&zwischen, alt.permissions());
+    // Keep the old file's permissions — `.claude.json` may hold credentials
+    // and is often readable by its owner only.
+    if let Ok(old) = fs::metadata(path) {
+        let _ = fs::set_permissions(&temp, old.permissions());
     }
 
-    fs::rename(&zwischen, pfad).map_err(|e| {
-        let _ = fs::remove_file(&zwischen);
-        format!("cannot replace {}: {e}", pfad.display())
+    fs::rename(&temp, path).map_err(|e| {
+        let _ = fs::remove_file(&temp);
+        format!("cannot replace {}: {e}", path.display())
     })
 }
 
 // ------------------------------------------------------------------ Codex ----
 
 pub fn codex_vorhanden() -> bool {
-    let Some(pfad) = std::env::var_os("PATH") else {
+    let Some(path) = std::env::var_os("PATH") else {
         return false;
     };
 
-    std::env::split_paths(&pfad).any(|v| v.join("codex").is_file() || v.join("codex.exe").is_file())
+    std::env::split_paths(&path).any(|v| v.join("codex").is_file() || v.join("codex.exe").is_file())
 }
 
-/// Der Codex-Eintrag in der Form von {@link `Definition::codex_eintrag`}.
+/// The Codex entry in the shape of [`Definition::codex_eintrag`].
 ///
-/// `None`, wenn es keinen gibt. Ein Fehler nur, wenn Codex sich nicht
-/// aufrufen lässt — ein unbekannter Name ist der Normalfall.
+/// `None` if there is none. An error only if Codex cannot be called — an
+/// unknown name is the normal case.
 pub fn codex_lesen(name: &str) -> Result<Option<serde_json::Value>, String> {
-    let ausgabe = std::process::Command::new("codex")
+    let output = std::process::Command::new("codex")
         .args(["mcp", "get", name, "--json"])
         .output()
         .map_err(|e| format!("could not call codex: {e}"))?;
 
-    if !ausgabe.status.success() {
+    if !output.status.success() {
         return Ok(None);
     }
 
-    let wert = json_ab_erster_klammer(&ausgabe.stdout)
+    let value = json_ab_erster_klammer(&output.stdout)
         .map_err(|e| format!("codex mcp get {name} returned no JSON: {e}"))?;
 
-    Ok(Some(codex_normalisieren(&wert)))
+    Ok(Some(normalize_codex(&value)))
 }
 
-/// Liest das JSON ab der ersten Zeile, die mit `{` oder `[` beginnt.
+/// Reads the JSON from the first line that starts with `{` or `[`.
 ///
-/// `codex` ist auf Omarchy-Rechnern ein Wrapper, der vorher `mise use -g codex`
-/// aufruft — und mise schreibt dabei eine Zeile wie
-/// `mise ~/.config/mise/config.toml tools: codex@0.160.1` auf die
-/// Standardausgabe, VOR das JSON. Am 15.10.2026 brach `sync` daran auf dem
-/// Laptop ab. Was davor steht, ist nie Teil der Antwort.
+/// On Omarchy machines `codex` is a wrapper that calls `mise use -g codex`
+/// first — and mise writes a line like
+/// `mise ~/.config/mise/config.toml tools: codex@0.160.1` to stdout, BEFORE
+/// the JSON; `sync` broke on that. Whatever comes before is never part of the
+/// answer.
 ///
-/// **Auch eine Liste**: `codex mcp get --json` antwortet mit einem
-/// Objekt, `codex mcp list --json` mit einem Array. Dieser Helfer kannte nur
-/// `{`, und die Nachlese parste deshalb an derselben mise-Zeile
-/// vorbei — gemeldet wurde dann „geschrieben, aber nicht wiedergefunden",
-/// obwohl der Eintrag korrekt dastand. Eine Fassung, die nur die halbe Form
-/// kennt, liest sich wie eine, die den Fall abdeckt.
+/// **Arrays too**: `codex mcp get --json` answers with an object,
+/// `codex mcp list --json` with an array. Accepting only `{` made the
+/// read-back stumble over the same mise line and report "written, but not
+/// found again" although the entry was right. A version that knows only half
+/// the shape reads like one that covers the case.
 pub(crate) fn json_ab_erster_klammer(
     stdout: &[u8],
 ) -> Result<serde_json::Value, serde_json::Error> {
     let text = String::from_utf8_lossy(stdout);
     let mut start = 0;
 
-    for zeile in text.split_inclusive('\n') {
-        let anfang = zeile.trim_start();
+    for line in text.split_inclusive('\n') {
+        let head = line.trim_start();
 
-        if anfang.starts_with('{') || anfang.starts_with('[') {
+        if head.starts_with('{') || head.starts_with('[') {
             break;
         }
 
-        start += zeile.len();
+        start += line.len();
     }
 
     serde_json::from_str(&text[start..])
 }
 
-/// Bringt die Ausgabe von `codex mcp get --json` auf die Teile, die der
-/// Harness setzt. `env: null` und `env: {}` sind dasselbe.
-pub fn codex_normalisieren(wert: &serde_json::Value) -> serde_json::Value {
-    let transport = wert.get("transport").unwrap_or(wert);
+/// Reduces the output of `codex mcp get --json` to the parts the harness
+/// sets. `env: null` and `env: {}` are the same.
+pub fn normalize_codex(value: &serde_json::Value) -> serde_json::Value {
+    let transport = value.get("transport").unwrap_or(value);
 
     let env = match transport.get("env") {
         Some(serde_json::Value::Object(o)) => serde_json::Value::Object(o.clone()),
@@ -469,30 +468,30 @@ pub fn codex_schreiben(
     definition: &Definition,
     browser: Option<&Path>,
 ) -> Result<(), String> {
-    // Ersetzen heisst bei Codex: erst weg, dann neu. Aufgerufen wird das nur,
-    // wenn die Entscheidung zum Überschreiben schon gefallen ist.
+    // Replacing in Codex means: remove first, then add. This is only called
+    // once the decision to overwrite has been made.
     let _ = std::process::Command::new("codex")
         .args(["mcp", "remove", name])
         .output();
 
-    let mut befehl = std::process::Command::new("codex");
-    befehl.args(["mcp", "add", name]);
+    let mut command = std::process::Command::new("codex");
+    command.args(["mcp", "add", name]);
 
     for (k, v) in &definition.env {
-        befehl.arg("--env").arg(format!("{k}={v}"));
+        command.arg("--env").arg(format!("{k}={v}"));
     }
 
-    befehl.arg("--").arg(&definition.command);
-    befehl.args(definition.argumente(browser));
+    command.arg("--").arg(&definition.command);
+    command.args(definition.args_for(browser));
 
-    let ergebnis = befehl
+    let result = command
         .output()
         .map_err(|e| format!("could not call codex: {e}"))?;
 
-    if !ergebnis.status.success() {
+    if !result.status.success() {
         return Err(format!(
             "codex mcp add {name} failed: {}",
-            String::from_utf8_lossy(&ergebnis.stderr).trim()
+            String::from_utf8_lossy(&result.stderr).trim()
         ));
     }
 
@@ -500,15 +499,15 @@ pub fn codex_schreiben(
 }
 
 pub fn codex_entfernen(name: &str) -> Result<(), String> {
-    let ergebnis = std::process::Command::new("codex")
+    let result = std::process::Command::new("codex")
         .args(["mcp", "remove", name])
         .output()
         .map_err(|e| format!("could not call codex: {e}"))?;
 
-    if !ergebnis.status.success() {
+    if !result.status.success() {
         return Err(format!(
             "codex mcp remove {name} failed: {}",
-            String::from_utf8_lossy(&ergebnis.stderr).trim()
+            String::from_utf8_lossy(&result.stderr).trim()
         ));
     }
 
@@ -517,131 +516,126 @@ pub fn codex_entfernen(name: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------------- Hash ----
 
-/// Eigener Hash über einen Eintrag.
+/// The harness' own hash of an entry.
 ///
-/// `serde_json` ordnet Objektschlüssel (ohne `preserve_order`) — dieselbe
-/// Angabe ergibt also immer denselben Text, egal in welcher Reihenfolge sie in
-/// der Datei stand.
-pub fn eintrag_hash(wert: &serde_json::Value) -> String {
-    let text = serde_json::to_string(wert).unwrap_or_default();
+/// `serde_json` sorts object keys (without `preserve_order`) — so the same
+/// entry always gives the same text, whatever order it had in the file.
+pub fn eintrag_hash(value: &serde_json::Value) -> String {
+    let text = serde_json::to_string(value).unwrap_or_default();
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 
-// -------------------------------------------------------------- Urteilen ----
+// ---------------------------------------------------------------- Judging ----
 
-/// Wie es um einen Server an EINEM Ort steht.
+/// How a server stands at ONE place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lage {
-    /// Steht dort noch nicht.
+    /// Not there yet.
     Neu,
-    /// Instanz hat eine neuere Fassung, hier wurde nichts angefasst.
+    /// The instance has a newer version, nothing was touched here.
     Aktualisiert,
-    /// Hier geändert, Instanz unverändert — bleibt.
+    /// Changed here, instance unchanged — stays.
     LokalGeaendert,
-    /// Beide Seiten haben sich bewegt.
+    /// Both sides have moved.
     Konflikt,
-    /// Steht dort, stammt nicht vom Harness und weicht ab.
+    /// There, not written by the harness, and different.
     Fremd,
-    /// Steht dort, stammt nicht vom Harness — ist aber genau das Gewünschte.
+    /// There, not written by the harness — but exactly what is wanted.
     Uebernommen,
-    /// Gleich.
+    /// The same.
     Unveraendert,
 }
 
-/// Urteil für einen Ort.
+/// The verdict for one place.
 ///
-/// * `vorhanden` — was dort jetzt steht
-/// * `gewuenscht` — was der Harness heute schreiben würde
-/// * `bekannt` — eigener Hash vom letzten Schreiben, falls es eines gab
-/// * `fern_gleich` — hat sich die Instanz seit dem letzten Schreiben NICHT bewegt?
+/// * `present` — what is there now
+/// * `wanted` — what the harness would write today
+/// * `known` — own hash from the last write, if there was one
+/// * `remote_same` — has the instance NOT moved since the last write?
 pub fn urteilen(
-    vorhanden: Option<&serde_json::Value>,
-    gewuenscht: &serde_json::Value,
-    bekannt: Option<&str>,
-    fern_gleich: bool,
+    present: Option<&serde_json::Value>,
+    wanted: &serde_json::Value,
+    known: Option<&str>,
+    remote_same: bool,
 ) -> Lage {
-    let Some(vorhanden) = vorhanden else {
+    let Some(present) = present else {
         return Lage::Neu;
     };
 
-    let genau_so = vorhanden == gewuenscht;
+    let exactly = present == wanted;
 
-    match bekannt {
-        None if genau_so => Lage::Uebernommen,
+    match known {
+        None if exactly => Lage::Uebernommen,
         None => Lage::Fremd,
         Some(hash) => {
-            let lokal_gleich = eintrag_hash(vorhanden) == hash;
+            let local_same = eintrag_hash(present) == hash;
 
-            match (fern_gleich, lokal_gleich) {
+            match (remote_same, local_same) {
                 (true, true) => Lage::Unveraendert,
-                // Auch ohne Bewegung der Instanz kann sich das Gewünschte hier
-                // geändert haben — etwa weil der Browser erst jetzt installiert
-                // ist. Dann wie eine neue Fassung behandeln.
-                (true, false) if genau_so => Lage::Uebernommen,
+                // Whatever moved, if the result is exactly what is wanted,
+                // only the state is caught up — otherwise every run compares
+                // again. Even without the instance moving, what is wanted can
+                // change here, say because the browser was only now installed.
+                _ if exactly => Lage::Uebernommen,
                 (true, false) => Lage::LokalGeaendert,
-                // Instanz bewegt, Ergebnis aber dasselbe: nur den Stand
-                // nachziehen, sonst vergleicht jeder Lauf erneut.
-                (false, true) if genau_so => Lage::Uebernommen,
                 (false, true) => Lage::Aktualisiert,
-                (false, false) if genau_so => Lage::Uebernommen,
                 (false, false) => Lage::Konflikt,
             }
         }
     }
 }
 
-/// Darf ein nicht mehr gewählter Eintrag an diesem Ort weg?
+/// May an entry that is no longer chosen go away at this place?
 ///
-/// Nur wenn er noch genau so dasteht, wie der Harness ihn geschrieben hat.
-pub fn entfernbar(vorhanden: Option<&serde_json::Value>, bekannt: &str) -> bool {
-    vorhanden.is_some_and(|v| eintrag_hash(v) == bekannt)
+/// Only if it still stands exactly as the harness wrote it.
+pub fn entfernbar(present: Option<&serde_json::Value>, known: &str) -> bool {
+    present.is_some_and(|v| eintrag_hash(v) == known)
 }
 
 #[cfg(test)]
 mod tests {
     #[test]
-    fn codex_json_hinter_mise_zeile() {
+    fn codex_json_after_mise_line() {
         let stdout =
             b"mise ~/.config/mise/config.toml tools: codex@0.160.1\n{\n  \"name\": \"x\"\n}\n";
-        let wert = json_ab_erster_klammer(stdout).unwrap();
-        assert_eq!(wert["name"], "x");
+        let value = json_ab_erster_klammer(stdout).unwrap();
+        assert_eq!(value["name"], "x");
     }
 
     #[test]
-    fn codex_json_ohne_vorspann() {
-        let wert = json_ab_erster_klammer(b"{\"name\": \"y\"}").unwrap();
-        assert_eq!(wert["name"], "y");
+    fn codex_json_without_preamble() {
+        let value = json_ab_erster_klammer(b"{\"name\": \"y\"}").unwrap();
+        assert_eq!(value["name"], "y");
     }
 
-    /// `codex mcp list --json` antwortet mit einer LISTE. Dass der
-    /// Helfer nur `{` kannte, hat auf einem Laptop „geschrieben, aber nicht
-    /// wiedergefunden" gemeldet, obwohl der Eintrag korrekt dastand.
+    /// `codex mcp list --json` answers with an ARRAY. Knowing only `{`
+    /// reported "written, but not found again" although the entry was right.
     #[test]
-    fn codex_liste_hinter_mise_zeile() {
+    fn codex_array_after_mise_line() {
         let stdout = b"mise ~/.config/mise/config.toml tools: codex@0.160.1\n[\n  {\"name\": \"ai-brain\"}\n]\n";
-        let wert = json_ab_erster_klammer(stdout).unwrap();
+        let value = json_ab_erster_klammer(stdout).unwrap();
 
-        assert_eq!(wert[0]["name"], "ai-brain");
+        assert_eq!(value[0]["name"], "ai-brain");
     }
 
     #[test]
-    fn codex_liste_ohne_vorspann() {
-        let wert = json_ab_erster_klammer(b"[{\"name\": \"z\"}]").unwrap();
+    fn codex_array_without_preamble() {
+        let value = json_ab_erster_klammer(b"[{\"name\": \"z\"}]").unwrap();
 
-        assert_eq!(wert[0]["name"], "z");
+        assert_eq!(value[0]["name"], "z");
     }
 
     use super::*;
 
-    fn spielwiese(name: &str) -> PathBuf {
-        let pfad = std::env::temp_dir().join(format!(
+    fn scratch_dir(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
             "harness-mcp-{name}-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
-        let _ = fs::remove_dir_all(&pfad);
-        fs::create_dir_all(&pfad).unwrap();
-        pfad
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
     }
 
     fn playwright() -> Definition {
@@ -649,17 +643,17 @@ mod tests {
             command: "npx".to_string(),
             args: vec!["-y".to_string(), "@playwright/mcp@latest".to_string()],
             env: BTreeMap::new(),
-            targets: alle_ziele(),
+            targets: all_targets(),
             browser_flag: Some("--executable-path".to_string()),
         }
     }
 
     #[test]
-    fn haengt_den_browser_nur_an_wenn_es_einen_gibt() {
+    fn appends_the_browser_only_if_there_is_one() {
         let d = playwright();
 
         assert_eq!(
-            d.argumente(Some(Path::new("/usr/bin/chromium"))),
+            d.args_for(Some(Path::new("/usr/bin/chromium"))),
             vec![
                 "-y",
                 "@playwright/mcp@latest",
@@ -667,56 +661,57 @@ mod tests {
                 "/usr/bin/chromium"
             ]
         );
-        assert_eq!(d.argumente(None), vec!["-y", "@playwright/mcp@latest"]);
+        assert_eq!(d.args_for(None), vec!["-y", "@playwright/mcp@latest"]);
 
-        // Ohne Schalter in der Definition bleibt der Browser draussen, auch
-        // wenn einer da ist.
-        let ohne = Definition {
+        // Without a flag in the definition the browser stays out, even if
+        // there is one.
+        let without = Definition {
             browser_flag: None,
             ..playwright()
         };
         assert_eq!(
-            ohne.argumente(Some(Path::new("/usr/bin/chromium"))),
+            without.args_for(Some(Path::new("/usr/bin/chromium"))),
             vec!["-y", "@playwright/mcp@latest"]
         );
     }
 
     #[test]
-    fn findet_den_browser_im_path_und_an_festen_orten() {
-        let wiese = spielwiese("browser");
-        let bin = wiese.join("bin");
+    fn finds_the_browser_on_path_and_in_fixed_locations() {
+        let dir = scratch_dir("browser");
+        let bin = dir.join("bin");
         fs::create_dir_all(&bin).unwrap();
 
-        // Leerer PATH, kein fester Ort: nichts.
+        // Empty PATH, no fixed location: nothing.
         assert_eq!(
-            browser_finden_in(Some(bin.clone().into_os_string()), &[]),
+            find_browser_in(Some(bin.clone().into_os_string()), &[]),
             None
         );
 
-        // Chrome an einem festen Ort.
-        let mac = wiese.join("Google Chrome");
+        // Chrome in a fixed location.
+        let mac = dir.join("Google Chrome");
         fs::write(&mac, "").unwrap();
         assert_eq!(
-            browser_finden_in(
+            find_browser_in(
                 Some(bin.clone().into_os_string()),
                 std::slice::from_ref(&mac)
             ),
             Some(mac.clone())
         );
 
-        // Chromium im PATH schlägt den festen Ort.
+        // Chromium on the PATH beats the fixed location.
         fs::write(bin.join("chromium"), "").unwrap();
         assert_eq!(
-            browser_finden_in(Some(bin.clone().into_os_string()), &[mac]),
+            find_browser_in(Some(bin.clone().into_os_string()), &[mac]),
             Some(bin.join("chromium"))
         );
 
-        let _ = fs::remove_dir_all(&wiese);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn liest_die_definition_aus_jeder_verpackung() {
-        // So liefert die Instanz: `mcp` geprüft und aufgefüllt, daneben die Datei.
+    fn reads_the_definition_from_every_wrapping() {
+        // How the instance delivers: `mcp` checked and filled, the file next
+        // to it.
         let bundle = serde_json::json!({
             "checksum": "x",
             "files": [{ "path": "mcp.json", "content": "{\"command\":\"FALSCH\"}", "encoding": "utf-8" }],
@@ -732,26 +727,26 @@ mod tests {
         assert_eq!(d.command, "npx", "the key `mcp` wins over the file");
         assert_eq!(d.browser_flag.as_deref(), Some("--executablePath"));
 
-        // browser_flag: null von der Instanz heisst: kein Browser.
-        let ohne = serde_json::json!({ "mcp": { "command": "npx", "args": [], "env": {}, "targets": ["claude"], "browser_flag": null } });
-        assert_eq!(definition_lesen(&ohne).unwrap().browser_flag, None);
+        // browser_flag: null from the instance means: no browser.
+        let without = serde_json::json!({ "mcp": { "command": "npx", "args": [], "env": {}, "targets": ["claude"], "browser_flag": null } });
+        assert_eq!(definition_lesen(&without).unwrap().browser_flag, None);
 
-        // Ältere Instanz ohne `mcp`: die Datei, Vorgaben hier.
-        let nur_datei = serde_json::json!({
+        // Older instance without `mcp`: the file, defaults applied here.
+        let file_only = serde_json::json!({
             "files": [{ "path": "mcp.json", "content": "{\"command\":\"npx\"}" }],
         });
-        let d = definition_lesen(&nur_datei).unwrap();
-        assert_eq!(d.targets, alle_ziele(), "without a value both apply");
+        let d = definition_lesen(&file_only).unwrap();
+        assert_eq!(d.targets, all_targets(), "without a value both apply");
 
-        let als_datei = serde_json::json!({
+        let as_file = serde_json::json!({
             "checksum": "x",
             "files": [{ "path": "server.json", "content": "{\"command\":\"npx\",\"targets\":[\"claude\"]}" }],
         });
-        let d = definition_lesen(&als_datei).unwrap();
+        let d = definition_lesen(&as_file).unwrap();
         assert!(d.fuer_claude());
         assert!(!d.fuer_codex());
 
-        // Ohne Befehl kein Server.
+        // No command, no server.
         assert!(definition_lesen(&serde_json::json!({ "mcp": { "args": [] } })).is_err());
         assert!(definition_lesen(
             &serde_json::json!({ "files": [{ "path": "mcp.json", "content": "not json" }] })
@@ -761,150 +756,147 @@ mod tests {
     }
 
     #[test]
-    fn findet_alle_claude_konfigurationen() {
-        let heimat = spielwiese("konfigurationen");
-        let konten = heimat.join(".local/state/imkr/accounts/claude");
+    fn finds_all_claude_configurations() {
+        let home = scratch_dir("konfigurationen");
+        let accounts = home.join(".local/state/imkr/accounts/claude");
 
-        for konto in ["alice", "team", "leer"] {
-            fs::create_dir_all(konten.join(konto)).unwrap();
+        for account in ["alice", "team", "leer"] {
+            fs::create_dir_all(accounts.join(account)).unwrap();
         }
-        fs::write(konten.join("alice/.claude.json"), "{}").unwrap();
-        fs::write(konten.join("team/.claude.json"), "{}").unwrap();
+        fs::write(accounts.join("alice/.claude.json"), "{}").unwrap();
+        fs::write(accounts.join("team/.claude.json"), "{}").unwrap();
 
-        // $CLAUDE_CONFIG_DIR zeigt auf ein Konto — darf nicht doppelt zählen.
-        let pfade = claude_konfigurationen(&heimat, Some(&konten.join("alice")));
+        // $CLAUDE_CONFIG_DIR points at an account — must not count twice.
+        let paths = claude_konfigurationen(&home, Some(&accounts.join("alice")));
 
-        // Heimat zuerst (auch wenn sie noch fehlt), dann $CLAUDE_CONFIG_DIR,
-        // dann die übrigen Konten. Das leere Konto bekommt nichts erfunden.
+        // Home first (even while it is missing), then $CLAUDE_CONFIG_DIR,
+        // then the other accounts. The empty account gets nothing invented.
         assert_eq!(
-            pfade,
+            paths,
             vec![
-                heimat.join(".claude.json"),
-                konten.join("alice/.claude.json"),
-                konten.join("team/.claude.json"),
+                home.join(".claude.json"),
+                accounts.join("alice/.claude.json"),
+                accounts.join("team/.claude.json"),
             ]
         );
 
-        let _ = fs::remove_dir_all(&heimat);
+        let _ = fs::remove_dir_all(&home);
     }
 
     #[test]
-    fn schreibt_in_mehrere_konfigurationen_ohne_fremdes_zu_veraendern() {
-        let wiese = spielwiese("schreiben");
-        let a = wiese.join("a.json");
-        let b = wiese.join("b.json");
+    fn writes_into_several_configurations_without_changing_foreign_keys() {
+        let dir = scratch_dir("schreiben");
+        let a = dir.join("a.json");
+        let b = dir.join("b.json");
 
-        let fremd_a = serde_json::json!({
+        let foreign_a = serde_json::json!({
             "numStartups": 42,
             "projects": { "/x": { "allowedTools": ["Bash"] } },
             "mcpServers": { "hermes": { "command": "/opt/hermes", "args": ["mcp"] } },
         });
-        fs::write(&a, serde_json::to_string_pretty(&fremd_a).unwrap()).unwrap();
+        fs::write(&a, serde_json::to_string_pretty(&foreign_a).unwrap()).unwrap();
         fs::write(&b, "{\"oauthAccount\":{\"emailAddress\":\"x@y\"}}").unwrap();
 
-        let eintrag = playwright().claude_eintrag(Some(Path::new("/usr/bin/chromium")));
-        let mut gesichert = BTreeSet::new();
+        let entry = playwright().claude_eintrag(Some(Path::new("/usr/bin/chromium")));
+        let mut backed_up = BTreeSet::new();
 
-        for pfad in [&a, &b] {
-            claude_schreiben(pfad, "playwright", Some(&eintrag), &mut gesichert).unwrap();
+        for path in [&a, &b] {
+            claude_schreiben(path, "playwright", Some(&entry), &mut backed_up).unwrap();
         }
 
-        let nach_a: serde_json::Value =
+        let after_a: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&a).unwrap()).unwrap();
-        assert_eq!(nach_a["numStartups"], 42);
-        assert_eq!(nach_a["projects"], fremd_a["projects"]);
+        assert_eq!(after_a["numStartups"], 42);
+        assert_eq!(after_a["projects"], foreign_a["projects"]);
         assert_eq!(
-            nach_a["mcpServers"]["hermes"],
-            fremd_a["mcpServers"]["hermes"]
+            after_a["mcpServers"]["hermes"],
+            foreign_a["mcpServers"]["hermes"]
         );
-        assert_eq!(nach_a["mcpServers"]["playwright"], eintrag);
+        assert_eq!(after_a["mcpServers"]["playwright"], entry);
 
-        let nach_b: serde_json::Value =
+        let after_b: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&b).unwrap()).unwrap();
-        assert_eq!(nach_b["oauthAccount"]["emailAddress"], "x@y");
-        assert_eq!(nach_b["mcpServers"]["playwright"], eintrag);
+        assert_eq!(after_b["oauthAccount"]["emailAddress"], "x@y");
+        assert_eq!(after_b["mcpServers"]["playwright"], entry);
 
-        // Vorher gesichert — und zwar die Fassung VOR dem Lauf.
-        let sicherung: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(sicherungspfad(&a)).unwrap()).unwrap();
-        assert_eq!(sicherung, fremd_a);
+        // Backed up first — and it is the version from BEFORE the run.
+        let backup: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(backup_path(&a)).unwrap()).unwrap();
+        assert_eq!(backup, foreign_a);
 
-        // Ein zweiter Schreibvorgang im selben Lauf überschreibt die Sicherung nicht.
-        claude_schreiben(&a, "zweiter", Some(&eintrag), &mut gesichert).unwrap();
-        let sicherung: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(sicherungspfad(&a)).unwrap()).unwrap();
-        assert_eq!(sicherung, fremd_a);
+        // A second write in the same run does not overwrite the backup.
+        claude_schreiben(&a, "zweiter", Some(&entry), &mut backed_up).unwrap();
+        let backup: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(backup_path(&a)).unwrap()).unwrap();
+        assert_eq!(backup, foreign_a);
 
-        // Entfernen nimmt genau den einen Schlüssel.
-        claude_schreiben(&a, "playwright", None, &mut gesichert).unwrap();
+        // Removing takes exactly the one key.
+        claude_schreiben(&a, "playwright", None, &mut backed_up).unwrap();
         assert_eq!(claude_lesen(&a, "playwright").unwrap(), None);
         assert_eq!(
             claude_lesen(&a, "hermes").unwrap(),
-            Some(fremd_a["mcpServers"]["hermes"].clone())
+            Some(foreign_a["mcpServers"]["hermes"].clone())
         );
 
-        let _ = fs::remove_dir_all(&wiese);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn ueberschreibt_keinen_fremden_gleichnamigen_server() {
-        let gewuenscht = playwright().claude_eintrag(None);
-        let fremd = serde_json::json!({ "type": "stdio", "command": "npx", "args": ["-y", "@playwright/mcp", "--headless"] });
+    fn never_overwrites_a_foreign_server_of_the_same_name() {
+        let wanted = playwright().claude_eintrag(None);
+        let foreign = serde_json::json!({ "type": "stdio", "command": "npx", "args": ["-y", "@playwright/mcp", "--headless"] });
 
-        // Nie selbst geschrieben, abweichend: fremd — wird nicht still ersetzt.
-        assert_eq!(urteilen(Some(&fremd), &gewuenscht, None, true), Lage::Fremd);
+        // Never written by us, different: foreign — not replaced silently.
+        assert_eq!(urteilen(Some(&foreign), &wanted, None, true), Lage::Fremd);
 
-        // Nie selbst geschrieben, aber genau das Gewünschte: übernehmen.
+        // Never written by us, but exactly what is wanted: adopt.
         assert_eq!(
-            urteilen(Some(&gewuenscht), &gewuenscht, None, true),
+            urteilen(Some(&wanted), &wanted, None, true),
             Lage::Uebernommen
         );
 
-        // Selbst geschrieben, hier verändert, Instanz still: bleibt.
-        let eigen = eintrag_hash(&gewuenscht);
+        // Written by us, changed here, instance still: stays.
+        let own = eintrag_hash(&wanted);
         assert_eq!(
-            urteilen(Some(&fremd), &gewuenscht, Some(&eigen), true),
+            urteilen(Some(&foreign), &wanted, Some(&own), true),
             Lage::LokalGeaendert
         );
 
-        // Selbst geschrieben, hier verändert, Instanz bewegt: Konflikt.
-        let neu = playwright().claude_eintrag(Some(Path::new("/usr/bin/chromium")));
+        // Written by us, changed here, instance moved: conflict.
+        let newer = playwright().claude_eintrag(Some(Path::new("/usr/bin/chromium")));
         assert_eq!(
-            urteilen(Some(&fremd), &neu, Some(&eigen), false),
+            urteilen(Some(&foreign), &newer, Some(&own), false),
             Lage::Konflikt
         );
 
-        // Selbst geschrieben, unverändert, Instanz bewegt: aktualisieren.
+        // Written by us, unchanged, instance moved: update.
         assert_eq!(
-            urteilen(Some(&gewuenscht), &neu, Some(&eigen), false),
+            urteilen(Some(&wanted), &newer, Some(&own), false),
             Lage::Aktualisiert
         );
 
-        assert_eq!(urteilen(None, &gewuenscht, Some(&eigen), true), Lage::Neu);
+        assert_eq!(urteilen(None, &wanted, Some(&own), true), Lage::Neu);
         assert_eq!(
-            urteilen(Some(&gewuenscht), &gewuenscht, Some(&eigen), true),
+            urteilen(Some(&wanted), &wanted, Some(&own), true),
             Lage::Unveraendert
         );
     }
 
     #[test]
-    fn raeumt_nur_eigene_unveraenderte_eintraege_weg() {
-        let eigen = playwright().claude_eintrag(None);
-        let hash = eintrag_hash(&eigen);
+    fn removes_only_own_unchanged_entries() {
+        let own = playwright().claude_eintrag(None);
+        let hash = eintrag_hash(&own);
 
-        assert!(entfernbar(Some(&eigen), &hash));
+        assert!(entfernbar(Some(&own), &hash));
 
-        let veraendert =
+        let changed =
             serde_json::json!({ "type": "stdio", "command": "npx", "args": ["--headless"] });
-        assert!(
-            !entfernbar(Some(&veraendert), &hash),
-            "changed here — stays"
-        );
+        assert!(!entfernbar(Some(&changed), &hash), "changed here — stays");
         assert!(!entfernbar(None, &hash), "gone already — nothing to do");
     }
 
     #[test]
-    fn codex_null_und_leer_sind_dasselbe() {
+    fn codex_null_and_empty_are_the_same() {
         let codex = serde_json::json!({
             "name": "playwright",
             "transport": {
@@ -917,9 +909,6 @@ mod tests {
             },
         });
 
-        assert_eq!(
-            codex_normalisieren(&codex),
-            playwright().codex_eintrag(None)
-        );
+        assert_eq!(normalize_codex(&codex), playwright().codex_eintrag(None));
     }
 }

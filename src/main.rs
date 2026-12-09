@@ -1,27 +1,27 @@
 //! AI Brain Harness
 //!
-//! Verbindet einen Rechner mit einer AI-Brain-Instanz, gibt ihm deren Werkzeuge
-//! *und* die Hoheit über diesen Rechner — und hält das Gespräch in einer
-//! eigenen Maske.
+//! Connects a machine to an AI Brain instance, gives it the instance's tools
+//! *and* control over this machine — and holds the conversation in its own
+//! screen.
 //!
-//! **Der Befehl hiess bis zum 15.10.2026 `ai-brain-cli`.** Der alte Name bleibt
-//! als Verweis, bis alle Rechner umgestellt sind. Die Ablage unter
-//! `~/.config/ai-brain-cli` behält ihren Namen — siehe `config::alter_config_dir`.
+//! **The command used to be called `ai-brain-cli`.** The old name stays as a
+//! pointer until every machine has moved. The store under
+//! `~/.config/ai-brain-cli` keeps its name — see `config::alter_config_dir`.
 //!
-//! Zwei Aufgaben, zwei Unterbefehle:
+//! Two jobs, two subcommands:
 //!
-//! * `connect <domain>` — koppelt den Rechner. Liest den Instanz-Steckbrief
-//!   unter `/.well-known/ai-brain`, startet den Device-Flow, zeigt einen kurzen
-//!   Code an und holt nach der Bestätigung im Browser **eigene**
-//!   Gerätezugangsdaten ab.
-//! * `mcp` — läuft als MCP-Server über stdio. Claude Code startet diesen
-//!   Prozess; er hält die Gerätezugangsdaten, besorgt sich damit Token und
-//!   reicht die Aufrufe an die Instanz weiter.
+//! * `connect <domain>` — pairs the machine. Reads the discovery document at
+//!   `/.well-known/ai-brain`, starts the device flow, shows a short code and,
+//!   once it is confirmed in the browser, fetches the machine's **own**
+//!   device credentials.
+//! * `mcp` — runs as an MCP server over stdio. Claude Code starts this
+//!   process; it holds the device credentials, gets tokens with them and
+//!   passes the calls on to the instance.
 //!
-//! Warum der zweite Teil nötig ist: Ein Zugangstoken lebt nur eine Stunde,
-//! Claude Codes Konfiguration kann aber nur einen festen Wert halten. Ohne
-//! einen Prozess, der Token erneuert, wäre die Verbindung nach einer Stunde
-//! tot. Genau deshalb ist die CLI nicht nur ein Einrichtungsprogramm.
+//! Why the second part is needed: an access token lives only one hour, but
+//! Claude Code's configuration can only hold a fixed value. Without a process
+//! that renews tokens, the connection would be dead after an hour. That is
+//! why the harness is more than a setup program.
 
 mod agent;
 mod anbieter;
@@ -184,57 +184,53 @@ Options for `connect`:
                         update, replacing the program is enough.
 ";
 
-/// Trägt den MCP-Server nachträglich in die vorhandenen Werkzeuge ein.
+/// Registers the MCP server in the installed tools after the fact.
 ///
-/// Gebraucht von allen, die mit `--no-claude-config` gekoppelt haben — und
-/// beim Umstellen eines Rechners, der vorher auf einem anderen Weg an AI Brain
-/// hing. Ohne diesen Befehl bliebe als Ausweg nur, ein zweites Mal zu koppeln,
-/// und das legt einen überflüssigen zweiten Gerätezugang an.
+/// Needed by everyone who paired with `--no-claude-config` — and when moving
+/// a machine that was attached to AI Brain some other way before. Without this
+/// command the only way out would be to pair a second time, which creates a
+/// needless second device access.
 ///
-/// `configure-claude` bleibt als Zweitname bestehen — der Befehl stand so in
-/// der README, und wer ihn sich notiert hat, soll nicht ins Leere laufen.
+/// `configure-claude` stays as an alias — the README used to name it so, and
+/// whoever noted it down should not hit a dead end.
 fn configure_tools() -> Result<(), String> {
-    // Hier bricht der Riegel ab, anders als im Assistenten: Einträge
-    // schreiben IST der ganze Zweck dieses Befehls. Bliebe er stehen und täte
-    // nichts, wäre das die schlechtere Antwort.
+    // Unlike in the setup wizard, the build-directory guard aborts here:
+    // writing entries IS the whole point of this command. Carrying on and
+    // doing nothing would be the worse answer.
     config::riegel_bauverzeichnis()?;
 
-    // Erst prüfen, ob überhaupt eine Verbindung existiert: sonst schreiben wir
-    // einen MCP-Eintrag, der beim Start sofort scheitert.
+    // Check first that a connection exists at all: otherwise we would write
+    // an MCP entry that fails right at startup.
     let connection = config::load()?;
 
     println!("Instance : {}", connection.base_url);
     println!("Device   : {}", connection.device_name);
     println!();
 
-    let (path, geraeumt) = config::write_claude_config_mit_bericht()?;
+    let (path, removed) = config::write_claude_config_mit_bericht()?;
     println!("Claude Code : {}", path.display());
 
-    // Was weggeraeumt wurde, gehoert gesagt. Ein Eintrag, der ohne ein Wort
-    // verschwindet, ist spaeter nicht nachvollziehbar — und wer ihn vermisst,
-    // sucht an der falschen Stelle.
-    for schluessel in &geraeumt {
-        println!(
-            "              old entry \"{schluessel}\" removed (pointed to an earlier version)"
-        );
+    // What was removed must be said. An entry that disappears without a word
+    // cannot be traced later — and whoever misses it looks in the wrong place.
+    for key in &removed {
+        println!("              old entry \"{key}\" removed (pointed to an earlier version)");
     }
 
-    // Nachgelesen statt behauptet: Beide Werkzeuge ersetzen einen
-    // vorhandenen Eintrag stillschweigend, und „angelegt" war beim zweiten
-    // Lauf schlicht falsch.
+    // Read back instead of assumed: both tools replace an existing entry
+    // silently, so "created" was simply wrong on the second run.
     match config::write_codex_config()? {
-        Some(stand) => println!("Codex       : {}", stand.wort()),
+        Some(state) => println!("Codex       : {}", state.wort()),
         None => println!("Codex       : not installed, skipped"),
     }
 
     match config::write_pi_config()? {
-        Some(stand) => println!("pi          : {}", stand.wort()),
+        Some(state) => println!("pi          : {}", state.wort()),
         None => println!("pi          : not installed, skipped"),
     }
 
-    // Zuletzt, und das ist keine Reihenfolge nach Geschmack: `imkr account
-    // sync` verteilt die mcpServers AUS `~/.claude.json` in die Konten. Vor
-    // dem Schreiben aufgerufen, verteilte es den alten Stand.
+    // Last, and not by taste: `imkr account sync` copies the mcpServers FROM
+    // `~/.claude.json` into the accounts. Called before writing, it would
+    // copy the old state.
     match config::imkr_konten_versorgen()? {
         Some(_) => println!("imkr accounts: supplied via \"imkr account sync\""),
         None => println!("imkr accounts: imkr not installed, skipped"),
@@ -249,9 +245,9 @@ fn configure_tools() -> Result<(), String> {
 fn main() -> ExitCode {
     let args = cli_names::normalize(std::env::args().skip(1).collect());
 
-    // Vor allem anderen: die Ablage des alten Namens herüberholen.
-    // Steht hier und nicht in `config_dir()`, weil das eine reine
-    // Pfadfunktion ist — ein Seiteneffekt darin würde in jedem Test feuern.
+    // Before anything else: move over the store of the old name. It sits
+    // here and not in `config_dir()` because that is a pure path function —
+    // a side effect there would fire in every test.
     config::uebernimm_alte_ablage();
 
     let result = match args.first().map(String::as_str) {
@@ -264,8 +260,8 @@ fn main() -> ExitCode {
         Some("publish") => sync::publish(&args[1..]),
         Some("agent") => agent::starten(&args[1..]),
         Some("freigabe") => freigabe::verwalten(&args[1..]),
-        // Die Maske ist der Normalfall; `--durchreichen` gibt das Terminal
-        // wie fruehr direkt an das Werkzeug ab.
+        // The own screen is the default; `--durchreichen` hands the terminal
+        // straight to the tool, as it used to.
         Some("chat" | "maske") => {
             if args[1..].iter().any(|a| a == "--durchreichen") {
                 chat::starten(&args[1..])
@@ -308,9 +304,9 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            // Fehler gehen immer nach stderr: im `mcp`-Modus ist stdout der
-            // JSON-RPC-Kanal, dort würde eine Fehlermeldung das Protokoll
-            // zerstören und Claude Code mit einem Parse-Fehler abbrechen.
+            // Errors always go to stderr: in `mcp` mode stdout is the
+            // JSON-RPC channel, where an error message would break the
+            // protocol and make Claude Code abort with a parse error.
             eprintln!("Error: {err}");
             ExitCode::FAILURE
         }

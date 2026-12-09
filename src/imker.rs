@@ -1,21 +1,19 @@
-//! Keeper-Ordner aus imkr ins AI Brain spiegeln.
+//! Mirrors keeper folders from imkr into AI Brain.
 //!
-//! **Was hier durchgeht.** Ein Keeper führt lokal einen Ordner: Briefings
-//! seiner Bienen, seinen Stand, die Bienenliste, Berichte und Belege. Ohne
-//! Spiegel ging er mit dem Rechner verloren, und niemand sonst sah, wer welche
-//! Bienen steuert.
+//! **What goes through.** A keeper keeps a local folder: its bees' briefings,
+//! its state, the bee list, reports and evidence. Without a mirror it was lost
+//! with the machine, and nobody else saw who steers which bees.
 //!
-//! **Eine Richtung.** `abgleichen` schiebt, was sich lokal geändert hat, und
-//! nimmt heraus, was lokal fehlt. AI Brain schreibt nie zurück. `holen` gibt
-//! einen Ordner nur heraus, wenn es ihn lokal nicht gibt — ein neuer Rechner
-//! oder einer nach einem Absturz. Zwei schreibende Seiten an denselben Dateien
-//! gäben Konflikte, die niemand sieht.
+//! **One direction.** `abgleichen` pushes what changed locally and removes
+//! what is missing locally. AI Brain never writes back. `holen` only hands out
+//! a folder that does not exist locally — a new machine, or one after a crash.
+//! Two writing sides on the same files would give conflicts nobody sees.
 //!
-//! **Ein Aufruf je Abgleich.** imkr ruft das jede Minute für jeden laufenden
-//! Keeper. Die Arbeit — vergleichen, schicken, löschen — liegt hier, damit imkr
-//! nur diesen Vertrag kennt und nicht die Werkzeuge dahinter.
+//! **One call per sync.** imkr calls this every minute for every running
+//! keeper. The work — compare, send, delete — lives here, so imkr only knows
+//! this contract and not the tools behind it.
 //!
-//! **`--json` ist ein Maschinenvertrag.** imkr liest die Zusammenfassung.
+//! **`--json` is a machine contract.** imkr reads the summary.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -28,40 +26,43 @@ use crate::config;
 use crate::mcp;
 use crate::nachricht::flagge;
 
-/// Grösste Datei, die gespiegelt wird. Dieselbe Grenze steht in AI Brain
-/// (`ImkerDatei::GRENZE_BYTES`); hier nur, um eine zu grosse Datei zu
-/// überspringen und zu nennen, statt sie hinzuschicken und abgewiesen zu
-/// bekommen.
-const GRENZE_BYTES: u64 = 10 * 1024 * 1024;
+/// Largest file that is mirrored. AI Brain has the same limit
+/// (`ImkerDatei::GRENZE_BYTES`); it is here only to skip and name a file that
+/// is too large, instead of sending it and having it refused.
+const LIMIT_BYTES: u64 = 10 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
-struct Eintrag {
-    pfad: String,
-    pruefsumme: String,
+struct Entry {
+    #[serde(rename = "pfad")]
+    path: String,
+    #[serde(rename = "pruefsumme")]
+    checksum: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct Liste {
-    dateien: Option<Vec<Eintrag>>,
+struct Listing {
+    #[serde(rename = "dateien")]
+    files: Option<Vec<Entry>>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Datei {
-    pfad: Option<String>,
-    #[serde(default)]
-    inhalt: Option<String>,
-    #[serde(default)]
-    inhalt_base64: Option<String>,
+struct RemoteFile {
+    #[serde(rename = "pfad")]
+    path: Option<String>,
+    #[serde(default, rename = "inhalt")]
+    content: Option<String>,
+    #[serde(default, rename = "inhalt_base64")]
+    content_base64: Option<String>,
 }
 
 /// `imker <abgleichen|holen|beendet> …`
 pub fn fuehren(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("abgleichen") => abgleichen(&args[1..]),
-        Some("holen") => holen(&args[1..]),
-        Some("beendet") => beendet(&args[1..]),
-        Some(anderes) => Err(format!(
-            "I do not know `{anderes}`. Possible: sync, fetch, ended."
+        Some("abgleichen") => sync(&args[1..]),
+        Some("holen") => fetch(&args[1..]),
+        Some("beendet") => ended(&args[1..]),
+        Some(other) => Err(format!(
+            "I do not know `{other}`. Possible: sync, fetch, ended."
         )),
         None => Err(
             "`ai-brain-harness keepers <sync|fetch|ended> --machine <m> --name <n> [--folder <path>]`"
@@ -70,303 +71,306 @@ pub fn fuehren(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Rechner, Name und — wo gebraucht — der Ordner.
-fn adresse(args: &[String], mit_ordner: bool) -> Result<(String, String, Option<PathBuf>), String> {
-    let rechner = flagge(args, "--rechner")
+/// Machine, name and — where needed — the folder.
+fn address(
+    args: &[String],
+    with_folder: bool,
+) -> Result<(String, String, Option<PathBuf>), String> {
+    let machine = flagge(args, "--rechner")
         .map(|(w, _)| w)
         .ok_or("`--machine` is missing.")?;
     let name = flagge(args, "--name")
         .map(|(w, _)| w)
         .ok_or("`--name` is missing.")?;
-    let ordner = flagge(args, "--ordner").map(|(w, _)| PathBuf::from(w));
+    let folder = flagge(args, "--ordner").map(|(w, _)| PathBuf::from(w));
 
-    if mit_ordner && ordner.is_none() {
+    if with_folder && folder.is_none() {
         return Err("`--folder` is missing.".to_string());
     }
 
-    Ok((rechner, name, ordner))
+    Ok((machine, name, folder))
 }
 
-fn pruefsumme(bytes: &[u8]) -> String {
+fn checksum(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-/// Die Dateien eines Keeper-Ordners mit Pfad relativ zum Ordner, sortiert.
+/// The files of a keeper folder, with paths relative to the folder, sorted.
 ///
-/// Ausgelassen: Sperrdateien (`*.lock`, sie sagen nur, dass gerade jemand
-/// schreibt), versteckte Dateien und Verweise. Ein Verweis zeigt womöglich
-/// aus dem Ordner hinaus, und was er trifft, gehört nicht dem Keeper.
-fn dateien(ordner: &Path) -> Vec<(String, PathBuf)> {
-    let mut gefunden = Vec::new();
-    let mut offen = vec![ordner.to_path_buf()];
+/// Left out: lock files (`*.lock`, they only say that someone is writing right
+/// now), hidden files and symlinks. A symlink may point out of the folder, and
+/// what it hits does not belong to the keeper.
+fn files(folder: &Path) -> Vec<(String, PathBuf)> {
+    let mut found = Vec::new();
+    let mut pending = vec![folder.to_path_buf()];
 
-    while let Some(dir) = offen.pop() {
-        let Ok(eintraege) = std::fs::read_dir(&dir) else {
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };
 
-        for eintrag in eintraege.flatten() {
-            let name = eintrag.file_name().to_string_lossy().into_owned();
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
 
             if name.starts_with('.') {
                 continue;
             }
 
-            let Ok(art) = eintrag.file_type() else {
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
 
-            let pfad = eintrag.path();
+            let path = entry.path();
 
-            if art.is_dir() {
-                offen.push(pfad);
-            } else if art.is_file() && !name.ends_with(".lock") {
-                if let Ok(relativ) = pfad.strip_prefix(ordner) {
-                    let relativ = relativ
+            if kind.is_dir() {
+                pending.push(path);
+            } else if kind.is_file() && path.extension().is_none_or(|e| e != "lock") {
+                if let Ok(relative) = path.strip_prefix(folder) {
+                    let relative = relative
                         .components()
                         .map(|c| c.as_os_str().to_string_lossy().into_owned())
                         .collect::<Vec<_>>()
                         .join("/");
-                    gefunden.push((relativ, pfad));
+                    found.push((relative, path));
                 }
             }
         }
     }
 
-    gefunden.sort();
-    gefunden
+    found.sort();
+    found
 }
 
-/// Was AI Brain vom Keeper hält: Pfad → Prüfsumme.
-fn liste(
+/// What AI Brain holds for the keeper: path → checksum.
+fn listing(
     connection: &config::Connection,
     token: &str,
-    rechner: &str,
+    machine: &str,
     name: &str,
 ) -> Result<HashMap<String, String>, String> {
-    let roh = mcp::call_tool(
+    let raw = mcp::call_tool(
         connection,
         token,
         "imker-holen-tool",
-        serde_json::json!({ "rechner": rechner, "name": name }),
+        serde_json::json!({ "rechner": machine, "name": name }),
     )?;
-    let liste: Liste = serde_json::from_value(roh)
+    let listing: Listing = serde_json::from_value(raw)
         .map_err(|e| format!("Cannot read the answer of imker-holen-tool: {e}"))?;
 
-    Ok(liste
-        .dateien
+    Ok(listing
+        .files
         .unwrap_or_default()
         .into_iter()
-        .map(|e| (e.pfad, e.pruefsumme))
+        .map(|e| (e.path, e.checksum))
         .collect())
 }
 
-fn abgleichen(args: &[String]) -> Result<(), String> {
-    let (rechner, name, ordner) = adresse(args, true)?;
-    let ordner = ordner.unwrap_or_default();
+fn sync(args: &[String]) -> Result<(), String> {
+    let (machine, name, folder) = address(args, true)?;
+    let folder = folder.unwrap_or_default();
 
-    if !ordner.is_dir() {
-        return Err(format!("{} is not a folder.", ordner.display()));
+    if !folder.is_dir() {
+        return Err(format!("{} is not a folder.", folder.display()));
     }
 
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
-    let dort = liste(&connection, &token, &rechner, &name)?;
+    let remote = listing(&connection, &token, &machine, &name)?;
 
-    let mut geschickt = Vec::new();
-    let mut uebersprungen = Vec::new();
-    let mut fehler = Vec::new();
-    let mut hier = std::collections::HashSet::new();
+    let mut sent = Vec::new();
+    let mut skipped = Vec::new();
+    let mut errors = Vec::new();
+    let mut local = std::collections::HashSet::new();
 
-    for (pfad, datei) in dateien(&ordner) {
-        hier.insert(pfad.clone());
+    for (path, file) in files(&folder) {
+        local.insert(path.clone());
 
-        let groesse = std::fs::metadata(&datei).map_or(0, |m| m.len());
+        let size = std::fs::metadata(&file).map_or(0, |m| m.len());
 
-        if groesse > GRENZE_BYTES {
-            uebersprungen.push(format!(
-                "{pfad} ({groesse} bytes, mirrored up to {GRENZE_BYTES})"
+        if size > LIMIT_BYTES {
+            skipped.push(format!(
+                "{path} ({size} bytes, mirrored up to {LIMIT_BYTES})"
             ));
             continue;
         }
 
-        let Ok(bytes) = std::fs::read(&datei) else {
-            fehler.push(format!("{pfad}: not readable"));
+        let Ok(bytes) = std::fs::read(&file) else {
+            errors.push(format!("{path}: not readable"));
             continue;
         };
 
-        if dort.get(&pfad) == Some(&pruefsumme(&bytes)) {
+        if remote.get(&path) == Some(&checksum(&bytes)) {
             continue;
         }
 
-        let mut nutzlast = serde_json::json!({ "rechner": rechner, "name": name, "pfad": pfad });
+        let mut payload = serde_json::json!({ "rechner": machine, "name": name, "pfad": path });
 
-        // Text, wenn es Text ist: dann steht er in AI Brain lesbar und
-        // durchsuchbar. Alles andere — Bildschirmfotos als Belege — als Base64.
+        // Text when it is text: then it is readable and searchable in AI
+        // Brain. Everything else — screenshots as evidence — as Base64.
         match String::from_utf8(bytes) {
-            Ok(text) if !text.contains('\0') => nutzlast["inhalt"] = serde_json::json!(text),
+            Ok(text) if !text.contains('\0') => payload["inhalt"] = serde_json::json!(text),
             Ok(text) => {
-                nutzlast["inhalt_base64"] = serde_json::json!(
+                payload["inhalt_base64"] = serde_json::json!(
                     base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
                 );
             }
             Err(e) => {
-                nutzlast["inhalt_base64"] = serde_json::json!(
+                payload["inhalt_base64"] = serde_json::json!(
                     base64::engine::general_purpose::STANDARD.encode(e.as_bytes())
                 );
             }
         }
 
-        if let Some(zeit) = std::fs::metadata(&datei)
+        if let Some(time) = std::fs::metadata(&file)
             .ok()
             .and_then(|m| m.modified().ok())
         {
-            if let Ok(seit) = zeit.duration_since(std::time::UNIX_EPOCH) {
-                nutzlast["geaendert"] = serde_json::json!(format!("@{}", seit.as_secs()));
+            if let Ok(since) = time.duration_since(std::time::UNIX_EPOCH) {
+                payload["geaendert"] = serde_json::json!(format!("@{}", since.as_secs()));
             }
         }
 
-        match mcp::call_tool(&connection, &token, "imker-melden-tool", nutzlast) {
-            Ok(_) => geschickt.push(pfad),
-            Err(e) => fehler.push(format!("{pfad}: {e}")),
+        match mcp::call_tool(&connection, &token, "imker-melden-tool", payload) {
+            Ok(_) => sent.push(path),
+            Err(e) => errors.push(format!("{path}: {e}")),
         }
     }
 
-    // Was lokal fehlt, fehlt auch dort: Der Spiegel zeigt den Ordner, wie er
-    // ist. Gelöscht wird nur, was AI Brain diesem Keeper zuordnet.
-    let mut geloescht = Vec::new();
+    // What is missing locally goes missing there too: the mirror shows the
+    // folder as it is. Only what AI Brain assigns to this keeper is deleted.
+    let mut deleted = Vec::new();
 
-    for pfad in dort.keys().filter(|p| !hier.contains(*p)) {
-        let nutzlast =
-            serde_json::json!({ "rechner": rechner, "name": name, "pfad": pfad, "loeschen": true });
+    for path in remote.keys().filter(|p| !local.contains(*p)) {
+        let payload =
+            serde_json::json!({ "rechner": machine, "name": name, "pfad": path, "loeschen": true });
 
-        match mcp::call_tool(&connection, &token, "imker-melden-tool", nutzlast) {
-            Ok(_) => geloescht.push(pfad.clone()),
-            Err(e) => fehler.push(format!("{pfad}: {e}")),
+        match mcp::call_tool(&connection, &token, "imker-melden-tool", payload) {
+            Ok(_) => deleted.push(path.clone()),
+            Err(e) => errors.push(format!("{path}: {e}")),
         }
     }
 
-    // Auch ohne Änderung: Der Keeper lebt.
-    if geschickt.is_empty() && geloescht.is_empty() {
-        let nutzlast = serde_json::json!({ "rechner": rechner, "name": name });
+    // Even without a change: the keeper is alive.
+    if sent.is_empty() && deleted.is_empty() {
+        let payload = serde_json::json!({ "rechner": machine, "name": name });
 
-        if let Err(e) = mcp::call_tool(&connection, &token, "imker-melden-tool", nutzlast) {
-            fehler.push(e);
+        if let Err(e) = mcp::call_tool(&connection, &token, "imker-melden-tool", payload) {
+            errors.push(e);
         }
     }
 
-    let zusammen = serde_json::json!({
-        "geschickt": geschickt,
-        "geloescht": geloescht,
-        "uebersprungen": uebersprungen,
-        "fehler": fehler,
+    let summary = serde_json::json!({
+        "geschickt": sent,
+        "geloescht": deleted,
+        "uebersprungen": skipped,
+        "fehler": errors,
     });
 
     if args.iter().any(|a| a == "--json") {
-        println!("{zusammen}");
+        println!("{summary}");
     } else {
         println!(
             "{name}: {} sent, {} deleted, {} skipped, {} errors",
-            geschickt.len(),
-            geloescht.len(),
-            uebersprungen.len(),
-            fehler.len()
+            sent.len(),
+            deleted.len(),
+            skipped.len(),
+            errors.len()
         );
 
-        for zeile in uebersprungen.iter().chain(fehler.iter()) {
-            println!("  {zeile}");
+        for line in skipped.iter().chain(errors.iter()) {
+            println!("  {line}");
         }
     }
 
-    if fehler.is_empty() {
+    if errors.is_empty() {
         Ok(())
     } else {
-        Err(format!("{} file(s) not mirrored.", fehler.len()))
+        Err(format!("{} file(s) not mirrored.", errors.len()))
     }
 }
 
-/// Stellt einen Keeper-Ordner aus AI Brain wieder her. Nur in einen Ordner,
-/// den es noch nicht gibt oder der leer ist: Ein vorhandener Ordner ist die
-/// Arbeitskopie und gewinnt immer.
-fn holen(args: &[String]) -> Result<(), String> {
-    let (rechner, name, ordner) = adresse(args, true)?;
-    let ordner = ordner.unwrap_or_default();
+/// Restores a keeper folder from AI Brain. Only into a folder that does not
+/// exist yet or is empty: an existing folder is the working copy and always
+/// wins.
+fn fetch(args: &[String]) -> Result<(), String> {
+    let (machine, name, folder) = address(args, true)?;
+    let folder = folder.unwrap_or_default();
 
-    let leer = std::fs::read_dir(&ordner).map_or(true, |mut d| d.next().is_none());
+    let empty = std::fs::read_dir(&folder).map_or(true, |mut d| d.next().is_none());
 
-    if !leer {
+    if !empty {
         return Err(format!(
             "{} exists already — an existing working copy is never overwritten.",
-            ordner.display()
+            folder.display()
         ));
     }
 
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
-    let dort = liste(&connection, &token, &rechner, &name)?;
-    let mut geholt = 0usize;
+    let remote = listing(&connection, &token, &machine, &name)?;
+    let mut fetched = 0usize;
 
-    for pfad in dort.keys() {
-        // AI Brain prüft Pfade beim Annehmen; hier noch einmal, weil daraus
-        // ein Dateiname auf DIESEM Rechner wird.
-        if pfad
+    for path in remote.keys() {
+        // AI Brain checks paths when it accepts them; check again here,
+        // because this becomes a file name on THIS machine.
+        if path
             .split('/')
-            .any(|teil| teil.is_empty() || teil == "." || teil == "..")
-            || pfad.starts_with('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+            || path.starts_with('/')
         {
-            return Err(format!("`{pfad}` is not a path inside a keeper folder."));
+            return Err(format!("`{path}` is not a path inside a keeper folder."));
         }
 
-        let roh = mcp::call_tool(
+        let raw = mcp::call_tool(
             &connection,
             &token,
             "imker-holen-tool",
-            serde_json::json!({ "rechner": rechner, "name": name, "pfad": pfad }),
+            serde_json::json!({ "rechner": machine, "name": name, "pfad": path }),
         )?;
-        let datei: Datei = serde_json::from_value(roh)
+        let file: RemoteFile = serde_json::from_value(raw)
             .map_err(|e| format!("Cannot read the answer of imker-holen-tool: {e}"))?;
 
-        if datei.pfad.is_none() {
+        if file.path.is_none() {
             continue;
         }
 
-        let bytes = match (datei.inhalt, datei.inhalt_base64) {
+        let bytes = match (file.content, file.content_base64) {
             (Some(text), _) => text.into_bytes(),
             (None, Some(b64)) => base64::engine::general_purpose::STANDARD
                 .decode(b64)
-                .map_err(|e| format!("{pfad}: {e}"))?,
+                .map_err(|e| format!("{path}: {e}"))?,
             (None, None) => continue,
         };
 
-        let ziel = ordner.join(pfad);
+        let target = folder.join(path);
 
-        if let Some(eltern) = ziel.parent() {
-            std::fs::create_dir_all(eltern).map_err(|e| format!("{}: {e}", eltern.display()))?;
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
 
-        std::fs::write(&ziel, bytes).map_err(|e| format!("{}: {e}", ziel.display()))?;
-        geholt += 1;
+        std::fs::write(&target, bytes).map_err(|e| format!("{}: {e}", target.display()))?;
+        fetched += 1;
     }
 
     if args.iter().any(|a| a == "--json") {
-        println!("{}", serde_json::json!({ "geholt": geholt }));
+        println!("{}", serde_json::json!({ "geholt": fetched }));
     } else {
-        println!("{geholt} file(s) fetched into {}.", ordner.display());
+        println!("{fetched} file(s) fetched into {}.", folder.display());
     }
 
     Ok(())
 }
 
-/// Der Keeper wurde abgemeldet. Er bleibt in AI Brain als Archiv stehen.
-fn beendet(args: &[String]) -> Result<(), String> {
-    let (rechner, name, _) = adresse(args, false)?;
+/// The keeper was signed off. It stays in AI Brain as an archive.
+fn ended(args: &[String]) -> Result<(), String> {
+    let (machine, name, _) = address(args, false)?;
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
     mcp::call_tool(
         &connection,
         &token,
         "imker-melden-tool",
-        serde_json::json!({ "rechner": rechner, "name": name, "beendet": true }),
+        serde_json::json!({ "rechner": machine, "name": name, "beendet": true }),
     )?;
 
     println!("{name} is marked as ended in AI Brain.");
@@ -379,22 +383,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn der_ordner_wird_ohne_sperren_verstecktes_und_verweise_gelesen() {
-        let ordner = std::env::temp_dir().join(format!("imker-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&ordner);
-        std::fs::create_dir_all(ordner.join("briefings")).unwrap();
-        std::fs::write(ordner.join("keeper-stand.md"), "Stand").unwrap();
-        std::fs::write(ordner.join("briefings/a.md"), "A").unwrap();
-        std::fs::write(ordner.join("bees.lock"), "").unwrap();
-        std::fs::write(ordner.join(".versteckt"), "").unwrap();
+    fn folder_is_read_without_locks_hidden_files_and_symlinks() {
+        let folder = std::env::temp_dir().join(format!("imker-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("briefings")).unwrap();
+        std::fs::write(folder.join("keeper-stand.md"), "Stand").unwrap();
+        std::fs::write(folder.join("briefings/a.md"), "A").unwrap();
+        std::fs::write(folder.join("bees.lock"), "").unwrap();
+        std::fs::write(folder.join(".hidden"), "").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink("/etc/hostname", ordner.join("verweis")).unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", folder.join("link")).unwrap();
 
-        let pfade: Vec<String> = dateien(&ordner).into_iter().map(|(p, _)| p).collect();
-        let _ = std::fs::remove_dir_all(&ordner);
+        let paths: Vec<String> = files(&folder).into_iter().map(|(p, _)| p).collect();
+        let _ = std::fs::remove_dir_all(&folder);
 
         assert_eq!(
-            pfade,
+            paths,
             vec!["briefings/a.md".to_string(), "keeper-stand.md".to_string()]
         );
     }

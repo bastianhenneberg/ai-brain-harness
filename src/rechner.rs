@@ -1,38 +1,37 @@
-//! Dieser Rechner als Werkzeug.
+//! This machine as a tool.
 //!
-//! **Warum das ein eigener MCP-Server ist.** Die Werkzeuge von AI Brain kommen
-//! aus AI Brain — die kennen Projekte, Aufgaben und Server. Was sie NICHT
-//! koennen, ist diesen Rechner anfassen: Dienste, Platten, Bildschirm,
-//! Tastatur. Genau das war Hermes' Rolle hier, und genau die uebernimmt der
-//! Harness. Also liefert der Harness seine eigenen Werkzeuge, auf demselben
-//! Weg, auf dem er die von AI Brain durchreicht.
+//! **Why this is an MCP server of its own.** AI Brain's tools come from AI
+//! Brain — they know projects, tasks and servers. What they can NOT do is
+//! touch this machine: services, disks, screen, keyboard. The harness takes
+//! that role, so it ships its own tools, the same way it passes through AI
+//! Brain's.
 //!
-//! **Zwei Server, ein Motor.** Die Maske haengt beide an: `ai-brain` (der
-//! Durchgriff auf die Instanz) und `rechner` (dieser hier). Damit hat ein
-//! Gespraech beides in derselben Hand — die Daten der Instanz und die Hoheit
-//! ueber die Maschine.
+//! **Two servers, one engine.** The console attaches both: `ai-brain` (access
+//! to the instance) and `rechner` (this one). A conversation then holds both
+//! in one hand — the instance's data and control over the machine.
 //!
-//! ## Die Rechte stehen in der Umgebung, nicht im Aufruf
+//! ## Rights come from the environment, not from the call
 //!
-//! Ein Werkzeug, das sich seine Rechte selbst mitgeben laesst, hat keine. Die
-//! Maske setzt `AI_BRAIN_RECHNER_RECHTE`, bevor sie den Motor startet; dieser
-//! Server liest es beim Start **einmal**. Ein Modell kann die Variable im
-//! laufenden Prozess nicht aendern, also auch seine Rechte nicht erweitern.
+//! A tool that takes its rights from its arguments has none. The console sets
+//! `AI_BRAIN_RECHNER_RECHTE` before it starts the engine; this server reads it
+//! **once** at startup. A model cannot change the variable in the running
+//! process, so it cannot widen its rights either.
 
+use std::fmt::Write as _;
 use std::io::{BufRead, Write};
 use std::process::Command;
 
-/// Was ein Gespraech auf diesem Rechner darf.
+/// What a conversation may do on this machine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Hoheit {
-    /// Nur nachsehen: Zustaende lesen, nichts aendern.
+    /// Only look: read state, change nothing.
     Lesend,
-    /// Auch anfassen: Dienste steuern, Befehle fahren, tippen.
+    /// Also act: control services, run commands, type.
     Steuernd,
 }
 
 impl Hoheit {
-    pub fn aus_umgebung() -> Self {
+    pub fn from_env() -> Self {
         match std::env::var("AI_BRAIN_RECHNER_RECHTE").as_deref() {
             Ok("steuernd") => Hoheit::Steuernd,
             _ => Hoheit::Lesend,
@@ -40,20 +39,20 @@ impl Hoheit {
     }
 }
 
-/// Ein Werkzeug dieses Servers.
-struct Werkzeug {
+/// A tool of this server.
+struct Tool {
     name: &'static str,
-    beschreibung: &'static str,
-    /// Braucht es `Hoheit::Steuernd`?
-    aendernd: bool,
+    description: &'static str,
+    /// Does it need `Hoheit::Steuernd`?
+    changes: bool,
     schema: fn() -> serde_json::Value,
 }
 
-fn ohne_argumente() -> serde_json::Value {
+fn no_arguments() -> serde_json::Value {
     serde_json::json!({ "type": "object", "properties": {} })
 }
 
-fn schema_dienst_zustand() -> serde_json::Value {
+fn schema_service_state() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
@@ -66,7 +65,7 @@ fn schema_dienst_zustand() -> serde_json::Value {
     })
 }
 
-fn schema_dienst_steuern() -> serde_json::Value {
+fn schema_service_control() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
@@ -77,7 +76,7 @@ fn schema_dienst_steuern() -> serde_json::Value {
     })
 }
 
-fn schema_befehl() -> serde_json::Value {
+fn schema_command() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
@@ -89,7 +88,7 @@ fn schema_befehl() -> serde_json::Value {
     })
 }
 
-fn schema_bildschirmfoto() -> serde_json::Value {
+fn schema_screenshot() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
@@ -97,7 +96,7 @@ fn schema_bildschirmfoto() -> serde_json::Value {
     })
 }
 
-fn schema_tippen() -> serde_json::Value {
+fn schema_type_text() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
@@ -107,7 +106,7 @@ fn schema_tippen() -> serde_json::Value {
     })
 }
 
-fn schema_taste() -> serde_json::Value {
+fn schema_key() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
@@ -117,77 +116,77 @@ fn schema_taste() -> serde_json::Value {
     })
 }
 
-const WERKZEUGE: &[Werkzeug] = &[
-    Werkzeug {
+const TOOLS: &[Tool] = &[
+    Tool {
         name: "rechner-dienste",
-        beschreibung: "State of systemd units on this machine. Without an argument all failed \
+        description: "State of systemd units on this machine. Without an argument all failed \
                        units — the quickest look at \"is something not running here\".",
-        aendernd: false,
-        schema: schema_dienst_zustand,
+        changes: false,
+        schema: schema_service_state,
     },
-    Werkzeug {
+    Tool {
         name: "rechner-dienst-steuern",
-        beschreibung: "Starts, stops or restarts a systemd unit. Needs control rights.",
-        aendernd: true,
-        schema: schema_dienst_steuern,
+        description: "Starts, stops or restarts a systemd unit. Needs control rights.",
+        changes: true,
+        schema: schema_service_control,
     },
-    Werkzeug {
+    Tool {
         name: "rechner-datentraeger",
-        beschreibung: "File system usage (df) and the state of mounted network drives. \
+        description: "File system usage (df) and the state of mounted network drives. \
                        Full disks are the most common cause of silent failures.",
-        aendernd: false,
-        schema: ohne_argumente,
+        changes: false,
+        schema: no_arguments,
     },
-    Werkzeug {
+    Tool {
         name: "rechner-last",
-        beschreibung: "Uptime, load, memory and the biggest consumers. Plus the state of the \
+        description: "Uptime, load, memory and the biggest consumers. Plus the state of the \
                        graphics card, if there is one — several services share its VRAM here.",
-        aendernd: false,
-        schema: ohne_argumente,
+        changes: false,
+        schema: no_arguments,
     },
-    Werkzeug {
+    Tool {
         name: "rechner-befehl",
-        beschreibung: "Runs a shell command on this machine, as the logged-in user. \
+        description: "Runs a shell command on this machine, as the logged-in user. \
                        Needs control rights. For everything that has no tool of its own.",
-        aendernd: true,
-        schema: schema_befehl,
+        changes: true,
+        schema: schema_command,
     },
-    Werkzeug {
+    Tool {
         name: "rechner-bildschirmfoto",
-        beschreibung: "Captures the screen (grim) and returns the file's path. Needs a \
+        description: "Captures the screen (grim) and returns the file's path. Needs a \
                        running graphical session — a text-only session has no screen.",
-        aendernd: false,
-        schema: schema_bildschirmfoto,
+        changes: false,
+        schema: schema_screenshot,
     },
-    Werkzeug {
+    Tool {
         name: "rechner-fenster",
-        beschreibung: "The open windows of the graphical session (hyprctl): title, application, workspace, focus.",
-        aendernd: false,
-        schema: ohne_argumente,
+        description: "The open windows of the graphical session (hyprctl): title, application, workspace, focus.",
+        changes: false,
+        schema: no_arguments,
     },
-    Werkzeug {
+    Tool {
         name: "rechner-tippen",
-        beschreibung: "Types text into the focused window (wtype). Needs control rights and a \
+        description: "Types text into the focused window (wtype). Needs control rights and a \
                        graphical session.",
-        aendernd: true,
-        schema: schema_tippen,
+        changes: true,
+        schema: schema_type_text,
     },
-    Werkzeug {
+    Tool {
         name: "rechner-taste",
-        beschreibung: "Presses a key or combination (wtype). Needs control rights and a \
+        description: "Presses a key or combination (wtype). Needs control rights and a \
                        graphical session.",
-        aendernd: true,
-        schema: schema_taste,
+        changes: true,
+        schema: schema_key,
     },
 ];
 
-/// `ai-brain-harness rechner-mcp` — der Werkzeugserver fuer diesen Rechner.
+/// `ai-brain-harness rechner-mcp` — the tool server for this machine.
 pub fn serve() -> Result<(), String> {
-    let hoheit = Hoheit::aus_umgebung();
+    let rights = Hoheit::from_env();
 
     eprintln!(
         "ai-brain-harness: computer tools ready ({})",
-        match hoheit {
+        match rights {
             Hoheit::Lesend => "read only",
             Hoheit::Steuernd => "control",
         }
@@ -196,35 +195,32 @@ pub fn serve() -> Result<(), String> {
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
 
-    for zeile in stdin.lock().lines() {
-        let zeile = zeile.map_err(|e| format!("cannot read stdin: {e}"))?;
-        let roh = zeile.trim();
+    for line in stdin.lock().lines() {
+        let line = line.map_err(|e| format!("cannot read stdin: {e}"))?;
+        let raw = line.trim();
 
-        if roh.is_empty() {
+        if raw.is_empty() {
             continue;
         }
 
-        let Ok(nachricht) = serde_json::from_str::<serde_json::Value>(roh) else {
+        let Ok(message) = serde_json::from_str::<serde_json::Value>(raw) else {
             eprintln!("ai-brain-harness: invalid JSON skipped");
             continue;
         };
 
-        // Ohne `id` ist es eine Benachrichtigung — darauf antwortet man nicht.
-        let Some(id) = nachricht.get("id").cloned() else {
+        // Without `id` it is a notification — those get no answer.
+        let Some(id) = message.get("id").cloned() else {
             continue;
         };
 
-        let methode = nachricht
-            .get("method")
-            .and_then(|m| m.as_str())
-            .unwrap_or("");
-        let parameter = nachricht
+        let method = message.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        let params = message
             .get("params")
             .cloned()
             .unwrap_or(serde_json::json!({}));
 
-        let antwort = match methode {
-            "initialize" => erfolg(
+        let response = match method {
+            "initialize" => success(
                 &id,
                 serde_json::json!({
                     "protocolVersion": "2024-11-05",
@@ -232,17 +228,17 @@ pub fn serve() -> Result<(), String> {
                     "serverInfo": { "name": "rechner", "version": env!("CARGO_PKG_VERSION") },
                 }),
             ),
-            "tools/list" => erfolg(&id, serde_json::json!({ "tools": liste(hoheit) })),
-            "tools/call" => rufen(&id, &parameter, hoheit),
-            "ping" => erfolg(&id, serde_json::json!({})),
-            sonst => fehler(
+            "tools/list" => success(&id, serde_json::json!({ "tools": liste(rights) })),
+            "tools/call" => call(&id, &params, rights),
+            "ping" => success(&id, serde_json::json!({})),
+            other => error(
                 &id,
                 -32601,
-                &format!("This server does not know the method '{sonst}'"),
+                &format!("This server does not know the method '{other}'"),
             ),
         };
 
-        writeln!(stdout, "{antwort}").map_err(|e| format!("cannot write stdout: {e}"))?;
+        writeln!(stdout, "{response}").map_err(|e| format!("cannot write stdout: {e}"))?;
         stdout
             .flush()
             .map_err(|e| format!("cannot flush stdout: {e}"))?;
@@ -251,39 +247,39 @@ pub fn serve() -> Result<(), String> {
     Ok(())
 }
 
-/// Die Werkzeugliste — aendernde fehlen, wenn die Hoheit nur lesend ist.
+/// The tool list — changing tools are missing when the rights are read only.
 ///
-/// **Bewusst weglassen statt im Aufruf ablehnen.** Ein Werkzeug, das in der
-/// Liste steht und dann „darfst du nicht" sagt, laedt zum Probieren ein und
-/// kostet jedes Mal einen Zug. Was nicht erlaubt ist, existiert nicht.
-pub fn liste(hoheit: Hoheit) -> Vec<serde_json::Value> {
-    WERKZEUGE
+/// **Left out on purpose instead of refused in the call.** A tool that is
+/// listed and then says "not allowed" invites trying and costs a turn every
+/// time. What is not allowed does not exist.
+pub fn liste(rights: Hoheit) -> Vec<serde_json::Value> {
+    TOOLS
         .iter()
-        .filter(|w| !w.aendernd || hoheit == Hoheit::Steuernd)
+        .filter(|w| !w.changes || rights == Hoheit::Steuernd)
         .map(|w| {
             serde_json::json!({
                 "name": w.name,
-                "description": w.beschreibung,
+                "description": w.description,
                 "inputSchema": (w.schema)(),
-                "annotations": { "readOnlyHint": !w.aendernd },
+                "annotations": { "readOnlyHint": !w.changes },
             })
         })
         .collect()
 }
 
-fn rufen(id: &serde_json::Value, parameter: &serde_json::Value, hoheit: Hoheit) -> String {
-    let name = parameter.get("name").and_then(|n| n.as_str()).unwrap_or("");
-    let args = parameter
+fn call(id: &serde_json::Value, params: &serde_json::Value, rights: Hoheit) -> String {
+    let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let args = params
         .get("arguments")
         .cloned()
         .unwrap_or(serde_json::json!({}));
 
-    let Some(werkzeug) = WERKZEUGE.iter().find(|w| w.name == name) else {
-        return fehler(id, -32602, &format!("No tool named '{name}'"));
+    let Some(tool) = TOOLS.iter().find(|w| w.name == name) else {
+        return error(id, -32602, &format!("No tool named '{name}'"));
     };
 
-    if werkzeug.aendernd && hoheit != Hoheit::Steuernd {
-        return inhalt(
+    if tool.changes && rights != Hoheit::Steuernd {
+        return content(
             id,
             true,
             &format!(
@@ -293,90 +289,91 @@ fn rufen(id: &serde_json::Value, parameter: &serde_json::Value, hoheit: Hoheit) 
         );
     }
 
-    match ausfuehren(name, &args) {
-        Ok(text) => inhalt(id, false, &text),
-        Err(text) => inhalt(id, true, &text),
+    match run_tool(name, &args) {
+        Ok(text) => content(id, false, &text),
+        Err(text) => content(id, true, &text),
     }
 }
 
-/// Ein Werkzeug direkt rufen, ohne MCP und ohne Motor.
+/// Call a tool directly, without MCP and without the engine.
 ///
-/// **Wofuer.** Die Befehle der Maske (`/dienste`, `/rechner`) sind Nachfragen,
-/// keine Denkaufgaben. Sie durch ein Modell zu schicken kostet Geld und Zeit
-/// fuer eine Antwort, die ohnehin feststeht. Dieselben Funktionen, derselbe
-/// Riegel — nur ohne den Umweg.
+/// **What for.** The console's commands (`/dienste`, `/rechner`) are lookups,
+/// not reasoning. Sending them through a model costs money and time for an
+/// answer that is fixed anyway. Same functions, same gate — just without the
+/// detour.
 pub fn fuer_maske(name: &str, args: &serde_json::Value) -> Result<String, String> {
-    fuer_maske_mit(name, args, Hoheit::aus_umgebung())
+    for_console_with(name, args, Hoheit::from_env())
 }
 
-/// `fuer_maske` mit ausdruecklicher Hoheit — damit der Riegel ohne Umgebung
-/// pruefbar ist.
-fn fuer_maske_mit(name: &str, args: &serde_json::Value, hoheit: Hoheit) -> Result<String, String> {
-    let Some(werkzeug) = WERKZEUGE.iter().find(|w| w.name == name) else {
+/// `fuer_maske` with explicit rights — so the gate can be tested without the
+/// environment.
+fn for_console_with(
+    name: &str,
+    args: &serde_json::Value,
+    rights: Hoheit,
+) -> Result<String, String> {
+    let Some(tool) = TOOLS.iter().find(|w| w.name == name) else {
         return Err(format!("No tool named '{name}'"));
     };
 
-    if werkzeug.aendernd && hoheit != Hoheit::Steuernd {
+    if tool.changes && rights != Hoheit::Steuernd {
         return Err(format!(
             "'{name}' changes something and this run is read only."
         ));
     }
 
-    ausfuehren(name, args)
+    run_tool(name, args)
 }
 
-/// Einen Befehl aus einem Dauerauftrag fahren.
+/// Run a command from a routine.
 ///
-/// **Warum das NICHT durch `fuer_maske` geht.** Das Rechtegitter dort gehoert
-/// zum GESPRAECH: es entscheidet, ob ein Modell in diesem Lauf etwas anfassen
-/// darf. Ein Dauerauftrag hat damit nichts zu tun — seine Vollmacht stammt aus
-/// seiner Anlage: ein namentlicher Mensch hat ihn angelegt, mit Grund, sichtbar
-/// in AI Brain, und ausschliesslich fuer einen Rechner, der ihm gehoert (das
-/// erzwingt `geraetAufloesen` serverseitig). Wer den Befehl ausfuehrt, handelt
-/// nicht aus eigener Entscheidung, sondern fuehrt eine fremde, dokumentierte
-/// Anweisung aus.
+/// **Why this does NOT go through `fuer_maske`.** The rights gate there
+/// belongs to the CONVERSATION: it decides whether a model may touch anything
+/// in this run. A routine has nothing to do with that — its authority comes
+/// from how it was created: a named person created it, with a reason, visible
+/// in AI Brain, and only for a machine they own (enforced server-side by
+/// `geraetAufloesen`). Running the command is not a decision of its own but
+/// carrying out a documented instruction.
 ///
-/// Der erste Entwurf lief ueber `fuer_maske`, und der Abholer hat keine
-/// Umgebungsvariable gesetzt — also galt `Lesend`, und jeder Dauerauftrag
-/// meldete „'rechner-befehl' aendert etwas und dieser Lauf ist nur lesend".
-/// Gefunden beim ersten echten Lauf am 15.10.2026. Eine Umgebungsvariable zu
-/// setzen waere die schlechtere Loesung gewesen: dann saehe der Weg aus wie ein
-/// Gespraech mit mehr Rechten, obwohl er etwas anderes ist.
+/// Going through `fuer_maske` failed: the fetcher set no environment
+/// variable, so `Lesend` applied and every routine reported "read only".
+/// Setting the variable would have been worse: the path would then look like
+/// a conversation with more rights, although it is something else.
 pub fn fuer_dauerauftrag(befehl: &str, frist: u64, verzeichnis: &str) -> Result<String, String> {
-    befehl_fahren(&serde_json::json!({
+    run_command(&serde_json::json!({
         "befehl": befehl,
         "frist": frist,
-        // **Das Verzeichnis kommt vom Aufrufer, nicht aus der Umgebung.** Ein
-        // Taktgeber-Lauf hat keine Sitzung, die ein sinnvolles
-        // Arbeitsverzeichnis mitbringt — und ein Befehl, der sich auf
-        // relative Pfade verlaesst, trifft sonst je nach Startweg etwas
-        // anderes. Ausserdem ist `HOME` prozessweit: in den Tests dieses
-        // Programms zeigt es auf erfundene Pfade, und der Lauf scheiterte am
-        // Verzeichnis statt am Befehl.
+        // **The directory comes from the caller, not from the environment.**
+        // A scheduler run has no session that brings a sensible working
+        // directory, and a command relying on relative paths would hit
+        // something different depending on how it was started. Also, `HOME`
+        // is process-wide: in this program's tests it points to made-up
+        // paths, and the run failed on the directory instead of the command.
         "verzeichnis": verzeichnis,
     }))
 }
 
-// ─── Die Werkzeuge selbst ────────────────────────────────────────────────────
+// ─── The tools themselves ────────────────────────────────────────────────────
 
-/// Name auf Funktion — einmal, damit MCP-Weg und Maske-Weg nicht auseinanderlaufen.
-fn ausfuehren(name: &str, args: &serde_json::Value) -> Result<String, String> {
+/// Name to function — in one place, so the MCP path and the console path do
+/// not drift apart.
+fn run_tool(name: &str, args: &serde_json::Value) -> Result<String, String> {
     match name {
-        "rechner-dienste" => dienste(args),
-        "rechner-dienst-steuern" => dienst_steuern(args),
-        "rechner-datentraeger" => datentraeger(),
-        "rechner-last" => last(),
-        "rechner-befehl" => befehl_fahren(args),
-        "rechner-bildschirmfoto" => bildschirmfoto(),
-        "rechner-fenster" => fenster(),
-        "rechner-tippen" => tippen(args),
-        "rechner-taste" => taste(args),
-        sonst => Err(format!("'{sonst}' is listed but not mapped.")),
+        "rechner-dienste" => services(args),
+        "rechner-dienst-steuern" => control_service(args),
+        "rechner-datentraeger" => disks(),
+        "rechner-last" => Ok(load()),
+        "rechner-befehl" => run_command(args),
+        "rechner-bildschirmfoto" => screenshot(),
+        "rechner-fenster" => windows(),
+        "rechner-tippen" => type_text(args),
+        "rechner-taste" => press_key(args),
+        other => Err(format!("'{other}' is listed but not mapped.")),
     }
 }
 
-fn dienste(args: &serde_json::Value) -> Result<String, String> {
-    let namen: Vec<String> = args
+fn services(args: &serde_json::Value) -> Result<String, String> {
+    let names: Vec<String> = args
         .get("dienste")
         .and_then(|d| d.as_array())
         .map_or_default(|a| {
@@ -385,40 +382,39 @@ fn dienste(args: &serde_json::Value) -> Result<String, String> {
                 .collect()
         });
 
-    if namen.is_empty() {
-        let aus = fahren(
+    if names.is_empty() {
+        let out = run(
             "systemctl",
             &["--failed", "--no-legend", "--no-pager"],
             None,
             20,
         )?;
 
-        return Ok(if aus.trim().is_empty() {
+        return Ok(if out.trim().is_empty() {
             "No failed unit.".to_string()
         } else {
-            format!("Failed units:\n{aus}")
+            format!("Failed units:\n{out}")
         });
     }
 
-    let mut zeilen = Vec::new();
+    let mut lines = Vec::new();
 
-    for name in &namen {
-        zeilen.push(zustand_einer_unit(name));
+    for name in &names {
+        lines.push(unit_state(name));
     }
 
-    Ok(zeilen.join("\n"))
+    Ok(lines.join("\n"))
 }
 
-/// Zustand EINER Unit, in einer Zeile.
+/// The state of ONE unit, on one line.
 ///
-/// **Bewusst `show` statt `is-active`.** `is-active` meldet den Zustand ueber
-/// seinen Rueckgabewert: 3 heisst inaktiv, 4 heisst „Unit kenne ich nicht".
-/// Beides ist eine Antwort, kein Fehler — wer das durchreicht, schreibt
-/// „'systemctl' endete mit 4" hin, und das sieht nach einem kaputten Werkzeug
-/// aus statt nach einem Dienst, den es nicht gibt. `show` endet immer mit 0 und
-/// sagt es im Text.
-fn zustand_einer_unit(name: &str) -> String {
-    let roh = fahren(
+/// **`show` on purpose, not `is-active`.** `is-active` reports the state
+/// through its exit code: 3 means inactive, 4 means "unknown unit". Both are
+/// answers, not errors — passing them through would say "'systemctl' exited
+/// with 4", which looks like a broken tool instead of a service that does not
+/// exist. `show` always exits with 0 and says it in the text.
+fn unit_state(name: &str) -> String {
+    let raw = run(
         "systemctl",
         &[
             "show",
@@ -437,81 +433,81 @@ fn zustand_einer_unit(name: &str) -> String {
         10,
     );
 
-    let Ok(roh) = roh else {
+    let Ok(raw) = raw else {
         return format!("{name}: cannot be queried");
     };
 
-    let werte: Vec<&str> = roh.lines().map(str::trim).collect();
-    let feld = |i: usize| werte.get(i).copied().unwrap_or("");
+    let values: Vec<&str> = raw.lines().map(str::trim).collect();
+    let field = |i: usize| values.get(i).copied().unwrap_or("");
 
-    let geladen = feld(0);
-    let zustand = feld(1);
-    let unter = feld(2);
-    let seit = feld(3);
+    let loaded = field(0);
+    let state = field(1);
+    let sub = field(2);
+    let since = field(3);
 
-    if geladen == "not-found" {
+    if loaded == "not-found" {
         return format!("{name}: does not exist on this machine");
     }
 
-    if geladen == "masked" {
+    if loaded == "masked" {
         return format!("{name}: masked");
     }
 
-    let mut zeile = format!("{name}: {zustand}");
+    let mut line = format!("{name}: {state}");
 
-    // `failed (exit-code)` sagt mehr als `failed` — der Untergrund ist genau
-    // das, was man als naechstes wissen will.
-    if !unter.is_empty() && unter != zustand {
-        zeile.push_str(&format!(" ({unter})"));
+    // `failed (exit-code)` says more than `failed` — the sub-state is exactly
+    // what one wants to know next.
+    if !sub.is_empty() && sub != state {
+        let _ = write!(line, " ({sub})");
     }
 
-    if !seit.is_empty() && seit != "n/a" {
-        zeile.push_str(&format!("  since {seit}"));
+    if !since.is_empty() && since != "n/a" {
+        let _ = write!(line, "  since {since}");
     }
 
-    zeile
+    line
 }
 
-fn dienst_steuern(args: &serde_json::Value) -> Result<String, String> {
-    let dienst = pflicht(args, "dienst")?;
-    let aktion = pflicht(args, "aktion")?;
+fn control_service(args: &serde_json::Value) -> Result<String, String> {
+    let service = required(args, "dienst")?;
+    let action = required(args, "aktion")?;
 
-    if !["start", "stop", "restart", "reload"].contains(&aktion.as_str()) {
+    if !["start", "stop", "restart", "reload"].contains(&action.as_str()) {
         return Err(format!(
-            "Unknown action '{aktion}'. Allowed: start, stop, restart, reload."
+            "Unknown action '{action}'. Allowed: start, stop, restart, reload."
         ));
     }
 
-    // Vor dem Anfassen den Zustand merken — sonst steht hinterher nur „ok" da
-    // und niemand weiss, was sich geaendert hat.
-    let vorher = fahren("systemctl", &["is-active", "--", &dienst], None, 10)
+    // Note the state before acting — otherwise all that is left is "ok" and
+    // nobody knows what changed.
+    let before = run("systemctl", &["is-active", "--", &service], None, 10)
         .unwrap_or_else(|e| e)
         .trim()
         .to_string();
 
-    let aus = fahren("systemctl", &[&aktion, "--", &dienst], None, 120)?;
+    let out = run("systemctl", &[&action, "--", &service], None, 120)?;
 
-    let nachher = fahren("systemctl", &["is-active", "--", &dienst], None, 15)
+    let after = run("systemctl", &["is-active", "--", &service], None, 15)
         .unwrap_or_else(|e| e)
         .trim()
         .to_string();
 
     Ok(format!(
-        "{dienst}: {aktion} done.\nBefore: {vorher}\nAfter: {nachher}{}",
-        if aus.trim().is_empty() {
+        "{service}: {action} done.\nBefore: {before}\nAfter: {after}{}",
+        if out.trim().is_empty() {
             String::new()
         } else {
-            format!("\n{aus}")
+            format!("\n{out}")
         }
     ))
 }
 
-fn datentraeger() -> Result<String, String> {
-    let platten = fahren("df", &["-h", "-x", "tmpfs", "-x", "devtmpfs"], None, 20)?;
+fn disks() -> Result<String, String> {
+    let usage = run("df", &["-h", "-x", "tmpfs", "-x", "devtmpfs"], None, 20)?;
 
-    // Netzlaufwerke haengen hier oefter, als man denkt — ein haengender Mount
-    // sieht in `df` normal aus, bis man ihn anfasst.
-    let mounts = fahren(
+    // Network drives hang more often than one thinks — a hanging mount looks
+    // normal in `df` until it is touched.
+    let mounts = run(
         "findmnt",
         &[
             "-t",
@@ -526,7 +522,7 @@ fn datentraeger() -> Result<String, String> {
     .unwrap_or_default();
 
     Ok(format!(
-        "{platten}\nNetwork drives:\n{}",
+        "{usage}\nNetwork drives:\n{}",
         if mounts.trim().is_empty() {
             "  none".to_string()
         } else {
@@ -535,24 +531,22 @@ fn datentraeger() -> Result<String, String> {
     ))
 }
 
-fn last() -> Result<String, String> {
-    let mut teile = vec![
+fn load() -> String {
+    let mut parts = vec![
         format!(
             "Uptime: {}",
-            fahren("uptime", &["-p"], None, 10)
-                .unwrap_or_default()
-                .trim()
+            run("uptime", &["-p"], None, 10).unwrap_or_default().trim()
         ),
         format!(
             "Load: {}",
-            fahren("cat", &["/proc/loadavg"], None, 10)
+            run("cat", &["/proc/loadavg"], None, 10)
                 .unwrap_or_default()
                 .trim()
         ),
-        fahren("free", &["-h"], None, 10).unwrap_or_default(),
+        run("free", &["-h"], None, 10).unwrap_or_default(),
     ];
 
-    if let Ok(gpu) = fahren(
+    if let Ok(gpu) = run(
         "nvidia-smi",
         &[
             "--query-gpu=name,memory.used,memory.total,utilization.gpu",
@@ -561,180 +555,180 @@ fn last() -> Result<String, String> {
         None,
         20,
     ) {
-        teile.push(format!("Graphics card: {}", gpu.trim()));
+        parts.push(format!("Graphics card: {}", gpu.trim()));
     }
 
-    Ok(teile.join("\n"))
+    parts.join("\n")
 }
 
-fn befehl_fahren(args: &serde_json::Value) -> Result<String, String> {
-    let befehl = pflicht(args, "befehl")?;
+fn run_command(args: &serde_json::Value) -> Result<String, String> {
+    let command = required(args, "befehl")?;
 
-    let frist = args
+    let limit = args
         .get("frist")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(60)
         .clamp(1, 600);
 
-    let verzeichnis = args
+    let dir = args
         .get("verzeichnis")
         .and_then(|v| v.as_str())
         .map(str::to_string)
         .or_else(|| std::env::var("HOME").ok());
 
-    fahren("bash", &["-lc", &befehl], verzeichnis.as_deref(), frist)
+    run("bash", &["-lc", &command], dir.as_deref(), limit)
 }
 
-fn bildschirmfoto() -> Result<String, String> {
-    grafisch()?;
+fn screenshot() -> Result<String, String> {
+    graphical()?;
 
-    let ziel = bildschirm_ziel(&bildschirm_ordner()?)?;
-    let ziel = ziel.to_string_lossy().into_owned();
+    let target = screenshot_target(&screenshot_dir()?)?;
+    let target = target.to_string_lossy().into_owned();
 
-    fahren("grim", &[&ziel], None, 30)?;
+    run("grim", &[&target], None, 30)?;
 
-    let groesse = std::fs::metadata(&ziel).map_or(0, |m| m.len());
+    let size = std::fs::metadata(&target).map_or(0, |m| m.len());
 
-    if groesse == 0 {
+    if size == 0 {
         return Err(format!(
-            "grim created {ziel}, but the file is empty — usually this means \
+            "grim created {target}, but the file is empty — usually this means \
              the capture could not be tied to a graphical session."
         ));
     }
 
-    Ok(format!("Screenshot: {ziel} ({groesse} bytes)"))
+    Ok(format!("Screenshot: {target} ({size} bytes)"))
 }
 
-/// Der eigene Ordner fuer Aufnahmen: `$XDG_RUNTIME_DIR/ai-brain-harness`,
-/// sonst `~/.cache/ai-brain-harness/bildschirm`, immer 0700.
+/// The own folder for captures: `$XDG_RUNTIME_DIR/ai-brain-harness`, else
+/// `~/.cache/ai-brain-harness/bildschirm`, always 0700.
 ///
-/// **Kein Zielpfad vom Modell.** Das Werkzeug gilt als lesend und steht auch
-/// einem nur lesenden Gespraech offen. Durfte das Modell die Zieldatei nennen,
-/// konnte es mit Leserechten jede Datei des Benutzers mit einem PNG
-/// ueberschreiben (`~/.ssh/authorized_keys`). Und ein fester Name in `/tmp`
-/// liess sich auf einem geteilten Rechner per Verweis umlenken.
-fn bildschirm_ordner() -> Result<std::path::PathBuf, String> {
-    let basis = match std::env::var_os("XDG_RUNTIME_DIR") {
+/// **No target path from the model.** The tool counts as read only and is
+/// open to a read-only conversation too. If the model could name the target
+/// file, it could overwrite any of the user's files with a PNG
+/// (`~/.ssh/authorized_keys`) using read rights. And a fixed name in `/tmp`
+/// could be redirected through a symlink on a shared machine.
+fn screenshot_dir() -> Result<std::path::PathBuf, String> {
+    let base = match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir).join("ai-brain-harness"),
         _ => crate::config::heimat()?.join(".cache/ai-brain-harness/bildschirm"),
     };
-    std::fs::create_dir_all(&basis).map_err(|e| format!("{}: {e}", basis.display()))?;
+    std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&basis, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("{}: {e}", basis.display()))?;
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("{}: {e}", base.display()))?;
     }
-    Ok(basis)
+    Ok(base)
 }
 
-/// Eine neue, noch nicht vorhandene Datei in `ordner`. `create_new` legt sie
-/// an und scheitert an allem, was schon dort liegt — auch an einem Verweis.
-fn bildschirm_ziel(ordner: &std::path::Path) -> Result<std::path::PathBuf, String> {
-    let sekunden = std::time::SystemTime::now()
+/// A new file in `dir` that did not exist before. `create_new` creates it and
+/// fails on anything already there — a symlink included.
+fn screenshot_target(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let seconds = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    for nummer in 0..1000 {
-        let ziel = ordner.join(format!(
-            "bildschirm-{sekunden}-{}-{nummer}.png",
+    for number in 0..1000 {
+        let target = dir.join(format!(
+            "bildschirm-{seconds}-{}-{number}.png",
             std::process::id()
         ));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&ziel)
+            .open(&target)
         {
-            Ok(_) => return Ok(ziel),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("{}: {e}", ziel.display())),
+            Ok(_) => return Ok(target),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {e}", target.display())),
         }
     }
-    Err(format!("No free file name in {}.", ordner.display()))
+    Err(format!("No free file name in {}.", dir.display()))
 }
 
-fn fenster() -> Result<String, String> {
-    grafisch()?;
+fn windows() -> Result<String, String> {
+    graphical()?;
 
-    let roh = fahren("hyprctl", &["-j", "clients"], None, 15)?;
+    let raw = run("hyprctl", &["-j", "clients"], None, 15)?;
 
-    let Ok(liste) = serde_json::from_str::<Vec<serde_json::Value>>(&roh) else {
-        return Ok(roh);
+    let Ok(list) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
+        return Ok(raw);
     };
 
-    let mut zeilen = Vec::new();
+    let mut lines = Vec::new();
 
-    for f in &liste {
-        let titel = f.get("title").and_then(|t| t.as_str()).unwrap_or("");
-        let klasse = f.get("class").and_then(|k| k.as_str()).unwrap_or("");
-        let flaeche = f
+    for f in &list {
+        let title = f.get("title").and_then(|t| t.as_str()).unwrap_or("");
+        let class = f.get("class").and_then(|k| k.as_str()).unwrap_or("");
+        let workspace = f
             .get("workspace")
             .and_then(|w| w.get("name"))
             .and_then(|n| n.as_str())
             .unwrap_or("");
 
-        zeilen.push(format!("[{flaeche}] {klasse}: {titel}"));
+        lines.push(format!("[{workspace}] {class}: {title}"));
     }
 
-    Ok(if zeilen.is_empty() {
+    Ok(if lines.is_empty() {
         "No open window.".to_string()
     } else {
-        zeilen.join("\n")
+        lines.join("\n")
     })
 }
 
-fn tippen(args: &serde_json::Value) -> Result<String, String> {
-    grafisch()?;
+fn type_text(args: &serde_json::Value) -> Result<String, String> {
+    graphical()?;
 
-    let text = pflicht(args, "text")?;
+    let text = required(args, "text")?;
 
-    // `--`: Ein Text, der mit `-` beginnt, ist Text und keine Option.
-    fahren("wtype", &["--", &text], None, 60)?;
+    // `--`: text starting with `-` is text, not an option.
+    run("wtype", &["--", &text], None, 60)?;
 
     Ok(format!("{} characters typed.", text.chars().count()))
 }
 
-fn taste(args: &serde_json::Value) -> Result<String, String> {
-    grafisch()?;
+fn press_key(args: &serde_json::Value) -> Result<String, String> {
+    graphical()?;
 
-    let taste = pflicht(args, "taste")?;
+    let key = required(args, "taste")?;
 
-    // wtype trennt Modifikatoren mit `-M`; eine Kombination wie „ctrl+c"
-    // zerfaellt hier in ihre Teile.
-    let mut argumente: Vec<String> = Vec::new();
-    let teile: Vec<&str> = taste.split('+').map(str::trim).collect();
+    // wtype separates modifiers with `-M`; a combination like "ctrl+c" is
+    // split into its parts here.
+    let mut wtype_args: Vec<String> = Vec::new();
+    let parts: Vec<&str> = key.split('+').map(str::trim).collect();
 
-    if let Some((letzte, modifikatoren)) = teile.split_last() {
-        for m in modifikatoren {
-            argumente.push("-M".into());
-            argumente.push((*m).to_string());
+    if let Some((last, modifiers)) = parts.split_last() {
+        for m in modifiers {
+            wtype_args.push("-M".into());
+            wtype_args.push((*m).to_string());
         }
 
-        argumente.push("-k".into());
-        argumente.push((*letzte).to_string());
+        wtype_args.push("-k".into());
+        wtype_args.push((*last).to_string());
 
-        for m in modifikatoren.iter().rev() {
-            argumente.push("-m".into());
-            argumente.push((*m).to_string());
+        for m in modifiers.iter().rev() {
+            wtype_args.push("-m".into());
+            wtype_args.push((*m).to_string());
         }
     }
 
-    let verweise: Vec<&str> = argumente.iter().map(String::as_str).collect();
+    let refs: Vec<&str> = wtype_args.iter().map(String::as_str).collect();
 
-    fahren("wtype", &verweise, None, 30)?;
+    run("wtype", &refs, None, 30)?;
 
-    Ok(format!("'{taste}' pressed."))
+    Ok(format!("'{key}' pressed."))
 }
 
-// ─── Handwerk ────────────────────────────────────────────────────────────────
+// ─── Helpers ─────────────────────────────────────────────────────────────────
 
-/// Gibt es ueberhaupt eine grafische Sitzung, die man anfassen koennte?
+/// Is there a graphical session to touch at all?
 ///
-/// **Die Pruefung gehoert vor den Aufruf, nicht danach.** Ohne sie meldet
-/// `grim` „failed to retrieve wayland globals" und `wtype` „Compositor does not
-/// support the virtual keyboard protocol" — zwei Meldungen, die nach einem
-/// fehlenden Programm klingen, obwohl nur die Sitzung fehlt. Auf diesem Rechner
-/// ist das der Normalfall, wenn der Harness aus einer Textsitzung laeuft.
-fn grafisch() -> Result<(), String> {
+/// **The check belongs before the call, not after.** Without it `grim` says
+/// "failed to retrieve wayland globals" and `wtype` "Compositor does not
+/// support the virtual keyboard protocol" — two messages that sound like a
+/// missing program, although only the session is missing. That is the normal
+/// case when the harness runs from a text session.
+fn graphical() -> Result<(), String> {
     if std::env::var("WAYLAND_DISPLAY").is_ok()
         || std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
     {
@@ -749,7 +743,7 @@ fn grafisch() -> Result<(), String> {
     )
 }
 
-fn pflicht(args: &serde_json::Value, name: &str) -> Result<String, String> {
+fn required(args: &serde_json::Value, name: &str) -> Result<String, String> {
     args.get(name)
         .and_then(|w| w.as_str())
         .map(str::to_string)
@@ -757,59 +751,54 @@ fn pflicht(args: &serde_json::Value, name: &str) -> Result<String, String> {
         .ok_or_else(|| format!("'{name}' is missing."))
 }
 
-/// Ein Programm fahren und seine Ausgabe einsammeln.
+/// Run a program and collect its output.
 ///
-/// Die Frist laeuft ueber `timeout`, nicht ueber einen eigenen Zeitgeber: ein
-/// Kindprozess, der nicht endet, haengt sonst den ganzen Werkzeugserver — und
-/// damit das Gespraech.
-fn fahren(
-    programm: &str,
-    args: &[&str],
-    verzeichnis: Option<&str>,
-    frist: u64,
-) -> Result<String, String> {
-    let mut befehl = Command::new("timeout");
-    befehl.arg(format!("{frist}s"));
-    befehl.arg(programm);
-    befehl.args(args);
+/// The limit runs through `timeout`, not a timer of our own: a child process
+/// that never ends would otherwise hang the whole tool server — and with it
+/// the conversation.
+fn run(program: &str, args: &[&str], dir: Option<&str>, limit: u64) -> Result<String, String> {
+    let mut command = Command::new("timeout");
+    command.arg(format!("{limit}s"));
+    command.arg(program);
+    command.args(args);
 
-    if let Some(dir) = verzeichnis {
-        // Erst nachsehen, dann setzen. Ein fehlendes Arbeitsverzeichnis laesst
-        // `spawn` mit „No such file or directory" scheitern — und die Meldung
-        // zeigt dann auf das Programm, das in Wahrheit nie gesucht wurde.
+    if let Some(dir) = dir {
+        // Check first, then set. A missing working directory makes `spawn`
+        // fail with "No such file or directory" — and the message then points
+        // at the program, which was never even looked up.
         if !std::path::Path::new(dir).is_dir() {
             return Err(format!("Working directory '{dir}' does not exist."));
         }
 
-        befehl.current_dir(dir);
+        command.current_dir(dir);
     }
 
-    let ausgabe = befehl
+    let output = command
         .output()
-        .map_err(|e| format!("Could not start '{programm}': {e}"))?;
+        .map_err(|e| format!("Could not start '{program}': {e}"))?;
 
-    let aus = String::from_utf8_lossy(&ausgabe.stdout).to_string();
-    let err = String::from_utf8_lossy(&ausgabe.stderr).to_string();
+    let out = String::from_utf8_lossy(&output.stdout).to_string();
+    let err = String::from_utf8_lossy(&output.stderr).to_string();
 
-    if ausgabe.status.success() {
-        return Ok(if aus.trim().is_empty() && !err.trim().is_empty() {
+    if output.status.success() {
+        return Ok(if out.trim().is_empty() && !err.trim().is_empty() {
             err
         } else {
-            aus
+            out
         });
     }
 
-    // 124 ist die Marke von `timeout` — die gehoert benannt, sonst sucht man
-    // den Fehler im Programm statt in der Frist.
-    if ausgabe.status.code() == Some(124) {
+    // 124 is `timeout`'s mark — it needs a name, or one looks for the error
+    // in the program instead of the limit.
+    if output.status.code() == Some(124) {
         return Err(format!(
-            "'{programm}' ran longer than {frist}s and was stopped."
+            "'{program}' ran longer than {limit}s and was stopped."
         ));
     }
 
     Err(format!(
-        "'{programm}' exited with {}{}{}",
-        ausgabe
+        "'{program}' exited with {}{}{}",
+        output
             .status
             .code()
             .map_or_else(|| "signal".to_string(), |c| c.to_string()),
@@ -820,25 +809,25 @@ fn fahren(
 
 // ─── JSON-RPC ────────────────────────────────────────────────────────────────
 
-fn erfolg(id: &serde_json::Value, ergebnis: serde_json::Value) -> String {
-    serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": ergebnis }).to_string()
+fn success(id: &serde_json::Value, result: serde_json::Value) -> String {
+    serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()
 }
 
-fn inhalt(id: &serde_json::Value, fehlerhaft: bool, text: &str) -> String {
-    erfolg(
+fn content(id: &serde_json::Value, is_error: bool, text: &str) -> String {
+    success(
         id,
         serde_json::json!({
             "content": [{ "type": "text", "text": text }],
-            "isError": fehlerhaft,
+            "isError": is_error,
         }),
     )
 }
 
-fn fehler(id: &serde_json::Value, code: i32, nachricht: &str) -> String {
+fn error(id: &serde_json::Value, code: i32, message: &str) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,
-        "error": { "code": code, "message": nachricht },
+        "error": { "code": code, "message": message },
     })
     .to_string()
 }
@@ -846,73 +835,76 @@ fn fehler(id: &serde_json::Value, code: i32, nachricht: &str) -> String {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn die_maske_weist_aendernde_werkzeuge_ohne_hoheit_ab() {
-        let antwort = super::fuer_maske_mit(
+    fn the_console_refuses_changing_tools_without_rights() {
+        let response = super::for_console_with(
             "rechner-befehl",
             &serde_json::json!({ "befehl": "true" }),
             super::Hoheit::Lesend,
         );
-        assert!(antwort.unwrap_err().contains("read only"));
+        assert!(response.unwrap_err().contains("read only"));
     }
 
     #[test]
-    fn das_bildschirmfoto_nimmt_keinen_zielpfad_an() {
-        let schema = super::schema_bildschirmfoto();
+    fn the_screenshot_takes_no_target_path() {
+        let schema = super::schema_screenshot();
         assert!(schema["properties"].as_object().unwrap().is_empty());
     }
 
     #[test]
-    fn ein_bildschirmziel_ist_neu_und_ueberschreibt_keinen_verweis() {
-        let ordner = std::env::temp_dir().join(format!("harness-ziel-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&ordner);
-        std::fs::create_dir_all(&ordner).unwrap();
+    fn a_screenshot_target_is_new_and_overwrites_no_symlink() {
+        let dir = std::env::temp_dir().join(format!("harness-ziel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
 
-        let erstes = super::bildschirm_ziel(&ordner).unwrap();
-        let zweites = super::bildschirm_ziel(&ordner).unwrap();
-        let _ = std::fs::remove_dir_all(&ordner);
+        let first = super::screenshot_target(&dir).unwrap();
+        let second = super::screenshot_target(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
 
-        assert!(erstes.starts_with(&ordner));
-        assert_ne!(erstes, zweites);
+        assert!(first.starts_with(&dir));
+        assert_ne!(first, second);
     }
 
     use super::*;
 
     #[test]
-    fn lesende_hoheit_verbirgt_die_aendernden_werkzeuge() {
-        let lesend = liste(Hoheit::Lesend);
-        let steuernd = liste(Hoheit::Steuernd);
+    fn read_only_rights_hide_the_changing_tools() {
+        let read_only = liste(Hoheit::Lesend);
+        let control = liste(Hoheit::Steuernd);
 
-        let namen: Vec<&str> = lesend.iter().map(|w| w["name"].as_str().unwrap()).collect();
+        let names: Vec<&str> = read_only
+            .iter()
+            .map(|w| w["name"].as_str().unwrap())
+            .collect();
 
-        assert!(!namen.contains(&"rechner-befehl"));
-        assert!(!namen.contains(&"rechner-tippen"));
-        assert!(!namen.contains(&"rechner-dienst-steuern"));
-        assert!(namen.contains(&"rechner-dienste"));
+        assert!(!names.contains(&"rechner-befehl"));
+        assert!(!names.contains(&"rechner-tippen"));
+        assert!(!names.contains(&"rechner-dienst-steuern"));
+        assert!(names.contains(&"rechner-dienste"));
 
-        // Die Gegenprobe: steuernd ist wirklich mehr, nicht nur anders.
-        assert!(steuernd.len() > lesend.len());
+        // The counter-check: control is really more, not just different.
+        assert!(control.len() > read_only.len());
     }
 
     #[test]
-    fn jedes_werkzeug_traegt_den_passenden_lesehinweis() {
+    fn every_tool_carries_the_matching_read_only_hint() {
         for w in liste(Hoheit::Steuernd) {
             let name = w["name"].as_str().unwrap();
-            let nur_lesend = w["annotations"]["readOnlyHint"].as_bool().unwrap();
-            let aendernd = WERKZEUGE.iter().find(|x| x.name == name).unwrap().aendernd;
+            let read_only = w["annotations"]["readOnlyHint"].as_bool().unwrap();
+            let changes = TOOLS.iter().find(|x| x.name == name).unwrap().changes;
 
-            assert_eq!(nur_lesend, !aendernd, "{name} traegt den falschen Hinweis");
+            assert_eq!(read_only, !changes, "{name} carries the wrong hint");
         }
     }
 
     #[test]
-    fn ein_aenderndes_werkzeug_wird_ohne_hoheit_abgewiesen() {
-        let antwort = rufen(
+    fn a_changing_tool_is_refused_without_rights() {
+        let response = call(
             &serde_json::json!(1),
             &serde_json::json!({ "name": "rechner-befehl", "arguments": { "befehl": "echo hallo" } }),
             Hoheit::Lesend,
         );
 
-        let v: serde_json::Value = serde_json::from_str(&antwort).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&response).unwrap();
 
         assert_eq!(v["result"]["isError"], serde_json::json!(true));
         assert!(v["result"]["content"][0]["text"]
@@ -922,101 +914,99 @@ mod tests {
     }
 
     #[test]
-    fn ein_unbekanntes_werkzeug_wird_benannt() {
-        let antwort = rufen(
+    fn an_unknown_tool_is_named() {
+        let response = call(
             &serde_json::json!(7),
             &serde_json::json!({ "name": "rechner-zaubern" }),
             Hoheit::Steuernd,
         );
 
-        assert!(antwort.contains("rechner-zaubern"));
-        assert!(antwort.contains("error"));
+        assert!(response.contains("rechner-zaubern"));
+        assert!(response.contains("error"));
     }
 
     #[test]
-    fn die_hoheit_kommt_nur_aus_der_umgebung_und_ist_sonst_lesend() {
-        // Ohne gesetzte Variable gilt die engere Stufe — ein Tippfehler darf
-        // nicht zu mehr Rechten fuehren.
-        assert_eq!(Hoheit::aus_umgebung(), Hoheit::Lesend);
+    fn rights_come_only_from_the_environment_and_default_to_read_only() {
+        // Without the variable the narrower level applies — a typo must not
+        // lead to more rights.
+        assert_eq!(Hoheit::from_env(), Hoheit::Lesend);
     }
 
     #[test]
-    fn eine_frist_ueberschreitung_wird_als_solche_gemeldet() {
-        let fehler = fahren("sleep", &["5"], None, 1).unwrap_err();
+    fn an_exceeded_limit_is_reported_as_such() {
+        let error = run("sleep", &["5"], None, 1).unwrap_err();
 
-        assert!(fehler.contains("longer than 1s"), "{fehler}");
+        assert!(error.contains("longer than 1s"), "{error}");
     }
 
     #[test]
-    fn ein_dauerauftrag_faehrt_auch_wenn_das_gespraech_nur_liest() {
-        // Der Fehler vom 15.10.2026: Der Abholer ging durch das
-        // Gespraechs-Gitter, setzte keine Umgebungsvariable, und jeder
-        // Dauerauftrag meldete „nur lesend". Die Vollmacht eines
-        // Dauerauftrags stammt aus seiner Anlage, nicht aus dem Lauf.
-        assert_eq!(Hoheit::aus_umgebung(), Hoheit::Lesend, "Vorbedingung");
+    fn a_routine_runs_even_when_the_conversation_is_read_only() {
+        // The fetcher once went through the conversation gate, set no
+        // environment variable, and every routine reported "read only". A
+        // routine's authority comes from how it was created, not from the run.
+        assert_eq!(Hoheit::from_env(), Hoheit::Lesend, "precondition");
 
-        let aus = fuer_dauerauftrag("echo dauerauftrag-laeuft", 10, "/tmp").unwrap();
+        let out = fuer_dauerauftrag("echo dauerauftrag-laeuft", 10, "/tmp").unwrap();
 
-        assert!(aus.contains("dauerauftrag-laeuft"), "{aus}");
+        assert!(out.contains("dauerauftrag-laeuft"), "{out}");
     }
 
     #[test]
-    fn ein_dauerauftrag_meldet_den_rueckgabewert_als_fehler() {
-        // Ein Rueckgabewert ungleich null ist bei einer Pruefung die NORMALE
-        // Art zu sagen „nicht in Ordnung" — das muss als Fehler ankommen und
-        // nicht verschluckt werden.
-        let fehler = fuer_dauerauftrag("exit 3", 10, "/tmp").unwrap_err();
+    fn a_routine_reports_its_exit_code_as_an_error() {
+        // A non-zero exit code is a check's NORMAL way of saying "not ok" —
+        // it must arrive as an error and not be swallowed.
+        let error = fuer_dauerauftrag("exit 3", 10, "/tmp").unwrap_err();
 
-        assert!(fehler.contains("exited with 3"), "{fehler}");
+        assert!(error.contains("exited with 3"), "{error}");
     }
 
     #[test]
-    fn ein_befehl_liefert_seine_ausgabe() {
-        // Verzeichnis ausdruecklich mitgeben: `HOME` ist prozessweit, und
-        // Nachbartests in diesem Programm setzen es auf erfundene Pfade.
-        let aus = befehl_fahren(&serde_json::json!({
+    fn a_command_returns_its_output() {
+        // Pass the directory explicitly: `HOME` is process-wide, and
+        // neighbouring tests in this program set it to made-up paths.
+        let out = run_command(&serde_json::json!({
             "befehl": "echo hallo-harness",
             "verzeichnis": "/tmp",
         }))
         .unwrap();
 
-        assert!(aus.contains("hallo-harness"), "{aus}");
+        assert!(out.contains("hallo-harness"), "{out}");
     }
 
     #[test]
-    fn eine_unbekannte_unit_wird_benannt_statt_als_programmfehler_gemeldet() {
-        let zeile = zustand_einer_unit("gibt-es-garantiert-nicht-7805.service");
+    fn an_unknown_unit_is_named_instead_of_reported_as_a_program_error() {
+        let line = unit_state("gibt-es-garantiert-nicht-7805.service");
 
-        assert!(zeile.contains("does not exist on this machine"), "{zeile}");
-        // Scharf: kein Rueckgabewert, kein Programmname.
-        assert!(!zeile.contains("exited with"), "{zeile}");
-        assert!(!zeile.contains("systemctl"), "{zeile}");
+        assert!(line.contains("does not exist on this machine"), "{line}");
+        // Strict: no exit code, no program name.
+        assert!(!line.contains("exited with"), "{line}");
+        assert!(!line.contains("systemctl"), "{line}");
     }
 
     #[test]
-    fn eine_laufende_unit_wird_als_aktiv_mit_zeitpunkt_gemeldet() {
-        // `init.scope` existiert auf jedem systemd-Rechner und laeuft immer.
-        let zeile = zustand_einer_unit("init.scope");
+    fn a_running_unit_is_reported_as_active_with_a_time() {
+        // `init.scope` exists on every systemd machine and always runs.
+        let line = unit_state("init.scope");
 
-        assert!(zeile.contains("active"), "{zeile}");
-        assert!(zeile.contains("since"), "{zeile}");
+        assert!(line.contains("active"), "{line}");
+        assert!(line.contains("since"), "{line}");
     }
 
     #[test]
-    fn ein_fehlendes_arbeitsverzeichnis_wird_benannt_statt_das_programm() {
-        let fehler = befehl_fahren(&serde_json::json!({
+    fn a_missing_working_directory_is_named_instead_of_the_program() {
+        let error = run_command(&serde_json::json!({
             "befehl": "echo egal",
             "verzeichnis": "/gibt/es/nicht",
         }))
         .unwrap_err();
 
-        assert!(fehler.contains("Working directory"), "{fehler}");
-        assert!(fehler.contains("/gibt/es/nicht"), "{fehler}");
+        assert!(error.contains("Working directory"), "{error}");
+        assert!(error.contains("/gibt/es/nicht"), "{error}");
     }
 
     #[test]
-    fn ein_fehlendes_pflichtfeld_wird_benannt() {
-        assert!(befehl_fahren(&serde_json::json!({}))
+    fn a_missing_required_field_is_named() {
+        assert!(run_command(&serde_json::json!({}))
             .unwrap_err()
             .contains("befehl"));
     }

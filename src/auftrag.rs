@@ -1,16 +1,16 @@
-//! Aufträge, die AI Brain für diesen Rechner bereitgelegt hat.
+//! Jobs that AI Brain has queued for this machine.
 //!
-//! **Holprinzip.** AI Brain ruft hier nichts auf — dieser Rechner fragt, was
-//! für ihn anliegt. Damit bleibt die Vertrauensrichtung Gerät → Instanz wie
-//! bei allem anderen, und es muss kein Port offen stehen.
+//! **Pull, not push.** AI Brain calls nothing here — this machine asks what is
+//! waiting for it. That keeps the trust direction device → instance, as
+//! everywhere else, and no port has to be open.
 //!
-//! **Das Ziel kommt aus dem Gerätezugang, nicht aus der Anfrage.** Es gibt
-//! keinen Schalter, mit dem dieser Rechner fremde Aufträge erfragen könnte —
-//! die Werkzeuge in AI Brain nehmen dafür keinen Parameter.
+//! **The target comes from the device access, not from the request.** There is
+//! no switch that would let this machine ask for another machine's jobs — the
+//! AI Brain tools take no parameter for that.
 //!
-//! Zwei Schritte, bewusst getrennt: `auftraege` zeigt nur, `auftrag <id>` nimmt
-//! an und startet. Ein Befehl, der beim Hinsehen schon Arbeit anstösst, nimmt
-//! einem die Entscheidung ab.
+//! Two steps, kept apart on purpose: `auftraege` only lists, `auftrag <id>`
+//! takes and starts. A command that starts work while you merely look takes
+//! the decision away from you.
 
 use serde::Deserialize;
 
@@ -18,142 +18,134 @@ use crate::config::{self, Connection};
 use crate::mcp;
 
 #[derive(Debug, Deserialize)]
-struct Auftrag {
+struct Dispatch {
     id: u64,
     task_id: u64,
-    #[serde(default)]
-    titel: Option<String>,
-    #[serde(default)]
-    projekt: Option<String>,
-    #[serde(default)]
-    angelegt: Option<String>,
+    #[serde(default, rename = "titel")]
+    title: Option<String>,
+    #[serde(default, rename = "projekt")]
+    project: Option<String>,
+    #[serde(default, rename = "angelegt")]
+    created: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Antwort {
-    #[serde(default)]
-    auftraege: Vec<Auftrag>,
+struct Response {
+    #[serde(default, rename = "auftraege")]
+    dispatches: Vec<Dispatch>,
 }
 
-/// Wie lange ein Auftrag schon wartet, grob.
+/// An ISO timestamp as `14.10. 12:34`.
 ///
-/// Nur Datum und Uhrzeit aus dem ISO-Zeitstempel — eine Dauer auszurechnen
-/// hiesse, Zeitzonen und Schaltsekunden selbst zu behandeln, und dafür käme
-/// eine sechste Abhängigkeit ins Haus. Das lohnt für eine Spalte nicht.
-/// Ein ISO-Zeitstempel als `14.10. 12:34`.
+/// Only date and time of day — computing a duration would mean handling time
+/// zones and leap seconds ourselves, or adding a dependency. Not worth it for
+/// one column.
 ///
-/// Oeffentlich, weil die Dauerauftraege dieselbe Schreibweise brauchen — zwei
-/// Datumsformate in einem Programm sind ein Fehler, den jeder sofort sieht.
-pub fn seit(iso: Option<&str>) -> String {
+/// Public because the standing jobs need the same format: two date formats in
+/// one program are a flaw everyone notices.
+pub fn since(iso: Option<&str>) -> String {
     let Some(iso) = iso else {
         return "—".to_string();
     };
 
     // 2026-10-14T12:34:56+02:00 → 14.10. 12:34
-    let (datum, rest) = match iso.split_once('T') {
-        Some(paar) => paar,
-        None => return iso.to_string(),
+    let Some((date, rest)) = iso.split_once('T') else {
+        return iso.to_string();
     };
 
-    let teile: Vec<&str> = datum.split('-').collect();
-    let uhrzeit: String = rest.chars().take(5).collect();
+    let parts: Vec<&str> = date.split('-').collect();
+    let time: String = rest.chars().take(5).collect();
 
-    if teile.len() == 3 {
-        format!("{}.{}. {}", teile[2], teile[1], uhrzeit)
+    if parts.len() == 3 {
+        format!("{}.{}. {}", parts[2], parts[1], time)
     } else {
         iso.to_string()
     }
 }
 
-/// Fragt AI Brain, was für diesen Rechner bereitliegt.
+/// Asks AI Brain what is waiting for this machine.
 ///
-/// `annehmen` entscheidet, ob die Aufträge dabei gegriffen werden. Das ist
-/// kein Zierschalter: Greifen heisst, dass kein zweiter Lauf sie bekommt —
-/// also nur, wenn man sie wirklich startet.
-fn holen(connection: &Connection, annehmen: bool) -> Result<Vec<Auftrag>, String> {
+/// `take` decides whether the jobs are claimed in the same call. That matters:
+/// a claimed job goes to no other run — so claim only when you really start.
+fn fetch(connection: &Connection, take: bool) -> Result<Vec<Dispatch>, String> {
     let token = mcp::access_token(connection)?;
 
-    let roh = mcp::call_tool(
+    let raw = mcp::call_tool(
         connection,
         &token,
         "fetch-dispatches-tool",
-        serde_json::json!({ "annehmen": annehmen }),
+        serde_json::json!({ "annehmen": take }),
     )?;
 
-    let antwort: Antwort = serde_json::from_value(roh)
+    let response: Response = serde_json::from_value(raw)
         .map_err(|e| format!("Cannot read the answer of fetch-dispatches-tool: {e}"))?;
 
-    Ok(antwort.auftraege)
+    Ok(response.dispatches)
 }
 
-/// Wie viele unbeaufsichtigte Auftragslaeufe heute schon liefen.
+/// How many unattended job runs already ran today.
 ///
-/// **Gezaehlt aus dem Laufregister, nicht aus einem eigenen Zaehler.** Ein
-/// zweiter Zaehler waere eine zweite Wahrheit — und die driftet, sobald ein
-/// Lauf abbricht, bevor er zaehlen konnte.
-fn laeufe_heute() -> usize {
-    let Ok(laeufe) = crate::register::liste() else {
+/// **Counted from the run register, not a counter of its own.** A second
+/// counter would be a second truth, and it drifts as soon as a run aborts
+/// before it could count.
+fn runs_today() -> usize {
+    let Ok(runs) = crate::register::liste() else {
         return 0;
     };
 
-    // Mitternacht als Unix-Sekunde, ohne Zeitzonen-Bibliothek: der Tag hat
-    // 86400 Sekunden, und wir brauchen keine Kalenderlogik, sondern eine
-    // Grenze, die sich taeglich zurueckstellt.
-    let tagesbeginn = (crate::register::jetzt() / 86_400) * 86_400;
+    // Midnight as a Unix second, without a time zone library: a day has 86400
+    // seconds, and we need no calendar, only a boundary that resets daily.
+    let day_start = (crate::register::jetzt() / 86_400) * 86_400;
 
-    laeufe
-        .iter()
-        .filter(|l| l.gestartet >= tagesbeginn)
-        .filter(|l| l.auftrag.as_deref().is_some_and(|a| a.starts_with(MARKE)))
+    runs.iter()
+        .filter(|l| l.gestartet >= day_start)
+        .filter(|l| l.auftrag.as_deref().is_some_and(|a| a.starts_with(MARK)))
         .count()
 }
 
-/// Die Marke, an der unbeaufsichtigte Laeufe erkennbar sind.
-const MARKE: &str = "[Taktgeber] ";
+/// The mark that identifies unattended runs.
+const MARK: &str = "[Taktgeber] ";
 
-// Der abschliessende Abstand ist nicht Kosmetik: `laeufe_heute` prueft mit
-// `starts_with(MARKE)`, und der Register-Eintrag entsteht als
-// "{marke} {text}". Ohne den Abstand zaehlte "[Taktgeber]etwas" mit,
-// "[Taktgeber] etwas" aber nicht — die Tagesgrenze waere wirkungslos.
+// The trailing space is not cosmetic: `runs_today` checks with
+// `starts_with(MARK)`, and the register entry is written as "{mark} {text}".
+// Without the space, "[Taktgeber]something" would count but
+// "[Taktgeber] something" would not — the daily limit would do nothing.
 //
-// Als Zusicherung beim BAUEN, nicht als Test: ein Test auf eine Konstante
-// prueft zur Laufzeit nichts, der Compiler kennt die Antwort schon. So
-// scheitert der Bau, nicht erst der Lauf.
-const _: () = assert!(MARKE.as_bytes()[MARKE.len() - 1] == b' ');
+// Asserted at BUILD time, not in a test: a test on a constant checks nothing
+// at run time, the compiler already knows the answer.
+const _: () = assert!(MARK.as_bytes()[MARK.len() - 1] == b' ');
 
-/// Wie viele Modelllaeufe der Taktgeber am Tag hoechstens anwirft.
+/// The most model runs the timer starts per day.
 ///
-/// **Warum es eine Grenze braucht.** Ein Dispatch traegt eine Anweisung fuer
-/// ein Modell — anders als ein Dauerauftrag, der meist ein Befehl ist.
-/// Unbeaufsichtigt Modelle anzuwerfen ist eine Kostenquelle ohne Aufsicht:
-/// Legt jemand (oder ein Fehler in einer Automatik) hundert Auftraege an,
-/// laufen sie sonst alle. Zwanzig ist reichlich fuer einen Arbeitstag und
-/// klein genug, dass ein Irrlaeufer auffaellt, bevor er teuer wird.
-const GRENZE_PRO_TAG: usize = 20;
+/// **Why a limit.** A dispatch carries an instruction for a model — unlike a
+/// standing job, which is usually a command. Starting models unattended costs
+/// money without oversight: if someone (or a broken automation) queues a
+/// hundred jobs, they would all run. Twenty is plenty for a working day and
+/// small enough that a runaway is noticed before it gets expensive.
+const LIMIT_PER_DAY: usize = 20;
 
-// Null hielte den Taktgeber dauerhaft an, ohne dass es nach einem Fehler
-// aussieht; zu grosszuegig hiesse, dass ein Irrlaeufer teuer wird, bevor er
-// auffaellt.
-const _: () = assert!(GRENZE_PRO_TAG > 0 && GRENZE_PRO_TAG <= 50);
+// Zero would stop the timer for good without looking like an error; too
+// generous means a runaway gets expensive before it is noticed.
+const _: () = assert!(LIMIT_PER_DAY > 0 && LIMIT_PER_DAY <= 50);
 
-/// `auftraege` — was liegt an?
+/// `auftraege` — what is waiting?
 pub fn anzeigen(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--fahren") {
-        return fahren(args);
+        return run_all(args);
     }
 
     let connection = config::load()?;
-    let auftraege = holen(&connection, false)?;
+    let dispatches = fetch(&connection, false)?;
 
     if args.iter().any(|a| a == "--json") {
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
-                "auftraege": auftraege.iter().map(|a| serde_json::json!({
+                "auftraege": dispatches.iter().map(|a| serde_json::json!({
                     "id": a.id,
                     "task_id": a.task_id,
-                    "titel": a.titel,
-                    "projekt": a.projekt,
+                    "titel": a.title,
+                    "projekt": a.project,
                 })).collect::<Vec<_>>()
             }))
             .map_err(|e| format!("{e}"))?
@@ -162,7 +154,7 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    if auftraege.is_empty() {
+    if dispatches.is_empty() {
         println!("No jobs for this machine.");
         println!();
         println!("AI Brain creates jobs — from the web interface, the avatar or with");
@@ -171,19 +163,19 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    println!("{} job(s) for this machine:", auftraege.len());
+    println!("{} job(s) for this machine:", dispatches.len());
     println!();
 
-    for a in &auftraege {
+    for a in &dispatches {
         println!(
             "  #{:<5} task #{:<6} {:<12} {:<11} {}",
             a.id,
             a.task_id,
-            a.projekt.as_deref().unwrap_or("—"),
-            // Wie lange liegt er schon? Ein Auftrag, der seit Tagen wartet,
-            // ist eine andere Nachricht als einer von vor fünf Minuten.
-            seit(a.angelegt.as_deref()),
-            a.titel.as_deref().unwrap_or("(no title)")
+            a.project.as_deref().unwrap_or("—"),
+            // How long has it been waiting? A job waiting for days is a
+            // different message than one from five minutes ago.
+            since(a.created.as_deref()),
+            a.title.as_deref().unwrap_or("(no title)")
         );
     }
 
@@ -193,82 +185,80 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `auftrag <id> [--imkr] [--vollzugriff] …` — annehmen und arbeiten.
+/// `auftrag <id> [--imkr] [--vollzugriff] …` — take the job and work on it.
 ///
-/// Der Auftrag wird **vor** dem Start angenommen. Andersherum könnte ein
-/// zweiter Lauf ihn in der Zwischenzeit greifen, und zwei Agenten arbeiteten
-/// an derselben Aufgabe.
+/// The job is claimed **before** the start. The other way round, a second run
+/// could claim it in between, and two agents would work on the same task.
 pub fn annehmen(args: &[String]) -> Result<(), String> {
-    let Some(roh) = args.first() else {
+    let Some(raw) = args.first() else {
         return Err("Which job? `ai-brain-harness job <number>` (list: `jobs`)".to_string());
     };
 
-    let gesucht: u64 = roh
+    let wanted: u64 = raw
         .trim_start_matches('#')
         .parse()
-        .map_err(|_| format!("`{roh}` is not a job number."))?;
+        .map_err(|_| format!("`{raw}` is not a job number."))?;
 
     let connection = config::load()?;
 
-    // Erst schauen, ob es ihn für diesen Rechner überhaupt gibt — sonst
-    // greifen wir blind und melden einen Fehler, nachdem schon etwas
-    // passiert ist.
-    let offen = holen(&connection, false)?;
+    // First check that it exists for this machine at all — otherwise we would
+    // claim blindly and report an error after something already happened.
+    let open = fetch(&connection, false)?;
 
-    let Some(ziel) = offen.iter().find(|a| a.id == gesucht) else {
+    let Some(target) = open.iter().find(|a| a.id == wanted) else {
         return Err(format!(
-            "Job #{gesucht} is not (or no longer) waiting for this machine.\n\
+            "Job #{wanted} is not (or no longer) waiting for this machine.\n\
              What is waiting:  ai-brain-harness jobs"
         ));
     };
 
-    let task = ziel.task_id;
-    let projekt = ziel.projekt.clone();
+    let task = target.task_id;
+    let project = target.project.clone();
 
-    // Jetzt greifen. Von hier an gehört der Auftrag diesem Lauf.
-    let angenommen = holen(&connection, true)?;
+    // Claim now. From here on the job belongs to this run.
+    let claimed = fetch(&connection, true)?;
 
-    if !angenommen.iter().any(|a| a.id == gesucht) {
+    if !claimed.iter().any(|a| a.id == wanted) {
         return Err(format!(
-            "Job #{gesucht} was gone before this call — another run has it."
+            "Job #{wanted} was gone before this call — another run has it."
         ));
     }
 
-    println!("Job #{gesucht} taken (task #{task}).");
+    println!("Job #{wanted} taken (task #{task}).");
     println!();
 
-    // Von hier übernimmt der gewöhnliche Lauf. `--task` holt die Beschreibung
-    // aus AI Brain, alles andere (Rechte, Zeitgrenze, imkr) kommt von den
-    // weitergegebenen Schaltern.
+    // From here the ordinary run takes over. `--task` fetches the description
+    // from AI Brain; everything else (rights, time limit, imkr) comes from the
+    // switches passed through.
     let mut agent_args: Vec<String> = vec!["--task".to_string(), task.to_string()];
 
-    if let Some(p) = projekt {
+    if let Some(p) = project {
         agent_args.push("--projekt".to_string());
         agent_args.push(p);
     }
 
     agent_args.extend(args[1..].iter().cloned());
 
-    let ausgang = crate::agent::starten(&agent_args);
+    let outcome = crate::agent::starten(&agent_args);
 
-    // Zurückmelden, sonst bleibt der Auftrag für immer „angenommen" — und
-    // niemand sieht, ob er etwas geworden ist. Das Melden darf den Ausgang des
-    // Laufs nicht verschlucken: Es ergänzt ihn, es ersetzt ihn nicht.
-    let (status, text) = match &ausgang {
-        Ok(()) => ("completed", format!("Run for job #{gesucht} finished.")),
+    // Report back, or the job stays "taken" forever and nobody sees whether
+    // it came to anything. Reporting must not swallow the run's outcome: it
+    // adds to it, it does not replace it.
+    let (status, text) = match &outcome {
+        Ok(()) => ("completed", format!("Run for job #{wanted} finished.")),
         Err(e) => ("failed", e.clone()),
     };
 
-    if let Err(e) = melden(&connection, gesucht, status, &text) {
-        eprintln!("Note: result of job #{gesucht} not reported ({e}).");
-        eprintln!("Report it later: ai-brain-harness job-report {gesucht} {status}");
+    if let Err(e) = report(&connection, wanted, status, &text) {
+        eprintln!("Note: result of job #{wanted} not reported ({e}).");
+        eprintln!("Report it later: ai-brain-harness job-report {wanted} {status}");
     }
 
-    ausgang
+    outcome
 }
 
-/// Das Ergebnis eines Auftrags nach AI Brain zurückschreiben.
-fn melden(connection: &Connection, auftrag: u64, status: &str, text: &str) -> Result<(), String> {
+/// Writes a job's result back to AI Brain.
+fn report(connection: &Connection, dispatch: u64, status: &str, text: &str) -> Result<(), String> {
     let token = mcp::access_token(connection)?;
 
     mcp::call_tool_text(
@@ -276,7 +266,7 @@ fn melden(connection: &Connection, auftrag: u64, status: &str, text: &str) -> Re
         &token,
         "complete-dispatch-tool",
         serde_json::json!({
-            "dispatch_id": auftrag,
+            "dispatch_id": dispatch,
             "status": status,
             "response": text,
         }),
@@ -284,13 +274,13 @@ fn melden(connection: &Connection, auftrag: u64, status: &str, text: &str) -> Re
     .map(|_| ())
 }
 
-/// `auftrag-melden <id> <completed|failed> [text]` — von Hand nachtragen.
+/// `auftrag-melden <id> <completed|failed> [text]` — report by hand.
 ///
-/// Gibt es, weil das Melden nach einem langen Lauf scheitern kann (Netz weg,
-/// Token abgelaufen). Ohne diesen Weg bliebe der Auftrag „angenommen" stehen,
-/// und die Aufgabe hinge in `in_progress` — für jeden Filter unsichtbar.
+/// Exists because reporting can fail after a long run (network gone, token
+/// expired). Without it the job would stay "taken" and the task would hang in
+/// `in_progress`, invisible to every filter.
 pub fn nachmelden(args: &[String]) -> Result<(), String> {
-    let (Some(roh), Some(status)) = (args.first(), args.get(1)) else {
+    let (Some(raw), Some(status)) = (args.first(), args.get(1)) else {
         return Err("`ai-brain-harness job-report <number> <completed|failed> [text]`".to_string());
     };
 
@@ -300,10 +290,10 @@ pub fn nachmelden(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    let nummer: u64 = roh
+    let number: u64 = raw
         .trim_start_matches('#')
         .parse()
-        .map_err(|_| format!("`{roh}` is not a job number."))?;
+        .map_err(|_| format!("`{raw}` is not a job number."))?;
 
     let connection = config::load()?;
     let text = if args.len() > 2 {
@@ -312,107 +302,104 @@ pub fn nachmelden(args: &[String]) -> Result<(), String> {
         format!("Marked as {status} by hand.")
     };
 
-    melden(&connection, nummer, status, &text)?;
-    println!("Job #{nummer} reported as {status}.");
+    report(&connection, number, status, &text)?;
+    println!("Job #{number} reported as {status}.");
 
     Ok(())
 }
 
-/// `auftraege --fahren` — unbeaufsichtigt abholen und abarbeiten.
+/// `auftraege --fahren` — fetch and work through jobs unattended.
 ///
-/// **Die Lücke, die das schliesst.** Dauerauftraege holt ein Taktgeber alle
-/// fuenf Minuten ab; ein Dispatch aus der AI-Brain-Oberflaeche wartete
-/// dagegen UNBEGRENZT — bis jemand `auftraege` tippt. Wer in der Oberflaeche
-/// eine Aufgabe an einen Rechner schickt, hat damit ein Versprechen ohne
-/// Frist.
+/// **The gap this closes.** A timer fetches standing jobs every five minutes;
+/// a dispatch from the AI Brain web interface, though, waited INDEFINITELY —
+/// until someone typed `auftraege`. Sending a task to a machine from the web
+/// interface was a promise without a deadline.
 ///
-/// **Warum keine Parallelitaet.** Die Auftraege werden der Reihe nach
-/// gefahren, nicht gleichzeitig. Zwei Modelllaeufe auf demselben Rechner
-/// streiten sich um Kontingent und Aufmerksamkeit, und der zweite Fehlschlag
-/// verdeckt den ersten.
-pub fn fahren(args: &[String]) -> Result<(), String> {
-    let still = args.iter().any(|a| a == "--still");
+/// **Why not in parallel.** Jobs run one after another. Two model runs on the
+/// same machine compete for quota and attention, and the second failure hides
+/// the first.
+fn run_all(args: &[String]) -> Result<(), String> {
+    let quiet = args.iter().any(|a| a == "--still");
     let connection = config::load()?;
-    let offen = holen(&connection, false)?;
+    let open = fetch(&connection, false)?;
 
-    if offen.is_empty() {
-        if !still {
+    if open.is_empty() {
+        if !quiet {
             println!("No jobs for this machine.");
         }
 
         return Ok(());
     }
 
-    let bereits = laeufe_heute();
+    let already = runs_today();
 
-    if bereits >= GRENZE_PRO_TAG {
-        // Nicht still verschlucken: eine erreichte Grenze ist ein Befund.
-        // Wer sie nicht sieht, haelt die Auftraege fuer vergessen.
+    if already >= LIMIT_PER_DAY {
+        // Do not swallow it: a reached limit is a finding. Whoever does not
+        // see it takes the jobs for forgotten.
         return Err(format!(
-            "Daily limit reached: {bereits} of {GRENZE_PRO_TAG} unattended runs.\n             {} job(s) stay waiting. Run by hand:  ai-brain-harness job <number>",
-            offen.len()
+            "Daily limit reached: {already} of {LIMIT_PER_DAY} unattended runs.\n             {} job(s) stay waiting. Run by hand:  ai-brain-harness job <number>",
+            open.len()
         ));
     }
 
-    let frei = GRENZE_PRO_TAG - bereits;
-    let zu_fahren: Vec<&Auftrag> = offen.iter().take(frei).collect();
+    let free = LIMIT_PER_DAY - already;
+    let to_run: Vec<&Dispatch> = open.iter().take(free).collect();
 
-    if !still {
+    if !quiet {
         println!(
-            "{} job(s), {} run today already (limit {GRENZE_PRO_TAG}).",
-            offen.len(),
-            bereits
+            "{} job(s), {} run today already (limit {LIMIT_PER_DAY}).",
+            open.len(),
+            already
         );
         println!();
     }
 
-    let mut gefahren = 0usize;
-    let mut gescheitert = 0usize;
+    let mut ran = 0usize;
+    let mut failed = 0usize;
 
-    for auftrag in &zu_fahren {
-        if !still {
+    for dispatch in &to_run {
+        if !quiet {
             println!(
                 "  #{} {}",
-                auftrag.id,
-                auftrag.titel.as_deref().unwrap_or("(no title)")
+                dispatch.id,
+                dispatch.title.as_deref().unwrap_or("(no title)")
             );
         }
 
-        // Ueber denselben Weg wie von Hand: `annehmen` greift atomar, startet
-        // den Lauf und meldet zurueck. Eine zweite Umsetzung desselben
-        // Ablaufs waere eine zweite Stelle, an der das Melden vergessen
-        // werden kann.
-        let mut eigene: Vec<String> = vec![auftrag.id.to_string()];
+        // Same path as by hand: `annehmen` claims atomically, starts the run
+        // and reports back. A second implementation of the same flow would be
+        // a second place to forget the report.
+        let mut own: Vec<String> = vec![dispatch.id.to_string()];
 
-        // Die Marke macht den Lauf im Register als unbeaufsichtigt erkennbar —
-        // daran zaehlt die Tagesgrenze.
-        eigene.push("--marke".to_string());
-        eigene.push(MARKE.trim().to_string());
+        // The mark makes the run recognisable as unattended in the register —
+        // the daily limit counts by it.
+        own.push("--marke".to_string());
+        own.push(MARK.trim().to_string());
 
-        eigene.extend(
+        own.extend(
             args.iter()
                 .filter(|a| *a != "--fahren" && *a != "--still")
                 .cloned(),
         );
 
-        match annehmen(&eigene) {
-            Ok(()) => gefahren += 1,
+        match annehmen(&own) {
+            Ok(()) => ran += 1,
             Err(e) => {
-                gescheitert += 1;
-                eprintln!("  #{}: {e}", auftrag.id);
+                failed += 1;
+                eprintln!("  #{}: {e}", dispatch.id);
             }
         }
     }
 
-    let liegen = offen.len().saturating_sub(zu_fahren.len());
+    let waiting = open.len().saturating_sub(to_run.len());
 
-    if !still || gescheitert > 0 || liegen > 0 {
+    if !quiet || failed > 0 || waiting > 0 {
         println!();
-        println!("{gefahren} run, {gescheitert} failed, {liegen} waiting (daily limit).");
+        println!("{ran} run, {failed} failed, {waiting} waiting (daily limit).");
     }
 
-    if gescheitert > 0 {
-        return Err(format!("{gescheitert} job(s) failed."));
+    if failed > 0 {
+        return Err(format!("{failed} job(s) failed."));
     }
 
     Ok(())
@@ -420,19 +407,19 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::seit;
+    use super::since;
 
     #[test]
-    fn seit_liest_den_zeitstempel_und_verschluckt_nichts() {
-        assert_eq!(seit(Some("2026-10-14T12:34:56+02:00")), "14.10. 12:34");
-        assert_eq!(seit(Some("2026-01-02T09:05:00Z")), "02.01. 09:05");
+    fn since_reads_the_timestamp_and_drops_nothing() {
+        assert_eq!(since(Some("2026-10-14T12:34:56+02:00")), "14.10. 12:34");
+        assert_eq!(since(Some("2026-01-02T09:05:00Z")), "02.01. 09:05");
 
-        // Kein Zeitstempel: ein Strich, kein Absturz und keine Erfindung.
-        assert_eq!(seit(None), "—");
+        // No timestamp: a dash, no crash and nothing made up.
+        assert_eq!(since(None), "—");
 
-        // Was nicht nach ISO aussieht, wird durchgereicht statt zerlegt — eine
-        // falsch geratene Zeile ist schlimmer als eine unschöne.
-        assert_eq!(seit(Some("irgendwann")), "irgendwann");
-        assert_eq!(seit(Some("2026-10T12:00")), "2026-10T12:00");
+        // What does not look like ISO is passed through instead of taken
+        // apart — a wrongly guessed line is worse than an ugly one.
+        assert_eq!(since(Some("irgendwann")), "irgendwann");
+        assert_eq!(since(Some("2026-10T12:00")), "2026-10T12:00");
     }
 }

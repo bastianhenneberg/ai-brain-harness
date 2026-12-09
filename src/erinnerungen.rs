@@ -1,22 +1,23 @@
-//! Das Gedaechtnis des Harness, zwischen Rechner und AI Brain.
+//! The harness memory, between this machine and AI Brain.
 //!
-//! **Das Problem.** Claude Code fuehrt sein Gedaechtnis unter
-//! `~/.claude/projects/<pfad>/memory/` — pro Rechner und pro Verzeichnispfad.
-//! Gemessen am 15.10.2026: 194 Eintraege in 21 Projekten auf einem Rechner,
-//! auf dem Laptop keiner davon. Genau die Sackgasse, wegen der es AI Brain
-//! gibt: Was ein Agent lernt, endet sonst an der Maschine.
+//! **The problem.** Claude Code keeps its memory under
+//! `~/.claude/projects/<path>/memory/` — per machine and per directory path.
+//! One machine held 194 entries in 21 projects, the laptop none of them.
+//! Exactly the dead end AI Brain exists for: what an agent learns would
+//! otherwise end at the machine.
 //!
-//! **Die Loesung ist dieselbe wie bei den Skills.** AI Brain ist das Zuhause,
-//! die lokalen Dateien sind eine Arbeitskopie. `ziehen` holt, `zurueckgeben`
-//! bringt — dieselben Worte und dieselbe Vorsicht wie `sync`, damit niemand
-//! ein zweites Modell lernen muss.
+//! **The solution is the same as for skills.** AI Brain is the home, the
+//! local files are a working copy. Fetching brings entries here, giving back
+//! sends them there — the same words and the same caution as `sync`, so
+//! nobody has to learn a second model.
 //!
-//! **Die Datei wird wortgleich uebertragen.** Kennung ist der Dateiname, Art
-//! und Beschreibung werden nur FUER DIE ANZEIGE aus dem Vorspann gelesen —
-//! gespeichert wird der ganze Text. Felder einzeln abzubilden hiesse, bei
-//! jedem neuen Feld etwas still zu verlieren.
+//! **The file is transferred verbatim.** The key is the file name; kind and
+//! description are read from the front matter ONLY FOR DISPLAY — the whole
+//! text is what gets stored. Mapping fields one by one would mean silently
+//! losing something with every new field.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -25,154 +26,152 @@ use crate::config::{self, Connection};
 use crate::mcp;
 
 #[derive(Debug, Deserialize)]
-struct Erinnerung {
+struct Memory {
     name: String,
-    #[serde(default)]
-    art: String,
-    #[serde(default)]
-    inhalt: String,
-    #[serde(default)]
-    projekt: String,
-    #[serde(default)]
-    pruefsumme: String,
+    #[serde(default, rename = "art")]
+    kind: String,
+    #[serde(default, rename = "inhalt")]
+    content: String,
+    #[serde(default, rename = "projekt")]
+    project: String,
+    #[serde(default, rename = "pruefsumme")]
+    checksum: String,
 }
 
 #[derive(Debug, Deserialize)]
-struct Antwort {
-    #[serde(default)]
-    erinnerungen: Vec<Erinnerung>,
+struct Answer {
+    #[serde(default, rename = "erinnerungen")]
+    memories: Vec<Memory>,
 }
 
-/// Wo Claude Code das Gedaechtnis eines Verzeichnisses fuehrt.
+/// Where Claude Code keeps the memory of a directory.
 ///
-/// Die Regel ist seine, nicht unsere: der absolute Pfad mit `/` zu `-`. Sie
-/// hier nachzubauen ist unschoen, aber die Alternative waere, Claude Code zu
-/// bitten, uns seinen Ort zu verraten — und das kann es nicht.
+/// The rule is Claude Code's, not ours: the absolute path with `/` turned
+/// into `-`. Rebuilding it here is not pretty, but the alternative would be
+/// asking Claude Code to tell us its location — and it cannot.
 ///
-/// ## Warum hier `CLAUDE_CONFIG_DIR` gilt — und bei der MCP-Datei nicht
+/// ## Why `CLAUDE_CONFIG_DIR` applies here — and not for the MCP file
 ///
-/// Der Unterschied sieht nach Inkonsequenz aus und ist keine:
-/// {@link `crate::config::claude_config_path`} nimmt bewusst **immer**
-/// `~/.claude.json`, weil `imkr account sync` die `mcpServers`-Struktur eines
-/// Kontos bei jedem Abgleich durch die aus `~/.claude.json` ERSETZT — ein
-/// Eintrag, den nur das Konto kennt, waere still wieder weg. Das Gedaechtnis
-/// fasst dieser Verteiler nicht an; fuer es gilt schlicht, wo Claude Code
-/// nachsieht, und das ist `CLAUDE_CONFIG_DIR`, sonst `~/.claude`.
+/// The difference looks inconsistent and is not:
+/// {@link `crate::config::claude_config_path`} deliberately **always** takes
+/// `~/.claude.json`, because `imkr account sync` REPLACES an account's
+/// `mcpServers` structure with the one from `~/.claude.json` on every sync —
+/// an entry only the account knows would silently be gone again. That
+/// distributor does not touch the memory; for it, what counts is simply where
+/// Claude Code looks, and that is `CLAUDE_CONFIG_DIR`, otherwise `~/.claude`.
 ///
-/// ## Und warum beides mit imkr dieselben Dateien sind
+/// ## And why both are the same files with imkr
 ///
-/// Ein Fehlerbericht vermutete, die „eigentlichen" Memories lagen in den
-/// imkr-Kontoordnern und nicht im Standardordner. Gemessen auf einem Rechner
-/// mit imkr:
+/// A bug report suspected that the "real" memories lived in the imkr account
+/// folders and not in the default folder. Measured on a machine with imkr:
 ///
 /// ```text
 /// ~/.local/state/imkr/accounts/claude/alice/projects
 ///   -> ~/.claude/projects
 /// ```
 ///
-/// imkr verlinkt beim Anlegen eines Kontos **alles** aus `~/.claude` in den
-/// Kontoordner und behaelt nur die kontoeigenen Dateien (`.claude.json`,
-/// `.credentials.json`) — `link_shared` in `imkr/src/account.rs`, und sein
-/// eigener Test prueft `dir.join("projects").is_symlink()`. Die Eintraege der
-/// Konten SIND also dieselben Dateien, Zahl fuer Zahl gleich (177/177).
+/// When creating an account, imkr links **everything** from `~/.claude` into
+/// the account folder and keeps only the account's own files (`.claude.json`,
+/// `.credentials.json`) — `link_shared` in `imkr/src/account.rs`, and its own
+/// test checks `dir.join("projects").is_symlink()`. The accounts' entries ARE
+/// therefore the same files, equal in number (177/177).
 ///
-/// Der Standardordner war damit nie falsch. `CLAUDE_CONFIG_DIR` zu beachten
-/// ist trotzdem richtig: Auf einem Rechner ohne imkr kann die Variable auf
-/// einen wirklich eigenen Ordner zeigen, und dann liegt das Gedaechtnis dort.
-pub fn gedaechtnis_pfad(verzeichnis: &Path) -> Option<PathBuf> {
-    let ordner = crate::konto::konfigurationsordner(&BTreeMap::new())?;
+/// So the default folder was never wrong. Honouring `CLAUDE_CONFIG_DIR` is
+/// still right: on a machine without imkr the variable can point to a truly
+/// separate folder, and then the memory lives there.
+pub fn gedaechtnis_pfad(dir: &Path) -> Option<PathBuf> {
+    let folder = crate::konto::konfigurationsordner(&BTreeMap::new())?;
 
-    Some(gedaechtnis_pfad_in(Path::new(&ordner), verzeichnis))
+    Some(memory_path_in(Path::new(&folder), dir))
 }
 
-/// Der reine Teil von {@link `gedaechtnis_pfad}`: Ordner plus Claudes Regel.
+/// The pure part of {@link `gedaechtnis_pfad`}: folder plus Claude's rule.
 ///
-/// Eigene Funktion, damit die Regel ohne Umgebungsvariablen pruefbar ist.
-/// Rust laesst Tests im selben Prozess nebenlaeufig laufen, und `HOME` oder
-/// `CLAUDE_CONFIG_DIR` gehoeren dem ganzen Prozess — ein Test, der sie setzt,
-/// zieht sie einem anderen unter den Fuessen weg (`verbrauch` setzt
-/// `CLAUDE_CONFIG_DIR` in seinen Tests).
-fn gedaechtnis_pfad_in(ordner: &Path, verzeichnis: &Path) -> PathBuf {
-    let schluessel = verzeichnis.to_string_lossy().replace('/', "-");
+/// A separate function so the rule can be tested without environment
+/// variables. Rust runs tests in the same process concurrently, and `HOME` or
+/// `CLAUDE_CONFIG_DIR` belong to the whole process — a test that sets them
+/// pulls them out from under another one (`verbrauch` sets
+/// `CLAUDE_CONFIG_DIR` in its tests).
+fn memory_path_in(folder: &Path, dir: &Path) -> PathBuf {
+    let key = dir.to_string_lossy().replace('/', "-");
 
-    ordner.join("projects").join(schluessel).join("memory")
+    folder.join("projects").join(key).join("memory")
 }
 
-/// Art und Beschreibung aus dem Vorspann — nur fuer die Anzeige.
-pub fn vorspann(text: &str) -> (String, String) {
-    let mut art = String::new();
-    let mut beschreibung = String::new();
-    let mut im_vorspann = false;
+/// Kind and description from the front matter — for display only.
+pub fn front_matter(text: &str) -> (String, String) {
+    let mut kind = String::new();
+    let mut description = String::new();
+    let mut in_front_matter = false;
 
-    for (i, zeile) in text.lines().enumerate() {
-        if zeile.trim() == "---" {
+    for (i, line) in text.lines().enumerate() {
+        if line.trim() == "---" {
             if i == 0 {
-                im_vorspann = true;
+                in_front_matter = true;
                 continue;
             }
 
-            if im_vorspann {
+            if in_front_matter {
                 break;
             }
         }
 
-        if !im_vorspann {
+        if !in_front_matter {
             continue;
         }
 
-        let roh = zeile.trim();
+        let raw = line.trim();
 
-        if let Some(w) = roh.strip_prefix("type:") {
-            art = w.trim().to_string();
-        } else if let Some(w) = roh.strip_prefix("description:") {
-            beschreibung = w.trim().to_string();
+        if let Some(w) = raw.strip_prefix("type:") {
+            kind = w.trim().to_string();
+        } else if let Some(w) = raw.strip_prefix("description:") {
+            description = w.trim().to_string();
         }
     }
 
-    (art, beschreibung)
+    (kind, description)
 }
 
-/// Was beim letzten Abgleich auf beiden Seiten stand.
+/// What both sides held at the last sync.
 ///
-/// **Ohne diesen Stand ist jede Abweichung ein Konflikt.** Der erste Entwurf
-/// verglich nur hier gegen dort: Sobald eine Datei lokal waechst, sieht das
-/// aus wie „beidseitig geaendert", und der Eintrag liesse sich nie wieder
-/// zurueckgeben. Gefunden beim ersten echten Nachtrag an MEMORY.md.
-fn stand_pfad() -> Result<PathBuf, String> {
+/// **Without this state every difference is a conflict.** Comparing only
+/// here against there makes a file that grew locally look like "changed on
+/// both sides", and the entry could never be given back again.
+fn state_path() -> Result<PathBuf, String> {
     Ok(config::config_dir()?.join("erinnerungen-stand.json"))
 }
 
-fn stand_laden() -> BTreeMap<String, String> {
-    stand_pfad()
+fn load_state() -> BTreeMap<String, String> {
+    state_path()
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }
 
-fn stand_schreiben(stand: &BTreeMap<String, String>) {
-    if let Ok(p) = stand_pfad() {
-        if let Ok(text) = serde_json::to_string_pretty(stand) {
+fn write_state(state: &BTreeMap<String, String>) {
+    if let Ok(p) = state_path() {
+        if let Ok(text) = serde_json::to_string_pretty(state) {
             let _ = std::fs::write(p, text);
         }
     }
 }
 
-fn pruefsumme(inhalt: &str) -> String {
+fn checksum(content: &str) -> String {
     use sha2::{Digest, Sha256};
 
-    format!("{:x}", Sha256::digest(inhalt.as_bytes()))
+    format!("{:x}", Sha256::digest(content.as_bytes()))
 }
 
-/// Was lokal liegt: Kennung → Inhalt.
-fn lokal(pfad: &Path) -> BTreeMap<String, String> {
-    let mut aus = BTreeMap::new();
+/// What is here locally: key → content.
+fn local(path: &Path) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
 
-    let Ok(eintraege) = std::fs::read_dir(pfad) else {
-        return aus;
+    let Ok(entries) = std::fs::read_dir(path) else {
+        return out;
     };
 
-    for e in eintraege.filter_map(Result::ok) {
+    for e in entries.filter_map(Result::ok) {
         let p = e.path();
 
         if p.extension().and_then(|x| x.to_str()) != Some("md") {
@@ -184,55 +183,55 @@ fn lokal(pfad: &Path) -> BTreeMap<String, String> {
         };
 
         if let Ok(text) = std::fs::read_to_string(&p) {
-            aus.insert(name.to_string(), text);
+            out.insert(name.to_string(), text);
         }
     }
 
-    aus
+    out
 }
 
-fn holen(connection: &Connection, projekt: Option<&str>) -> Result<Vec<Erinnerung>, String> {
+fn fetch(connection: &Connection, project: Option<&str>) -> Result<Vec<Memory>, String> {
     let token = mcp::access_token(connection)?;
-    let mut nutzlast = serde_json::json!({});
+    let mut payload = serde_json::json!({});
 
-    if let Some(p) = projekt {
-        nutzlast["projekt"] = serde_json::json!(p);
+    if let Some(p) = project {
+        payload["projekt"] = serde_json::json!(p);
     }
 
-    let roh = mcp::call_tool(connection, &token, "list-harness-memories-tool", nutzlast)?;
+    let raw = mcp::call_tool(connection, &token, "list-harness-memories-tool", payload)?;
 
-    let antwort: Antwort = serde_json::from_value(roh)
+    let answer: Answer = serde_json::from_value(raw)
         .map_err(|e| format!("Reply to list-harness-memories-tool is unreadable: {e}"))?;
 
-    Ok(antwort.erinnerungen)
+    Ok(answer.memories)
 }
 
-fn schicken(
+fn push(
     connection: &Connection,
     name: &str,
-    inhalt: &str,
-    projekt: Option<&str>,
+    content: &str,
+    project: Option<&str>,
 ) -> Result<String, String> {
     let token = mcp::access_token(connection)?;
-    let (art, beschreibung) = vorspann(inhalt);
+    let (kind, description) = front_matter(content);
 
-    let mut nutzlast = serde_json::json!({
+    let mut payload = serde_json::json!({
         "name": name,
-        "inhalt": inhalt,
-        "art": if art.is_empty() { "reference".to_string() } else { art },
+        "inhalt": content,
+        "art": if kind.is_empty() { "reference".to_string() } else { kind },
     });
 
-    if !beschreibung.is_empty() {
-        nutzlast["beschreibung"] = serde_json::json!(beschreibung);
+    if !description.is_empty() {
+        payload["beschreibung"] = serde_json::json!(description);
     }
 
-    if let Some(p) = projekt {
-        nutzlast["projekt"] = serde_json::json!(p);
+    if let Some(p) = project {
+        payload["projekt"] = serde_json::json!(p);
     }
 
-    let roh = mcp::call_tool(connection, &token, "sync-harness-memory-tool", nutzlast)?;
+    let raw = mcp::call_tool(connection, &token, "sync-harness-memory-tool", payload)?;
 
-    Ok(roh
+    Ok(raw
         .get("status")
         .and_then(|s| s.as_str())
         .unwrap_or("sent")
@@ -241,95 +240,93 @@ fn schicken(
 
 /// `erinnerungen [--projekt X] [--verzeichnis P] [--apply] [--still]`
 ///
-/// **`--still`** haelt den Bericht zurueck und meldet nur, wenn etwas bewegt
-/// wurde. Dafuer gedacht, dass der Abgleich beim Aufgehen der Maske laeuft:
-/// ein zehnzeiliger Bericht bei jedem Start wird nach drei Tagen uebersehen —
-/// und was uebersehen wird, braucht man nicht zu drucken. Stillschweigen gilt
-/// nur fuer den Normalfall; Konflikte und Fehlschlaege stehen weiterhin da.
+/// **`--still`** holds back the report and only speaks when something was
+/// moved. Meant for running the sync when the mask opens: a ten-line report
+/// on every start is overlooked after three days — and what is overlooked
+/// need not be printed. Quiet applies only to the normal case; conflicts and
+/// failures are still shown.
 pub fn abgleichen(args: &[String]) -> Result<(), String> {
-    let (bilanz, _) = abgleichen_mit_bilanz(args)?;
+    let (summary, _) = abgleichen_mit_bilanz(args)?;
 
-    if bilanz.gescheitert > 0 {
+    if summary.failed > 0 {
         return Err(format!(
             "{} of {} entries did not arrive — see above.",
-            bilanz.gescheitert,
-            bilanz.gescheitert + bilanz.zurueckgegeben
+            summary.failed,
+            summary.failed + summary.given_back
         ));
     }
 
     Ok(())
 }
 
-/// Was ein Abgleich bewegt hat — gemessen, nicht vorgenommen.
+/// What a sync moved — measured, not intended.
 ///
-/// **Warum es diese Struktur gibt.** Bis v0.5.0 gab `abgleichen` nur
-/// `Result<(), String>` zurueck, und der Einrichtungsassistent machte daraus
-/// die Zeile „Erinnerungen: abgeglichen". Bei einem Trockenlauf stand dort
-/// also „abgeglichen", obwohl direkt darueber „Nichts geschrieben" gedruckt
-/// worden war. `Ok(())` heisst „ohne Fehler gelaufen" und nicht „etwas
-/// bewegt" — wer das eine fuer das andere nimmt, hat eine Zusammenfassung,
-/// die ihren Vorsatz wiedergibt statt eines Ergebnisses.
+/// **Why this struct exists.** `Ok(())` means "ran without error", not
+/// "moved something". A setup summary built from `Ok(())` alone said
+/// "synced" after a dry run that had just printed "Nothing written" — a
+/// summary that repeats its intention instead of a result.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Bilanz {
-    /// Wurde wirklich geschrieben (`--apply`) oder nur angesehen?
-    pub angewendet: bool,
-    /// Von AI Brain hierher geschrieben.
-    pub geholt: usize,
-    /// Von hier an AI Brain uebergeben.
-    pub zurueckgegeben: usize,
-    /// Was von AI Brain kaeme — auch im Trockenlauf gezaehlt.
-    pub offen_hier: usize,
-    /// Was hinginge — auch im Trockenlauf gezaehlt.
-    pub offen_dort: usize,
-    /// Beidseitig geaendert, also nicht angefasst.
-    pub konflikte: usize,
-    /// Eintraege, die nicht durchgingen.
-    pub gescheitert: usize,
+pub struct Summary {
+    /// Was something really written (`--apply`) or only looked at?
+    pub applied: bool,
+    /// Written here from AI Brain.
+    pub fetched: usize,
+    /// Handed from here to AI Brain.
+    pub given_back: usize,
+    /// What would come from AI Brain — counted in a dry run too.
+    pub pending_here: usize,
+    /// What would go there — counted in a dry run too.
+    pub pending_there: usize,
+    /// Changed on both sides, so left alone.
+    pub conflicts: usize,
+    /// Entries that did not get through.
+    pub failed: usize,
 }
 
-/// Die Bilanz als eine Zeile fuer eine Uebersicht.
+/// The summary as one line for an overview.
 ///
-/// Jede Variante nennt Zahlen, und die Variante „nur angesehen" nennt den
-/// Befehl, der es anwendet — ein Hinweis ohne Befehl laesst jemanden suchen,
-/// was er gerade gelesen hat.
-pub fn bilanz_wort(b: &Bilanz, verzeichnis: &Path) -> String {
-    if !b.angewendet {
+/// Every variant gives numbers, and the "only looked" variant names the
+/// command that applies it — a hint without a command leaves someone
+/// searching for what they just read.
+pub fn bilanz_wort(b: &Summary, dir: &Path) -> String {
+    if !b.applied {
         return format!(
             "dry run: {} would come from AI Brain, {} would go there — \
              `ai-brain-harness memories --apply --dir {}`",
-            b.offen_hier,
-            b.offen_dort,
-            verzeichnis.display()
+            b.pending_here,
+            b.pending_there,
+            dir.display()
         );
     }
 
-    let mut satz = if b.geholt + b.zurueckgegeben == 0 {
+    let mut line = if b.fetched + b.given_back == 0 {
         "nothing to transfer, both sides equal".to_string()
     } else {
-        format!("{} fetched, {} given back", b.geholt, b.zurueckgegeben)
+        format!("{} fetched, {} given back", b.fetched, b.given_back)
     };
 
-    if b.gescheitert > 0 {
-        satz.push_str(&format!(", {} did not arrive (see above)", b.gescheitert));
+    if b.failed > 0 {
+        let _ = write!(line, ", {} did not arrive (see above)", b.failed);
     }
 
-    if b.konflikte > 0 {
-        satz.push_str(&format!(
+    if b.conflicts > 0 {
+        let _ = write!(
+            line,
             ", {} changed on both sides and left alone",
-            b.konflikte
-        ));
+            b.conflicts
+        );
     }
 
-    satz
+    line
 }
 
-/// Wie {@link abgleichen}, gibt aber die Bilanz und das Verzeichnis zurueck.
+/// Like {@link abgleichen}, but returns the summary and the directory.
 ///
-/// Fuer den Einrichtungsassistenten: Er braucht Zahlen fuer seine
-/// Zusammenfassung, und einen Fehlschlag einzelner Eintraege soll er melden
-/// statt daran abzubrechen — die uebrigen Schritte sind davon unberuehrt.
-pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), String> {
-    let wert = |n: &str| -> Option<String> {
+/// For the setup assistant: it needs numbers for its summary, and it should
+/// report a failure of single entries instead of aborting on it — the other
+/// steps are not affected.
+pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Summary, PathBuf), String> {
+    let value = |n: &str| -> Option<String> {
         args.iter()
             .position(|a| a == n)
             .and_then(|i| args.get(i + 1))
@@ -337,288 +334,282 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), Strin
             .cloned()
     };
 
-    let anwenden = args.iter().any(|a| a == "--apply");
-    let still = args.iter().any(|a| a == "--still");
+    let apply = args.iter().any(|a| a == "--apply");
+    let quiet = args.iter().any(|a| a == "--still");
 
-    // Zwei ausdrueckliche Richtungen statt eines mehrdeutigen `--force`: Bei
-    // einem Konflikt muss jemand SAGEN, welche Seite gilt. Ein Schalter, der
-    // „ueberschreiben" heisst, laesst offen, was womit — und genau daraus
-    // entsteht der Verlust, den er verhindern soll.
-    let hier_gewinnt = args.iter().any(|a| a == "--hier-gewinnt");
-    let dort_gewinnt = args.iter().any(|a| a == "--dort-gewinnt");
+    // Two explicit directions instead of an ambiguous `--force`: in a
+    // conflict someone has to SAY which side wins. A switch called
+    // "overwrite" leaves open what overwrites what — and that is exactly
+    // where the loss it should prevent comes from.
+    let here_wins = args.iter().any(|a| a == "--hier-gewinnt");
+    let there_wins = args.iter().any(|a| a == "--dort-gewinnt");
 
-    if hier_gewinnt && dort_gewinnt {
+    if here_wins && there_wins {
         return Err("`--here-wins` and `--there-wins` together is not possible.".to_string());
     }
 
-    let verzeichnis = match wert("--verzeichnis") {
+    let dir = match value("--verzeichnis") {
         Some(p) => crate::freigabe::aufloesen(&p)?,
         None => {
             std::env::current_dir().map_err(|e| format!("Working directory unreadable: {e}"))?
         }
     };
 
-    let projekt = wert("--projekt").or_else(|| crate::chat::projekt_aus_claude_md(&verzeichnis));
+    let project = value("--projekt").or_else(|| crate::chat::projekt_aus_claude_md(&dir));
 
-    let pfad = gedaechtnis_pfad(&verzeichnis)
+    let path = gedaechtnis_pfad(&dir)
         .ok_or_else(|| "HOME is not set — the location of the memory is unknown.".to_string())?;
 
     let connection = config::load()?;
-    let hier = lokal(&pfad);
-    let dort: BTreeMap<String, Erinnerung> = holen(&connection, projekt.as_deref())?
+    let here = local(&path);
+    let there: BTreeMap<String, Memory> = fetch(&connection, project.as_deref())?
         .into_iter()
         .map(|e| (e.name.clone(), e))
         .collect();
 
-    let mut neu_hier: Vec<String> = Vec::new();
-    let mut neu_dort: Vec<String> = Vec::new();
-    let mut konflikt = Vec::new();
-    let mut gleich: Vec<String> = Vec::new();
+    let mut new_here: Vec<String> = Vec::new();
+    let mut new_there: Vec<String> = Vec::new();
+    let mut conflict = Vec::new();
+    let mut equal: Vec<String> = Vec::new();
 
-    let stand = stand_laden();
+    let state = load_state();
 
-    // Drei Seiten, nicht zwei: hier, dort, und was beim letzten Mal galt. Nur
-    // so laesst sich „ich habe geaendert" von „die andere Seite ist aelter"
-    // unterscheiden.
-    for (name, inhalt) in &hier {
-        let meine = pruefsumme(inhalt);
+    // Three sides, not two: here, there, and what held last time. Only that
+    // tells "I changed it" apart from "the other side is older".
+    for (name, content) in &here {
+        let mine = checksum(content);
 
-        match dort.get(name) {
-            None => neu_dort.push(name.clone()),
-            Some(d) if d.pruefsumme == meine => gleich.push(name.clone()),
-            Some(d) => match stand.get(name) {
-                // Dort steht noch der Stand von damals, hier nicht mehr:
-                // hier wurde geaendert.
-                Some(alt) if *alt == d.pruefsumme => neu_dort.push(name.clone()),
-                // Hier steht der Stand von damals, dort nicht mehr:
-                // dort wurde geaendert.
-                Some(alt) if *alt == meine => neu_hier.push(name.clone()),
-                // Beide weichen vom letzten Stand ab — oder es gibt keinen.
-                _ => konflikt.push(name.clone()),
+        match there.get(name) {
+            None => new_there.push(name.clone()),
+            Some(d) if d.checksum == mine => equal.push(name.clone()),
+            Some(d) => match state.get(name) {
+                // There still holds the old state, here no longer: changed
+                // here.
+                Some(old) if *old == d.checksum => new_there.push(name.clone()),
+                // Here holds the old state, there no longer: changed there.
+                Some(old) if *old == mine => new_here.push(name.clone()),
+                // Both differ from the last state — or there is none.
+                _ => conflict.push(name.clone()),
             },
         }
     }
 
-    for name in dort.keys() {
-        if !hier.contains_key(name) {
-            neu_hier.push(name.clone());
+    for name in there.keys() {
+        if !here.contains_key(name) {
+            new_here.push(name.clone());
         }
     }
 
-    if !still {
+    if !quiet {
         println!(
             "Memory {} · {}",
-            projekt.as_deref().unwrap_or("(no project)"),
-            pfad.display()
+            project.as_deref().unwrap_or("(no project)"),
+            path.display()
         );
         println!();
-        println!("  here, not yet there   : {}", neu_dort.len());
-        println!("  there, not yet here   : {}", neu_hier.len());
-        println!("  changed on both sides : {}", konflikt.len());
-        println!("  equal                 : {}", gleich.len());
+        println!("  here, not yet there   : {}", new_there.len());
+        println!("  there, not yet here   : {}", new_here.len());
+        println!("  changed on both sides : {}", conflict.len());
+        println!("  equal                 : {}", equal.len());
     }
 
-    if !neu_hier.is_empty() && !still {
+    if !new_here.is_empty() && !quiet {
         println!();
         println!("Comes from AI Brain:");
 
-        for n in &neu_hier {
-            let Some(e) = dort.get(n) else { continue };
-            let wo = if e.projekt.is_empty() {
+        for n in &new_here {
+            let Some(e) = there.get(n) else { continue };
+            let scope = if e.project.is_empty() {
                 "everywhere"
             } else {
-                &e.projekt
+                &e.project
             };
 
-            println!("  + {n}  \x1b[2m{} · {wo}\x1b[0m", e.art);
+            println!("  + {n}  \x1b[2m{} · {scope}\x1b[0m", e.kind);
         }
     }
 
-    if !konflikt.is_empty() {
+    if !conflict.is_empty() {
         println!();
 
-        if hier_gewinnt {
+        if here_wins {
             println!("Changed on both sides — this side wins, goes to AI Brain:");
-        } else if dort_gewinnt {
+        } else if there_wins {
             println!("Changed on both sides — AI Brain wins, overwritten here:");
         } else {
             println!("Changed on both sides — left alone:");
         }
 
-        for n in &konflikt {
+        for n in &conflict {
             println!("  - {n}");
         }
 
-        if !hier_gewinnt && !dort_gewinnt {
+        if !here_wins && !there_wins {
             println!();
             println!("  Decide with --here-wins or --there-wins.");
         }
     }
 
-    if !anwenden {
-        if !still {
+    if !apply {
+        if !quiet {
             println!();
-            // Mit dem Verzeichnis, nicht nur mit dem Schalter: Der Ort des
-            // Gedaechtnisses haengt am Arbeitsverzeichnis, und ein Befehl zum
-            // Abschreiben, der nur woanders getippt wirkt, ist eine Falle.
+            // With the directory, not just the switch: the memory location
+            // depends on the working directory, and a command to copy that
+            // silently means another place is a trap.
             println!("Nothing written. To apply:");
             println!(
                 "  ai-brain-harness memories --apply --dir {}",
-                verzeichnis.display()
+                dir.display()
             );
         }
 
         return Ok((
-            Bilanz {
-                angewendet: false,
-                offen_hier: neu_hier.len(),
-                offen_dort: neu_dort.len(),
-                konflikte: konflikt.len(),
-                ..Bilanz::default()
+            Summary {
+                applied: false,
+                pending_here: new_here.len(),
+                pending_there: new_there.len(),
+                conflicts: conflict.len(),
+                ..Summary::default()
             },
-            verzeichnis,
+            dir,
         ));
     }
 
-    let mut gescheitert: Vec<(String, String)> = Vec::new();
+    let mut failed: Vec<(String, String)> = Vec::new();
 
-    if dort_gewinnt {
-        // Die hiesige Fassung wird gesichert, bevor sie weicht — dieselbe
-        // Vorsicht wie bei `sync --force`.
-        for n in &konflikt {
-            if let Some(inhalt) = hier.get(n) {
-                let sicherung = pfad.join(format!("{n}.vorher.md"));
-                let _ = std::fs::write(sicherung, inhalt);
+    if there_wins {
+        // The local version is backed up before it gives way — the same
+        // caution as with `sync --force`.
+        for n in &conflict {
+            if let Some(content) = here.get(n) {
+                let backup = path.join(format!("{n}.vorher.md"));
+                let _ = std::fs::write(backup, content);
             }
         }
 
-        neu_hier.extend(konflikt.iter().cloned());
+        new_here.extend(conflict.iter().cloned());
     }
 
-    if hier_gewinnt {
-        neu_dort.extend(konflikt.iter().cloned());
+    if here_wins {
+        new_there.extend(conflict.iter().cloned());
     }
 
-    std::fs::create_dir_all(&pfad)
-        .map_err(|e| format!("{} cannot be created: {e}", pfad.display()))?;
+    std::fs::create_dir_all(&path)
+        .map_err(|e| format!("{} cannot be created: {e}", path.display()))?;
 
-    for name in &neu_hier {
-        let Some(e) = dort.get(name) else { continue };
-        let ziel = pfad.join(format!("{name}.md"));
+    for name in &new_here {
+        let Some(e) = there.get(name) else { continue };
+        let target = path.join(format!("{name}.md"));
 
-        std::fs::write(&ziel, &e.inhalt)
-            .map_err(|err| format!("{} not writable: {err}", ziel.display()))?;
+        std::fs::write(&target, &e.content)
+            .map_err(|err| format!("{} not writable: {err}", target.display()))?;
     }
 
-    for name in &neu_dort {
-        let Some(inhalt) = hier.get(name) else {
+    for name in &new_there {
+        let Some(content) = here.get(name) else {
             continue;
         };
-        // Ein Eintrag OHNE Projektbezug gehoert dorthin, wo er ueberall gilt —
-        // das entscheidet die Art, nicht das Verzeichnis. `user` und
-        // `feedback` gelten fuer die Person, nicht fuer ein Projekt.
-        let (art, _) = vorspann(inhalt);
-        let ziel_projekt = match art.as_str() {
+        // An entry WITHOUT a project belongs where it applies everywhere —
+        // the kind decides that, not the directory. `user` and `feedback`
+        // apply to the person, not to a project.
+        let (kind, _) = front_matter(content);
+        let target_project = match kind.as_str() {
             "user" | "feedback" => None,
-            _ => projekt.as_deref(),
+            _ => project.as_deref(),
         };
 
-        // Ein Eintrag, der nicht durchgeht, darf die uebrigen nicht mitnehmen.
-        // Beim ersten Lauf war MEMORY.md zu gross — weil es alphabetisch zuerst
-        // kommt, brach der ganze Abgleich ab und keine einzige der 138
-        // Erinnerungen kam an.
-        if let Err(e) = schicken(&connection, name, inhalt, ziel_projekt) {
-            gescheitert.push((name.clone(), e));
+        // One entry that does not get through must not take the others with
+        // it. An oversized MEMORY.md sorts first alphabetically and would
+        // otherwise abort the whole sync before any entry arrived.
+        if let Err(e) = push(&connection, name, content, target_project) {
+            failed.push((name.clone(), e));
         }
     }
 
-    // Den Stand erst NACH dem Schreiben fortschreiben, und nur fuer das, was
-    // wirklich durchging — sonst merkt sich der Rechner einen Abgleich, den es
-    // nicht gab, und haelt den naechsten Unterschied faelschlich fuer einen
-    // Konflikt.
-    let mut neuer_stand = stand.clone();
+    // Advance the state only AFTER writing, and only for what really got
+    // through — otherwise the machine remembers a sync that never happened
+    // and mistakes the next difference for a conflict.
+    let mut new_state = state.clone();
 
-    // AUCH das, was schon gleich war. Der erste Entwurf merkte sich nur das
-    // Uebertragene — damit hatte die Mehrheit nie einen Stand, und die naechste
-    // lokale Aenderung sah wieder wie ein Konflikt aus. Gefunden mit einer
-    // Probe: eine Zeile angehaengt, und der Eintrag galt als beidseitig
-    // geaendert, obwohl nur hier etwas passiert war.
-    for name in &gleich {
-        if let Some(inhalt) = hier.get(name) {
-            neuer_stand.insert(name.clone(), pruefsumme(inhalt));
+    // ALSO what was already equal. Remembering only what was transferred
+    // leaves most entries without a state, and the next local change looks
+    // like a conflict again.
+    for name in &equal {
+        if let Some(content) = here.get(name) {
+            new_state.insert(name.clone(), checksum(content));
         }
     }
 
-    for name in &neu_hier {
-        if let Some(e) = dort.get(name) {
-            neuer_stand.insert(name.clone(), e.pruefsumme.clone());
+    for name in &new_here {
+        if let Some(e) = there.get(name) {
+            new_state.insert(name.clone(), e.checksum.clone());
         }
     }
 
-    let fehlgeschlagen: Vec<&String> = gescheitert.iter().map(|(n, _)| n).collect();
+    let failed_names: Vec<&String> = failed.iter().map(|(n, _)| n).collect();
 
-    for name in &neu_dort {
-        if fehlgeschlagen.contains(&name) {
+    for name in &new_there {
+        if failed_names.contains(&name) {
             continue;
         }
 
-        if let Some(inhalt) = hier.get(name) {
-            neuer_stand.insert(name.clone(), pruefsumme(inhalt));
+        if let Some(content) = here.get(name) {
+            new_state.insert(name.clone(), checksum(content));
         }
     }
 
-    stand_schreiben(&neuer_stand);
+    write_state(&new_state);
 
-    let zurueck = neu_dort.len() - gescheitert.len();
+    let given_back = new_there.len() - failed.len();
 
-    if !still || neu_hier.len() + zurueck > 0 {
-        if !still {
+    if !quiet || new_here.len() + given_back > 0 {
+        if !quiet {
             println!();
         }
 
-        println!("{} fetched, {zurueck} given back.", neu_hier.len());
+        println!("{} fetched, {given_back} given back.", new_here.len());
     }
 
-    if !gescheitert.is_empty() {
+    if !failed.is_empty() {
         println!();
-        println!("Not transferred ({}):", gescheitert.len());
+        println!("Not transferred ({}):", failed.len());
 
-        for (name, grund) in &gescheitert {
-            println!("  - {name}: {grund}");
+        for (name, reason) in &failed {
+            println!("  - {name}: {reason}");
         }
     }
 
     Ok((
-        Bilanz {
-            angewendet: true,
-            geholt: neu_hier.len(),
-            zurueckgegeben: zurueck,
-            offen_hier: neu_hier.len(),
-            offen_dort: neu_dort.len(),
-            // Mit `--hier-gewinnt`/`--dort-gewinnt` sind sie entschieden und
-            // oben mitgezaehlt; nur die unangetasteten gehoeren in die Zeile.
-            konflikte: if hier_gewinnt || dort_gewinnt {
+        Summary {
+            applied: true,
+            fetched: new_here.len(),
+            given_back,
+            pending_here: new_here.len(),
+            pending_there: new_there.len(),
+            // With `--hier-gewinnt`/`--dort-gewinnt` they are decided and
+            // counted above; only the untouched ones belong in the line.
+            conflicts: if here_wins || there_wins {
                 0
             } else {
-                konflikt.len()
+                conflict.len()
             },
-            gescheitert: gescheitert.len(),
+            failed: failed.len(),
         },
-        verzeichnis,
+        dir,
     ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{bilanz_wort, gedaechtnis_pfad_in, vorspann, Bilanz};
+    use super::{bilanz_wort, front_matter, memory_path_in, Summary};
     use std::collections::BTreeMap;
     use std::path::Path;
 
-    /// Ohne Umgebungsvariablen: Die Regel ist eine Rechnung, kein Zustand.
+    /// Without environment variables: the rule is a computation, not state.
     #[test]
-    fn der_ort_folgt_claudes_regel() {
+    fn location_follows_claudes_rule() {
         assert_eq!(
-            gedaechtnis_pfad_in(
+            memory_path_in(
                 Path::new("/home/x/.claude"),
                 Path::new("/home/x/Development/ai-brain")
             ),
@@ -626,59 +617,60 @@ mod tests {
         );
     }
 
-    /// Ein Nebenbefund: Steht `CLAUDE_CONFIG_DIR` auf ein
-    /// imkr-Konto, liegt das Gedaechtnis unter DESSEN `projects/` — auf
-    /// Rechnern mit imkr ein Symlink auf `~/.claude/projects`, also dieselben
-    /// Dateien, aber die Rechnung muss der Variable folgen.
+    /// If `CLAUDE_CONFIG_DIR` points to an imkr account, the memory lives
+    /// under ITS `projects/` — on machines with imkr a symlink to
+    /// `~/.claude/projects`, so the same files, but the computation has to
+    /// follow the variable.
     #[test]
-    fn ein_kontoordner_wird_beachtet() {
-        let konto = "/home/x/.local/state/imkr/accounts/claude/alice";
+    fn an_account_folder_is_honoured() {
+        let account = "/home/x/.local/state/imkr/accounts/claude/alice";
 
-        let umgebung: BTreeMap<String, String> =
-            [("CLAUDE_CONFIG_DIR".to_string(), konto.to_string())]
+        let env: BTreeMap<String, String> =
+            [("CLAUDE_CONFIG_DIR".to_string(), account.to_string())]
                 .into_iter()
                 .collect();
 
-        let ordner = crate::konto::konfigurationsordner(&umgebung).unwrap();
+        let folder = crate::konto::konfigurationsordner(&env).unwrap();
 
         assert_eq!(
-            gedaechtnis_pfad_in(Path::new(&ordner), Path::new("/home/x/Development/imkr")),
-            Path::new(konto)
+            memory_path_in(Path::new(&folder), Path::new("/home/x/Development/imkr")),
+            Path::new(account)
                 .join("projects")
                 .join("-home-x-Development-imkr")
                 .join("memory")
         );
     }
 
-    /// Der Kern: Ein Trockenlauf darf nicht „abgeglichen" heissen.
+    /// The core: a dry run must not be called "synced".
     #[test]
-    fn ein_trockenlauf_sagt_es_und_nennt_den_befehl() {
-        let b = Bilanz {
-            angewendet: false,
-            offen_hier: 94,
-            offen_dort: 7,
-            ..Bilanz::default()
+    fn a_dry_run_says_so_and_names_the_command() {
+        let b = Summary {
+            applied: false,
+            pending_here: 94,
+            pending_there: 7,
+            ..Summary::default()
         };
 
-        let zeile = bilanz_wort(&b, Path::new("/home/x/Development/imkr"));
+        let line = bilanz_wort(&b, Path::new("/home/x/Development/imkr"));
 
-        assert!(zeile.starts_with("dry run"), "{zeile}");
-        assert!(zeile.contains("94"), "{zeile}");
-        assert!(zeile.contains("7"), "{zeile}");
-        // Ein Hinweis ohne Befehl laesst suchen — und der Ort gehoert dazu,
-        // weil das Gedaechtnis am Arbeitsverzeichnis haengt.
-        assert!(zeile.contains("--apply"), "{zeile}");
-        assert!(zeile.contains("/home/x/Development/imkr"), "{zeile}");
-        assert!(!zeile.contains("synced"), "{zeile}");
+        assert!(line.starts_with("dry run"), "{line}");
+        assert!(line.contains("94"), "{line}");
+        assert!(line.contains('7'), "{line}");
+        // A hint without a command leaves someone searching — and the
+        // location belongs to it, because the memory depends on the working
+        // directory.
+        assert!(line.contains("--apply"), "{line}");
+        assert!(line.contains("/home/x/Development/imkr"), "{line}");
+        assert!(!line.contains("synced"), "{line}");
     }
 
     #[test]
-    fn ein_angewendeter_lauf_nennt_die_zahlen() {
-        let b = Bilanz {
-            angewendet: true,
-            geholt: 94,
-            zurueckgegeben: 7,
-            ..Bilanz::default()
+    fn an_applied_run_gives_the_numbers() {
+        let b = Summary {
+            applied: true,
+            fetched: 94,
+            given_back: 7,
+            ..Summary::default()
         };
 
         assert_eq!(
@@ -688,10 +680,10 @@ mod tests {
     }
 
     #[test]
-    fn gleichstand_wird_nicht_als_arbeit_ausgegeben() {
-        let b = Bilanz {
-            angewendet: true,
-            ..Bilanz::default()
+    fn a_tie_is_not_reported_as_work() {
+        let b = Summary {
+            applied: true,
+            ..Summary::default()
         };
 
         assert_eq!(
@@ -700,109 +692,102 @@ mod tests {
         );
     }
 
-    /// Beides gehoert in die Zeile: Was liegen blieb, und was nicht ankam.
-    /// Eine Zusammenfassung, die nur das Gelungene nennt, ist die Anzeige aus
-    /// Derselbe Fehler in neuer Form.
+    /// Both belong in the line: what was left alone and what did not arrive.
+    /// A summary that names only the successes hides the rest.
     #[test]
-    fn konflikte_und_fehlschlaege_stehen_in_der_zeile() {
-        let b = Bilanz {
-            angewendet: true,
-            geholt: 3,
-            zurueckgegeben: 1,
-            konflikte: 2,
-            gescheitert: 1,
-            ..Bilanz::default()
+    fn conflicts_and_failures_are_in_the_line() {
+        let b = Summary {
+            applied: true,
+            fetched: 3,
+            given_back: 1,
+            conflicts: 2,
+            failed: 1,
+            ..Summary::default()
         };
 
-        let zeile = bilanz_wort(&b, Path::new("/egal"));
+        let line = bilanz_wort(&b, Path::new("/egal"));
 
-        assert!(zeile.contains("3 fetched, 1 given back"), "{zeile}");
-        assert!(zeile.contains("1 did not arrive"), "{zeile}");
-        assert!(zeile.contains("2 changed on both sides"), "{zeile}");
+        assert!(line.contains("3 fetched, 1 given back"), "{line}");
+        assert!(line.contains("1 did not arrive"), "{line}");
+        assert!(line.contains("2 changed on both sides"), "{line}");
     }
 
     #[test]
-    fn vorspann_liest_art_und_beschreibung() {
+    fn front_matter_reads_kind_and_description() {
         let t = "---\nname: Titel\ndescription: eine Zeile\ntype: feedback\n---\n\nText\n";
 
-        assert_eq!(vorspann(t), ("feedback".into(), "eine Zeile".into()));
+        assert_eq!(front_matter(t), ("feedback".into(), "eine Zeile".into()));
     }
 
     #[test]
-    fn was_hinter_dem_vorspann_steht_zaehlt_nicht() {
-        // Sonst wuerde ein Codebeispiel im Text die Art ueberschreiben — und
-        // der Eintrag landete in der falschen Reichweite.
+    fn what_follows_the_front_matter_does_not_count() {
+        // Otherwise a code sample in the text would overwrite the kind — and
+        // the entry would land in the wrong scope.
         let t = "---\ntype: user\n---\n\ntype: feedback\ndescription: aus dem Text\n";
 
-        assert_eq!(vorspann(t), ("user".into(), String::new()));
+        assert_eq!(front_matter(t), ("user".into(), String::new()));
     }
 
     #[test]
-    fn ohne_vorspann_bleibt_es_leer() {
-        assert_eq!(vorspann("# Nur Text\n"), (String::new(), String::new()));
+    fn without_front_matter_it_stays_empty() {
+        assert_eq!(front_matter("# Nur Text\n"), (String::new(), String::new()));
     }
 }
 
 #[cfg(test)]
-mod dreiseitig {
+mod three_way {
     use std::collections::BTreeMap;
 
-    /// Die Entscheidung aus den drei Pruefsummen, ohne Platte und Netz.
+    /// The decision from the three checksums, without disk or network.
     ///
-    /// Eigene Funktion, damit die Regel pruefbar ist: Der erste Entwurf
-    /// verglich nur hier gegen dort und erklaerte jede lokale Aenderung zum
-    /// Konflikt — der Index liess sich danach nie wieder zurueckgeben.
-    fn entscheidung(hier: &str, dort: Option<&str>, zuletzt: Option<&str>) -> &'static str {
-        match dort {
-            None => "zurueckgeben",
-            Some(d) if d == hier => "gleich",
-            Some(d) => match zuletzt {
-                Some(z) if z == d => "zurueckgeben",
-                Some(z) if z == hier => "holen",
-                _ => "konflikt",
+    /// A separate function so the rule can be tested: comparing only here
+    /// against there declares every local change a conflict, and the index
+    /// could then never be given back.
+    fn decide(here: &str, there: Option<&str>, last: Option<&str>) -> &'static str {
+        match there {
+            None => "give_back",
+            Some(d) if d == here => "equal",
+            Some(d) => match last {
+                Some(z) if z == d => "give_back",
+                Some(z) if z == here => "fetch",
+                _ => "conflict",
             },
         }
     }
 
     #[test]
-    fn nur_hier_geaendert_heisst_zurueckgeben() {
-        assert_eq!(
-            entscheidung("neu", Some("alt"), Some("alt")),
-            "zurueckgeben"
-        );
+    fn changed_only_here_means_give_back() {
+        assert_eq!(decide("neu", Some("alt"), Some("alt")), "give_back");
     }
 
     #[test]
-    fn nur_dort_geaendert_heisst_holen() {
-        assert_eq!(entscheidung("alt", Some("neu"), Some("alt")), "holen");
+    fn changed_only_there_means_fetch() {
+        assert_eq!(decide("alt", Some("neu"), Some("alt")), "fetch");
     }
 
     #[test]
-    fn beidseitig_geaendert_bleibt_ein_konflikt() {
-        assert_eq!(
-            entscheidung("meins", Some("deins"), Some("alt")),
-            "konflikt"
-        );
+    fn changed_on_both_sides_stays_a_conflict() {
+        assert_eq!(decide("meins", Some("deins"), Some("alt")), "conflict");
     }
 
     #[test]
-    fn ohne_gemerkten_stand_lieber_konflikt_als_ueberschreiben() {
-        // Der erste Abgleich auf einem Rechner kennt keinen Stand. Dann ist
-        // Nichtstun richtig — eine falsche Richtung waere hier teuer.
-        assert_eq!(entscheidung("meins", Some("deins"), None), "konflikt");
+    fn without_a_remembered_state_prefer_conflict_over_overwrite() {
+        // The first sync on a machine knows no state. Doing nothing is right
+        // then — a wrong direction would be expensive here.
+        assert_eq!(decide("meins", Some("deins"), None), "conflict");
     }
 
     #[test]
-    fn gleich_bleibt_gleich_egal_was_zuletzt_galt() {
-        assert_eq!(entscheidung("x", Some("x"), Some("ganz alt")), "gleich");
-        assert_eq!(entscheidung("x", Some("x"), None), "gleich");
+    fn equal_stays_equal_whatever_held_last() {
+        assert_eq!(decide("x", Some("x"), Some("ganz alt")), "equal");
+        assert_eq!(decide("x", Some("x"), None), "equal");
     }
 
     #[test]
-    fn was_es_dort_nicht_gibt_geht_hin() {
-        let leer: BTreeMap<String, String> = BTreeMap::new();
+    fn what_is_missing_there_goes_there() {
+        let empty: BTreeMap<String, String> = BTreeMap::new();
 
-        assert!(leer.is_empty());
-        assert_eq!(entscheidung("neu", None, None), "zurueckgeben");
+        assert!(empty.is_empty());
+        assert_eq!(decide("neu", None, None), "give_back");
     }
 }

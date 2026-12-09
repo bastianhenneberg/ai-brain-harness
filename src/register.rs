@@ -1,33 +1,29 @@
-//! Das Lauf-Register.
+//! The run register.
 //!
-//! Mehrere Agentenläufe gleichzeitig auf einem Rechner — und eine Stelle, die
-//! Auskunft darüber gibt, welche laufen, was sie tun und was sie getan haben.
-//! Das ist der Teil, den Hermes mit `max_live_sessions: 16` abgedeckt hat.
+//! Several agent runs at the same time on one machine — and one place that
+//! tells which are running, what they are doing and what they have done.
 //!
-//! **Dateien, keine Datenbank.** Ein Lauf ist ein Ordner mit `lauf.json` und
-//! `protokoll.txt`. Das hält die CLI bei fünf Abhängigkeiten; SQLite dafür
-//! einzuziehen wäre ein schlechter Tausch. Die Liste entsteht, indem die Ordner
-//! gelesen werden — bei einer zweistelligen Zahl paralleler Läufe ist das
-//! nicht messbar.
+//! **Files, not a database.** A run is a folder with `lauf.json` and
+//! `protokoll.txt`. That keeps the CLI at few dependencies; pulling in SQLite
+//! for this would be a bad trade. The list is built by reading the folders —
+//! with a two-digit number of parallel runs that is not measurable.
 //!
-//! **Die Kennung ist `<sekunden>-<prozess>`, nicht „höchste + 1“.** Mehrere
-//! Läufe starten gleichzeitig, und „die höchste Nummer plus eins“ ist dann ein
-//! Rennen: Zwei Prozesse lesen dieselbe Zahl und schreiben in denselben Ordner.
+//! **The id is `<seconds>-<process>`, not "highest + 1".** Several runs start
+//! at once, and "highest number plus one" is then a race: two processes read
+//! the same number and write into the same folder.
 //!
-//! Hier stand zuerst „Sekunde plus Prozessnummer braucht keine Absprache“. Das
-//! war falsch, und der erste Testlauf hat es gezeigt: Startet **ein** Prozess
-//! zwei Läufe in derselben Sekunde, ist die Kennung identisch und der zweite
-//! überschreibt den ersten. Die Absprache ist jetzt das Dateisystem — der
-//! Ordner wird mit `create_dir` beansprucht, das bei Vorhandensein scheitert,
-//! und bei Kollision zählt ein Zusatz hoch. Das ist atomar und gilt auch
-//! zwischen Prozessen.
+//! Seconds plus process id alone are not enough either: if **one** process
+//! starts two runs in the same second, the ids are identical and the second
+//! overwrites the first. So the file system arbitrates — the folder is
+//! claimed with `create_dir`, which fails if it exists, and on a collision a
+//! suffix counts up. That is atomic and holds across processes too.
 //!
-//! **Woran man einen verschwundenen Lauf erkennt: am Herzschlag, nicht am
-//! Prozess.** Nach `kill -0` zu fragen braucht entweder eine weitere
-//! Abhängigkeit oder `/proc`, das es unter macOS nicht gibt. Stattdessen
-//! stempelt der Aufseher `zuletzt_gesehen`; bleibt der Stempel stehen, ist er
-//! weg. Das erfasst zusätzlich den Fall, den eine Prozessabfrage übersieht: Der
-//! Prozess lebt, tut aber nichts mehr.
+//! **How a vanished run is recognised: by its heartbeat, not by its
+//! process.** Asking `kill -0` needs either another dependency or `/proc`,
+//! which macOS does not have. Instead the supervisor stamps
+//! `zuletzt_gesehen`; if the stamp stops moving, it is gone. That also covers
+//! the case a process query misses: the process lives but does nothing
+//! anymore.
 
 use std::fs;
 use std::path::PathBuf;
@@ -35,31 +31,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-/// Wie lange ein Herzschlag ausbleiben darf, bevor ein Lauf als verschwunden
-/// gilt. Grosszügig gewählt: Ein Agent, der eine Minute an einem Werkzeugaufruf
-/// hängt, ist nicht tot. Falsch „verschwunden“ zu melden wäre schlimmer als
-/// eine Minute später Bescheid zu geben.
-const HERZSCHLAG_TOLERANZ: u64 = 180;
+/// How long a heartbeat may be missing before a run counts as vanished.
+/// Generous on purpose: an agent hanging on a tool call for a minute is not
+/// dead. Wrongly reporting "vanished" would be worse than reporting a minute
+/// later.
+const HEARTBEAT_TOLERANCE: u64 = 180;
 
-/// Nach wie vielen Tagen ein abgeschlossener Lauf samt Protokoll verschwindet.
-/// Laufende Läufe sind davon nie betroffen, egal wie alt.
-const AUFBEWAHRUNG_TAGE: u64 = 14;
+/// After how many days a finished run and its log are removed. Running runs
+/// are never affected, however old.
+const RETENTION_DAYS: u64 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Zustand {
-    /// Arbeitet.
+    /// Working.
     Laeuft,
-    /// Wartet auf eine Antwort — eine Rückfrage des Agenten.
+    /// Waiting for an answer — a question from the agent.
     Wartet,
-    /// Fertig, ohne Fehler.
+    /// Done, without error.
     Fertig,
-    /// Abgebrochen, abgestürzt oder verschwunden. `grund` sagt, was.
+    /// Cancelled, crashed or vanished. `grund` says which.
     Fehler,
 }
 
 impl Zustand {
-    pub fn zeichen(self) -> &'static str {
+    pub fn symbol(self) -> &'static str {
         match self {
             Zustand::Laeuft => "●",
             Zustand::Wartet => "?",
@@ -68,7 +64,7 @@ impl Zustand {
         }
     }
 
-    pub fn wort(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             Zustand::Laeuft => "running",
             Zustand::Wartet => "waiting",
@@ -77,7 +73,7 @@ impl Zustand {
         }
     }
 
-    pub fn abgeschlossen(self) -> bool {
+    pub fn is_finished(self) -> bool {
         matches!(self, Zustand::Fertig | Zustand::Fehler)
     }
 }
@@ -87,7 +83,7 @@ pub struct Lauf {
     pub id: String,
     pub zustand: Zustand,
 
-    /// Was gestartet wurde — für die Anzeige und fürs Wiederfinden.
+    /// What was started — for display and for finding it again.
     pub modell: String,
     pub verzeichnis: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -97,30 +93,29 @@ pub struct Lauf {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auftrag: Option<String>,
 
-    /// Der beaufsichtigte Prozess. Für `stop`.
+    /// The supervised process. For `stop`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
 
-    /// Adresse des imkr-Panes, falls der Lauf dort liegt. Steht hier,
-    /// damit `logs` und `stop` beide Wege bedienen können, ohne zu raten.
+    /// Address of the imkr pane, if the run lives there. Kept here so `logs`
+    /// and `stop` can serve both ways without guessing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
 
-    /// Hat imkr dieses Pane je als arbeitend gesehen?
+    /// Has imkr ever seen this pane working?
     ///
-    /// Gefunden am 14.10.2026 bei der ersten echten Probe: Claude Code fragt in
-    /// einem unbekannten Verzeichnis zuerst nach Vertrauen. Das Pane hängt dann
-    /// an einem Dialog, imkr meldet `done` — und daraus wurde `fertig`, obwohl
-    /// nie etwas gelaufen ist. Ein stiller Falschbefund, und der schlimmste:
-    /// Er sieht wie ein Erfolg aus.
+    /// Claude Code first asks for trust in an unknown directory. The pane
+    /// then hangs on a dialog, imkr reports `done` — and that would become
+    /// `fertig` although nothing ever ran. A silent false result, and the
+    /// worst kind: it looks like success.
     ///
-    /// Also gilt `ruht` erst als „fertig", wenn es vorher `arbeitet` war.
+    /// So `ruht` only counts as "done" if it was `arbeitet` before.
     #[serde(default)]
     pub jemals_gearbeitet: bool,
 
-    /// Kennung der Unterhaltung, mit der dieser Lauf fortgesetzt werden kann
-    /// (`agent --sitzung <id>`). Bei Claude eine vorgegebene UUID, bei codex
-    /// leer — dort vergibt das Werkzeug sie selbst.
+    /// Id of the conversation this run can be continued with
+    /// (`agent --sitzung <id>`). For Claude a given UUID, for codex empty —
+    /// there the tool assigns it itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sitzung: Option<String>,
 
@@ -135,21 +130,15 @@ pub struct Lauf {
 }
 
 impl Lauf {
-    /// Laufzeit in Sekunden — bis zum Ende, oder bis jetzt.
-    pub fn dauer(&self) -> u64 {
+    /// Run time in seconds — until the end, or until now.
+    pub fn duration(&self) -> u64 {
         self.beendet
             .unwrap_or_else(jetzt)
             .saturating_sub(self.gestartet)
     }
 }
 
-/// Noch kein Aufrufer ausserhalb der Tests: Läufe **erzeugt** der
-/// `agent`-Befehl, und der kommt als nächstes. Die Markierung steht
-/// hier statt als Modul-Freigabe, damit sie mit dem Aufrufer verschwindet und
-/// nicht dauerhaft echte Funde verdeckt.
-///
-/// Angaben, die beim Anlegen bekannt sind. Alles andere setzt das Register.
-
+/// What is known when a run is created. The register sets everything else.
 #[derive(Debug, Clone, Default)]
 pub struct NeuerLauf {
     pub modell: String,
@@ -167,13 +156,13 @@ pub fn jetzt() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Wo die Läufe liegen.
+/// Where the runs live.
 ///
-/// Zustand gehört nicht in die Konfigurationsablage: Die wird gesichert und
-/// zieht bei einer Umbenennung mit um (siehe `config::uebernimm_alte_ablage`).
-/// Protokolle laufender Agenten haben dort nichts zu suchen — deshalb
-/// `XDG_STATE_HOME`, und unter Windows `%LOCALAPPDATA%`.
-pub fn wurzel() -> Result<PathBuf, String> {
+/// State does not belong in the config folder: that one is backed up and
+/// moves along on a rename (see `config::uebernimm_alte_ablage`). Logs of
+/// running agents have no business there — hence `XDG_STATE_HOME`, and
+/// `%LOCALAPPDATA%` on Windows.
+pub fn root() -> Result<PathBuf, String> {
     if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
         return Ok(PathBuf::from(state).join("ai-brain-cli").join("laeufe"));
     }
@@ -191,42 +180,42 @@ pub fn wurzel() -> Result<PathBuf, String> {
         .join("laeufe"))
 }
 
-fn ordner(id: &str) -> Result<PathBuf, String> {
-    // Keine Kennung mit Pfadtrennern oder `..` — sonst wäre `logs ../../x` ein
-    // Weg, beliebige Dateien ausgeben zu lassen. Die Kennungen kommen aus
-    // unserer eigenen Vergabe, aber sie kommen über die Kommandozeile zurück.
+fn run_dir(id: &str) -> Result<PathBuf, String> {
+    // No id with path separators or `..` — otherwise `logs ../../x` would be
+    // a way to print arbitrary files. The ids come from our own assignment,
+    // but they come back over the command line.
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err(format!("\"{id}\" is not a valid run id."));
     }
 
-    Ok(wurzel()?.join(id))
+    Ok(root()?.join(id))
 }
 
 pub fn protokoll_pfad(id: &str) -> Result<PathBuf, String> {
-    Ok(ordner(id)?.join("protokoll.txt"))
+    Ok(run_dir(id)?.join("protokoll.txt"))
 }
 
-fn lauf_pfad(id: &str) -> Result<PathBuf, String> {
-    Ok(ordner(id)?.join("lauf.json"))
+fn run_file(id: &str) -> Result<PathBuf, String> {
+    Ok(run_dir(id)?.join("lauf.json"))
 }
 
-#[allow(dead_code)] // Aufrufer: `agent`
-pub fn anlegen(neu: NeuerLauf) -> Result<Lauf, String> {
-    let nun = jetzt();
-    let (id, _dir) = kennung_beanspruchen(nun)?;
+#[allow(dead_code)] // caller: `agent`
+pub fn anlegen(new: NeuerLauf) -> Result<Lauf, String> {
+    let now = jetzt();
+    let (id, _dir) = claim_id(now)?;
 
-    let lauf = Lauf {
+    let run = Lauf {
         id: id.clone(),
         zustand: Zustand::Laeuft,
-        modell: neu.modell,
-        verzeichnis: neu.verzeichnis,
-        projekt: neu.projekt,
-        task: neu.task,
-        auftrag: neu.auftrag,
-        pid: neu.pid,
-        pane: neu.pane,
-        gestartet: nun,
-        zuletzt_gesehen: nun,
+        modell: new.modell,
+        verzeichnis: new.verzeichnis,
+        projekt: new.projekt,
+        task: new.task,
+        auftrag: new.auftrag,
+        pid: new.pid,
+        pane: new.pane,
+        gestartet: now,
+        zuletzt_gesehen: now,
         beendet: None,
         exit_code: None,
         grund: None,
@@ -234,34 +223,34 @@ pub fn anlegen(neu: NeuerLauf) -> Result<Lauf, String> {
         sitzung: None,
     };
 
-    schreiben(&lauf)?;
+    schreiben(&run)?;
 
-    Ok(lauf)
+    Ok(run)
 }
 
-/// Beansprucht eine freie Kennung, indem der Ordner angelegt wird.
+/// Claims a free id by creating its folder.
 ///
-/// `create_dir` scheitert, wenn es ihn schon gibt — damit ist der Anspruch
-/// atomar, ohne Sperrdatei und ohne Absprache zwischen Prozessen. Bei Kollision
-/// zählt ein Zusatz hoch: `1760440000-12345`, dann `-2`, `-3`.
-fn kennung_beanspruchen(nun: u64) -> Result<(String, PathBuf), String> {
-    let wurzel = wurzel()?;
-    fs::create_dir_all(&wurzel).map_err(|e| format!("cannot create {}: {e}", wurzel.display()))?;
+/// `create_dir` fails if the folder exists — so the claim is atomic, without
+/// a lock file and without coordination between processes. On a collision a
+/// suffix counts up: `1760440000-12345`, then `-2`, `-3`.
+fn claim_id(now: u64) -> Result<(String, PathBuf), String> {
+    let root = root()?;
+    fs::create_dir_all(&root).map_err(|e| format!("cannot create {}: {e}", root.display()))?;
 
-    let basis = format!("{nun}-{}", std::process::id());
+    let base = format!("{now}-{}", std::process::id());
 
-    for versuch in 1..=1000 {
-        let id = if versuch == 1 {
-            basis.clone()
+    for attempt in 1..=1000 {
+        let id = if attempt == 1 {
+            base.clone()
         } else {
-            format!("{basis}-{versuch}")
+            format!("{base}-{attempt}")
         };
 
-        let dir = ordner(&id)?;
+        let dir = run_dir(&id)?;
 
         match fs::create_dir(&dir) {
             Ok(()) => return Ok((id, dir)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(format!("cannot create {}: {e}", dir.display())),
         }
     }
@@ -269,221 +258,224 @@ fn kennung_beanspruchen(nun: u64) -> Result<(String, PathBuf), String> {
     Err("No free run id found in this second.".to_string())
 }
 
-pub fn schreiben(lauf: &Lauf) -> Result<(), String> {
-    let pfad = lauf_pfad(&lauf.id)?;
-    let json = serde_json::to_string_pretty(lauf).map_err(|e| format!("{e}"))?;
+pub fn schreiben(run: &Lauf) -> Result<(), String> {
+    let path = run_file(&run.id)?;
+    let json = serde_json::to_string_pretty(run).map_err(|e| format!("{e}"))?;
 
-    fs::write(&pfad, json).map_err(|e| format!("cannot write {}: {e}", pfad.display()))
+    fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 pub fn lesen(id: &str) -> Result<Lauf, String> {
-    let pfad = lauf_pfad(id)?;
-    let roh = fs::read_to_string(&pfad).map_err(|_| format!("There is no run \"{id}\" here."))?;
+    let path = run_file(id)?;
+    let raw = fs::read_to_string(&path).map_err(|_| format!("There is no run \"{id}\" here."))?;
 
-    serde_json::from_str(&roh).map_err(|e| format!("{} is damaged: {e}", pfad.display()))
+    serde_json::from_str(&raw).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
 
-/// Die Kennung des Kindprozesses nachtragen.
+/// Record the child process id afterwards.
 ///
-/// Beim Anlegen gibt es sie noch nicht: Der Lauf wird eingetragen, BEVOR etwas
-/// startet — sonst bliebe ein Absturz dazwischen unsichtbar.
+/// It does not exist yet at creation: the run is registered BEFORE anything
+/// starts — otherwise a crash in between would stay invisible.
 pub fn pid_setzen(id: &str, pid: u32) -> Result<(), String> {
-    let mut lauf = lesen(id)?;
-    lauf.pid = Some(pid);
-    lauf.zuletzt_gesehen = jetzt();
+    let mut run = lesen(id)?;
+    run.pid = Some(pid);
+    run.zuletzt_gesehen = jetzt();
 
-    schreiben(&lauf)
+    schreiben(&run)
 }
 
-/// Lebenszeichen des Aufsehers. Ohne das gilt ein Lauf nach
-/// `HERZSCHLAG_TOLERANZ` als verschwunden. Aufrufer: `agent` und `chat`.
+/// The supervisor's sign of life. Without it a run counts as vanished after
+/// `HEARTBEAT_TOLERANCE`. Callers: `agent` and `chat`.
 pub fn herzschlag(id: &str) -> Result<(), String> {
-    let mut lauf = lesen(id)?;
-    lauf.zuletzt_gesehen = jetzt();
-    schreiben(&lauf)
+    let mut run = lesen(id)?;
+    run.zuletzt_gesehen = jetzt();
+    schreiben(&run)
 }
 
-pub fn zustand_setzen(id: &str, zustand: Zustand) -> Result<(), String> {
-    let mut lauf = lesen(id)?;
-    lauf.zustand = zustand;
-    lauf.zuletzt_gesehen = jetzt();
+pub fn set_state(id: &str, state: Zustand) -> Result<(), String> {
+    let mut run = lesen(id)?;
+    run.zustand = state;
+    run.zuletzt_gesehen = jetzt();
 
-    if zustand.abgeschlossen() && lauf.beendet.is_none() {
-        lauf.beendet = Some(jetzt());
+    if state.is_finished() && run.beendet.is_none() {
+        run.beendet = Some(jetzt());
     }
 
-    schreiben(&lauf)
+    schreiben(&run)
 }
 
-pub fn abschliessen(id: &str, exit_code: Option<i32>, grund: Option<String>) -> Result<(), String> {
-    let mut lauf = lesen(id)?;
-    let nun = jetzt();
+pub fn abschliessen(
+    id: &str,
+    exit_code: Option<i32>,
+    reason: Option<String>,
+) -> Result<(), String> {
+    let mut run = lesen(id)?;
+    let now = jetzt();
 
-    lauf.zustand = if exit_code == Some(0) {
+    run.zustand = if exit_code == Some(0) {
         Zustand::Fertig
     } else {
         Zustand::Fehler
     };
-    lauf.exit_code = exit_code;
-    lauf.grund = grund;
-    lauf.beendet = Some(nun);
-    lauf.zuletzt_gesehen = nun;
+    run.exit_code = exit_code;
+    run.grund = reason;
+    run.beendet = Some(now);
+    run.zuletzt_gesehen = now;
 
-    schreiben(&lauf)
+    schreiben(&run)
 }
 
-/// Alle Läufe dieses Rechners, neueste zuerst.
+/// All runs on this machine, newest first.
 ///
-/// Räumt dabei zwei Dinge auf, und zwar **schreibend**: verschwundene Läufe
-/// werden auf `fehler` gesetzt, zu alte abgeschlossene gelöscht. Dass ein
-/// Lesebefehl schreibt, ist Absicht — würde die Liste den Zustand nur in der
-/// Anzeige herleiten, bliebe in der Datei für immer „laeuft“ stehen, und jeder
-/// andere Leser (das imkr-Plugin, AI Brain) müsste dieselbe Herleitung
-/// nachbauen. Ein Zustand, den nur ein Weg kennt, ist keiner.
+/// Cleans up two things along the way, and does so **by writing**: vanished
+/// runs are set to `fehler`, finished runs that are too old are deleted. A
+/// read command that writes is deliberate — if the list only derived the
+/// state for display, the file would say "laeuft" forever, and every other
+/// reader (the imkr plugin, AI Brain) would have to rebuild the same
+/// derivation. A state only one path knows is not a state.
 pub fn liste() -> Result<Vec<Lauf>, String> {
-    let wurzel = wurzel()?;
+    let root = root()?;
 
-    if !wurzel.exists() {
+    if !root.exists() {
         return Ok(Vec::new());
     }
 
-    let eintraege =
-        fs::read_dir(&wurzel).map_err(|e| format!("cannot read {}: {e}", wurzel.display()))?;
+    let entries =
+        fs::read_dir(&root).map_err(|e| format!("cannot read {}: {e}", root.display()))?;
 
-    let nun = jetzt();
-    let mut laeufe = Vec::new();
+    let now = jetzt();
+    let mut runs = Vec::new();
 
-    for eintrag in eintraege.flatten() {
-        let pfad = eintrag.path();
+    for entry in entries.flatten() {
+        let path = entry.path();
 
-        if !pfad.is_dir() {
+        if !path.is_dir() {
             continue;
         }
 
-        let Some(id) = pfad.file_name().and_then(|n| n.to_str()) else {
+        let Some(id) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
 
-        let Ok(mut lauf) = lesen(id) else {
+        let Ok(mut run) = lesen(id) else {
             continue;
         };
 
-        if !lauf.zustand.abgeschlossen() {
-            // Ein Lauf in einem imkr-Pane hat keinen Aufseher, also auch keinen
-            // Herzschlag. Würde hier die Verschwunden-Regel greifen, wäre jeder
-            // Pane-Lauf nach drei Minuten „fehler", obwohl er arbeitet. Also
-            // fragen wir den, der es weiss.
-            if let Some(adresse) = lauf.pane.clone() {
-                let (zustand, grund) = aus_pane_zustand(
-                    crate::imkr::zustand(&adresse),
-                    lauf.jemals_gearbeitet,
-                    &adresse,
+        if !run.zustand.is_finished() {
+            // A run in an imkr pane has no supervisor, so no heartbeat
+            // either. If the vanished rule applied here, every pane run
+            // would be "fehler" after three minutes although it is working.
+            // So we ask the one who knows.
+            if let Some(address) = run.pane.clone() {
+                let (state, reason) = from_pane_state(
+                    crate::imkr::zustand(&address),
+                    run.jemals_gearbeitet,
+                    &address,
                 );
 
-                if zustand == Zustand::Laeuft {
-                    lauf.jemals_gearbeitet = true;
+                if state == Zustand::Laeuft {
+                    run.jemals_gearbeitet = true;
                 }
 
-                if zustand.abgeschlossen() && lauf.beendet.is_none() {
-                    lauf.beendet = Some(nun);
+                if state.is_finished() && run.beendet.is_none() {
+                    run.beendet = Some(now);
                 }
 
-                lauf.zustand = zustand;
-                lauf.grund = grund;
+                run.zustand = state;
+                run.grund = reason;
 
-                lauf.zuletzt_gesehen = nun;
-                let _ = schreiben(&lauf);
-            } else if nun.saturating_sub(lauf.zuletzt_gesehen) > HERZSCHLAG_TOLERANZ {
-                lauf.zustand = Zustand::Fehler;
-                lauf.beendet = Some(lauf.zuletzt_gesehen);
-                lauf.grund = Some(format!(
+                run.zuletzt_gesehen = now;
+                let _ = schreiben(&run);
+            } else if now.saturating_sub(run.zuletzt_gesehen) > HEARTBEAT_TOLERANCE {
+                run.zustand = Zustand::Fehler;
+                run.beendet = Some(run.zuletzt_gesehen);
+                run.grund = Some(format!(
                     "Supervisor gone — no sign of life for {} s",
-                    nun.saturating_sub(lauf.zuletzt_gesehen)
+                    now.saturating_sub(run.zuletzt_gesehen)
                 ));
-                let _ = schreiben(&lauf);
+                let _ = schreiben(&run);
             }
         }
 
-        let zu_alt = lauf
+        let too_old = run
             .beendet
-            .is_some_and(|b| nun.saturating_sub(b) > AUFBEWAHRUNG_TAGE * 86_400);
+            .is_some_and(|b| now.saturating_sub(b) > RETENTION_DAYS * 86_400);
 
-        if lauf.zustand.abgeschlossen() && zu_alt {
-            let _ = fs::remove_dir_all(&pfad);
+        if run.zustand.is_finished() && too_old {
+            let _ = fs::remove_dir_all(&path);
             continue;
         }
 
-        laeufe.push(lauf);
+        runs.push(run);
     }
 
-    // Neueste zuerst: absteigend, deshalb Reverse statt sort_by_key.
-    laeufe.sort_by_key(|l| std::cmp::Reverse(l.gestartet));
+    // Newest first: descending, hence Reverse instead of sort_by_key alone.
+    runs.sort_by_key(|l| std::cmp::Reverse(l.gestartet));
 
-    Ok(laeufe)
+    Ok(runs)
 }
 
-/// Übersetzt den Pane-Zustand in einen Lauf-Zustand.
+/// Translates the pane state into a run state.
 ///
-/// Reine Funktion, damit die **Regel** prüfbar ist, ohne laufendes imkr — und
-/// die Regel ist der Punkt: `ruht` heisst nur dann „fertig", wenn das Pane
-/// vorher gearbeitet hat.
+/// A pure function so the **rule** can be tested without a running imkr —
+/// and the rule is the point: `ruht` only means "done" if the pane worked
+/// before.
 ///
-/// Gefunden bei der ersten echten Probe am 14.10.2026: Claude Code fragt in
-/// einem unbekannten Verzeichnis zuerst nach Vertrauen. Das Pane hing an dem
-/// Dialog, imkr meldete `done`, und das Register sagte `fertig` — ein stiller
-/// Falschbefund, und der schlimmste von allen, weil er wie ein Erfolg aussieht.
-pub fn aus_pane_zustand(
+/// Claude Code first asks for trust in an unknown directory. The pane hangs
+/// on that dialog, imkr reports `done`, and the register would say `fertig`
+/// — a silent false result, and the worst of all, because it looks like
+/// success.
+pub fn from_pane_state(
     pane: crate::imkr::PaneZustand,
-    jemals_gearbeitet: bool,
-    adresse: &str,
+    ever_worked: bool,
+    address: &str,
 ) -> (Zustand, Option<String>) {
     use crate::imkr::PaneZustand;
 
     match pane {
         PaneZustand::Arbeitet => (Zustand::Laeuft, None),
         PaneZustand::Wartet => (Zustand::Wartet, None),
-        PaneZustand::Ruht if jemals_gearbeitet => (Zustand::Fertig, None),
+        PaneZustand::Ruht if ever_worked => (Zustand::Fertig, None),
         PaneZustand::Ruht => (
             Zustand::Wartet,
             Some(format!(
-                "Pane {adresse} never worked — check whether something is asking there: imkr read {adresse}"
+                "Pane {address} never worked — check whether something is asking there: imkr read {address}"
             )),
         ),
         PaneZustand::Weg => (
             Zustand::Fehler,
-            Some(format!("Pane {adresse} no longer exists")),
+            Some(format!("Pane {address} no longer exists")),
         ),
     }
 }
 
-/// Beendet den Prozess eines Laufs.
+/// Ends the process of a run.
 ///
-/// Über `kill` bzw. `taskkill` statt über eine Bibliothek: Die CLI kommt mit
-/// fünf Abhängigkeiten aus, und für einen Aufruf pro `stop` lohnt keine sechste.
-/// Erst TERM, nicht KILL — ein Agent soll seine Sitzung noch schliessen können.
-pub fn beenden(id: &str) -> Result<String, String> {
-    let lauf = lesen(id)?;
+/// Through `kill` or `taskkill` instead of a library: the CLI gets by with
+/// few dependencies, and one call per `stop` is not worth another one.
+/// TERM first, not KILL — an agent should still be able to close its session.
+pub fn terminate(id: &str) -> Result<String, String> {
+    let run = lesen(id)?;
 
-    if lauf.zustand.abgeschlossen() {
+    if run.zustand.is_finished() {
         return Ok(format!(
             "Run {id} is already {} — nothing to stop.",
-            lauf.zustand.wort()
+            run.zustand.word()
         ));
     }
 
-    let Some(pid) = lauf.pid else {
-        // Kein Prozess bekannt (etwa ein Lauf in einem imkr-Pane): Zustand
-        // setzen und das ehrlich sagen, statt Erfolg zu melden.
-        zustand_setzen(id, Zustand::Fehler)?;
+    let Some(pid) = run.pid else {
+        // No known process (say, a run in an imkr pane): set the state and
+        // say so honestly instead of reporting success.
+        set_state(id, Zustand::Fehler)?;
 
         return Ok(format!(
             "Run {id} has no known process{} — marked as failed, you have to stop it there.",
-            lauf.pane
-                .map_or_default(|p| format!(" (it is in pane {p})"))
+            run.pane.map_or_default(|p| format!(" (it is in pane {p})"))
         ));
     };
 
-    let ausgang = if cfg!(windows) {
+    let outcome = if cfg!(windows) {
         std::process::Command::new("taskkill")
             .args(["/PID", &pid.to_string(), "/T"])
             .output()
@@ -493,14 +485,14 @@ pub fn beenden(id: &str) -> Result<String, String> {
             .output()
     };
 
-    match ausgang {
+    match outcome {
         Ok(a) if a.status.success() => {
             abschliessen(id, None, Some("stopped by hand".to_string()))?;
             Ok(format!("Run {id} (process {pid}) stopped."))
         }
         Ok(a) => {
-            // Der Prozess war schon weg. Kein Fehlschlag — das Ergebnis ist
-            // genau das gewünschte, also auch so vermerken.
+            // The process was already gone. Not a failure — the result is
+            // exactly the one wanted, so record it that way.
             abschliessen(id, None, Some("process had already ended".to_string()))?;
             Ok(format!(
                 "Process {pid} no longer existed ({}) — run {id} marked as ended.",
@@ -511,18 +503,18 @@ pub fn beenden(id: &str) -> Result<String, String> {
     }
 }
 
-/// `agents` — was läuft hier.
+/// `agents` — what is running here.
 pub fn anzeigen(args: &[String]) -> Result<(), String> {
-    let laeufe = liste()?;
+    let runs = liste()?;
 
     if args.iter().any(|a| a == "--json") {
-        let json = serde_json::to_string_pretty(&laeufe).map_err(|e| format!("{e}"))?;
+        let json = serde_json::to_string_pretty(&runs).map_err(|e| format!("{e}"))?;
         println!("{json}");
 
         return Ok(());
     }
 
-    if laeufe.is_empty() {
+    if runs.is_empty() {
         println!("No runs on this machine.");
         println!();
         println!("Start one:  ai-brain-harness agent --project <slug> \"<instruction>\"");
@@ -530,41 +522,41 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    for lauf in &laeufe {
-        let ziel = lauf
+    for run in &runs {
+        let target = run
             .task
             .map(|t| format!("#{t}"))
-            .or_else(|| lauf.projekt.clone())
+            .or_else(|| run.projekt.clone())
             .unwrap_or_else(|| "—".to_string());
 
         println!(
             "{} {:<9} {:<18} {:<10} {:<8} {}",
-            lauf.zustand.zeichen(),
-            lauf.zustand.wort(),
-            lauf.id,
-            lauf.modell,
-            ziel,
-            dauer_lesbar(lauf.dauer())
+            run.zustand.symbol(),
+            run.zustand.word(),
+            run.id,
+            run.modell,
+            target,
+            readable_duration(run.duration())
         );
 
-        if let Some(grund) = &lauf.grund {
-            println!("              {grund}");
+        if let Some(reason) = &run.grund {
+            println!("              {reason}");
         }
     }
 
     Ok(())
 }
 
-/// `logs <id>` — was ein Lauf geschrieben hat.
+/// `logs <id>` — what a run has written.
 pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
     let Some(id) = args.first() else {
         return Err("Which run? `ai-brain-harness logs <id>` (list: `agents`)".to_string());
     };
 
-    let lauf = lesen(id)?;
-    let pfad = protokoll_pfad(id)?;
+    let run = lesen(id)?;
+    let path = protokoll_pfad(id)?;
 
-    let zeilen: usize = args
+    let lines: usize = args
         .windows(2)
         .find(|f| f[0] == "--zeilen")
         .and_then(|f| f[1].parse().ok())
@@ -572,53 +564,53 @@ pub fn protokoll_zeigen(args: &[String]) -> Result<(), String> {
 
     println!(
         "{} {} · {} · {} · {}",
-        lauf.zustand.zeichen(),
-        lauf.id,
-        lauf.modell,
-        lauf.verzeichnis,
-        dauer_lesbar(lauf.dauer())
+        run.zustand.symbol(),
+        run.id,
+        run.modell,
+        run.verzeichnis,
+        readable_duration(run.duration())
     );
 
-    if let Some(auftrag) = &lauf.auftrag {
-        println!("Instruction: {auftrag}");
+    if let Some(instruction) = &run.auftrag {
+        println!("Instruction: {instruction}");
     }
 
-    if let Some(sitzung) = &lauf.sitzung {
+    if let Some(session) = &run.sitzung {
         println!(
-            "Session: {sitzung}   (continue with: ai-brain-harness agent --session {sitzung} \"…\")"
+            "Session: {session}   (continue with: ai-brain-harness agent --session {session} \"…\")"
         );
     }
 
     println!();
 
-    // Ein Pane-Lauf schreibt kein Protokoll — sein Schirm IST das Protokoll.
-    if let Some(adresse) = &lauf.pane {
-        println!("Pane: {adresse}");
+    // A pane run writes no log — its screen IS the log.
+    if let Some(address) = &run.pane {
+        println!("Pane: {address}");
         println!();
 
-        match crate::imkr::schirm(adresse, zeilen) {
-            Ok(inhalt) => print!("{inhalt}"),
+        match crate::imkr::schirm(address, lines) {
+            Ok(content) => print!("{content}"),
             Err(e) => println!("(cannot read the screen: {e})"),
         }
 
         return Ok(());
     }
 
-    match fs::read_to_string(&pfad) {
-        Ok(inhalt) => {
-            let alle: Vec<&str> = inhalt.lines().collect();
-            let ab = alle.len().saturating_sub(zeilen);
+    match fs::read_to_string(&path) {
+        Ok(content) => {
+            let all: Vec<&str> = content.lines().collect();
+            let skipped = all.len().saturating_sub(lines);
 
-            if ab > 0 {
-                let wort = if ab == 1 { "line" } else { "lines" };
+            if skipped > 0 {
+                let word = if skipped == 1 { "line" } else { "lines" };
                 println!(
-                    "… {ab} earlier {wort} left out — all of it with `--lines {}`",
-                    alle.len()
+                    "… {skipped} earlier {word} left out — all of it with `--lines {}`",
+                    all.len()
                 );
             }
 
-            for zeile in &alle[ab..] {
-                println!("{zeile}");
+            for line in &all[skipped..] {
+                println!("{line}");
             }
         }
         Err(_) => println!("(no log yet)"),
@@ -633,13 +625,13 @@ pub fn stoppen(args: &[String]) -> Result<(), String> {
         return Err("Which run? `ai-brain-harness stop <id>` (list: `agents`)".to_string());
     };
 
-    println!("{}", beenden(id)?);
+    println!("{}", terminate(id)?);
 
     Ok(())
 }
 
-fn dauer_lesbar(sekunden: u64) -> String {
-    match sekunden {
+fn readable_duration(seconds: u64) -> String {
+    match seconds {
         s if s < 60 => format!("{s}s"),
         s if s < 3600 => format!("{}m", s / 60),
         s => format!("{}h{:02}", s / 3600, (s % 3600) / 60),
@@ -650,21 +642,21 @@ fn dauer_lesbar(sekunden: u64) -> String {
 mod tests {
     use super::*;
 
-    /// Wie in `config`: EIN Test, weil alles hier an `XDG_STATE_HOME` hängt und
-    /// Rust Tests nebenläufig ausführt. Getrennte Tests würden sich die
-    /// Variable gegenseitig wegziehen.
+    /// As in `config`: ONE test, because everything here hangs on
+    /// `XDG_STATE_HOME` and Rust runs tests concurrently. Separate tests would
+    /// pull the variable away from each other.
     #[test]
-    fn register_haelt_zustand_und_erkennt_verschwundene() {
-        let sicherung = std::env::var_os("XDG_STATE_HOME");
-        let spielwiese =
+    fn register_keeps_state_and_detects_vanished_runs() {
+        let backup = std::env::var_os("XDG_STATE_HOME");
+        let sandbox =
             std::env::temp_dir().join(format!("ai-brain-harness-register-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&spielwiese);
-        std::env::set_var("XDG_STATE_HOME", &spielwiese);
+        let _ = fs::remove_dir_all(&sandbox);
+        std::env::set_var("XDG_STATE_HOME", &sandbox);
 
-        // Leeres Register ist kein Fehler.
+        // An empty register is not an error.
         assert!(liste().unwrap().is_empty());
 
-        let lauf = anlegen(NeuerLauf {
+        let run = anlegen(NeuerLauf {
             modell: "claude".to_string(),
             verzeichnis: "/tmp".to_string(),
             projekt: Some("ai-brain".to_string()),
@@ -674,82 +666,82 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(lauf.zustand, Zustand::Laeuft);
+        assert_eq!(run.zustand, Zustand::Laeuft);
         assert_eq!(liste().unwrap().len(), 1);
 
-        // Zustandswechsel überlebt das Schreiben.
-        zustand_setzen(&lauf.id, Zustand::Wartet).unwrap();
-        assert_eq!(lesen(&lauf.id).unwrap().zustand, Zustand::Wartet);
+        // A state change survives writing.
+        set_state(&run.id, Zustand::Wartet).unwrap();
+        assert_eq!(lesen(&run.id).unwrap().zustand, Zustand::Wartet);
 
-        // Ein Lauf ohne Lebenszeichen gilt als verschwunden — und die Liste
-        // schreibt das in die Datei, statt es nur anzuzeigen.
-        let mut alt = lesen(&lauf.id).unwrap();
-        alt.zuletzt_gesehen = jetzt() - (HERZSCHLAG_TOLERANZ + 10);
-        schreiben(&alt).unwrap();
+        // A run without a sign of life counts as vanished — and the list
+        // writes that into the file instead of only showing it.
+        let mut stale = lesen(&run.id).unwrap();
+        stale.zuletzt_gesehen = jetzt() - (HEARTBEAT_TOLERANCE + 10);
+        schreiben(&stale).unwrap();
 
-        let nach_liste = &liste().unwrap()[0];
-        assert_eq!(nach_liste.zustand, Zustand::Fehler);
-        assert!(nach_liste
+        let after_list = &liste().unwrap()[0];
+        assert_eq!(after_list.zustand, Zustand::Fehler);
+        assert!(after_list
             .grund
             .as_deref()
             .unwrap()
             .contains("Supervisor gone"));
         assert_eq!(
-            lesen(&lauf.id).unwrap().zustand,
+            lesen(&run.id).unwrap().zustand,
             Zustand::Fehler,
-            "der Befund muss in der Datei stehen, nicht nur in der Anzeige"
+            "the result must be in the file, not only in the display"
         );
 
-        // Ein Herzschlag holt einen Lauf nicht zurück — abgeschlossen bleibt
-        // abgeschlossen, sonst würde ein Zombie wieder als „laeuft“ erscheinen.
-        herzschlag(&lauf.id).unwrap();
-        assert_eq!(lesen(&lauf.id).unwrap().zustand, Zustand::Fehler);
+        // A heartbeat does not bring a run back — finished stays finished,
+        // otherwise a zombie would show up as "laeuft" again.
+        herzschlag(&run.id).unwrap();
+        assert_eq!(lesen(&run.id).unwrap().zustand, Zustand::Fehler);
 
-        // Abschliessen mit Exit-Code 0 heisst fertig, alles andere fehler.
-        let zweiter = anlegen(NeuerLauf {
+        // Finishing with exit code 0 means done, anything else failed.
+        let second = anlegen(NeuerLauf {
             modell: "codex".to_string(),
             verzeichnis: "/tmp".to_string(),
             ..Default::default()
         })
         .unwrap();
-        abschliessen(&zweiter.id, Some(0), None).unwrap();
-        assert_eq!(lesen(&zweiter.id).unwrap().zustand, Zustand::Fertig);
+        abschliessen(&second.id, Some(0), None).unwrap();
+        assert_eq!(lesen(&second.id).unwrap().zustand, Zustand::Fertig);
 
-        let dritter = anlegen(NeuerLauf {
+        let third = anlegen(NeuerLauf {
             modell: "codex".to_string(),
             verzeichnis: "/tmp".to_string(),
             ..Default::default()
         })
         .unwrap();
-        abschliessen(&dritter.id, Some(2), Some("Zeitgrenze".to_string())).unwrap();
-        assert_eq!(lesen(&dritter.id).unwrap().zustand, Zustand::Fehler);
+        abschliessen(&third.id, Some(2), Some("Zeitgrenze".to_string())).unwrap();
+        assert_eq!(lesen(&third.id).unwrap().zustand, Zustand::Fehler);
 
-        // Zu alte abgeschlossene Läufe verschwinden, laufende NIE.
-        let mut uralt = lesen(&zweiter.id).unwrap();
-        uralt.beendet = Some(jetzt() - (AUFBEWAHRUNG_TAGE * 86_400 + 60));
-        schreiben(&uralt).unwrap();
+        // Finished runs that are too old disappear, running ones NEVER.
+        let mut ancient = lesen(&second.id).unwrap();
+        ancient.beendet = Some(jetzt() - (RETENTION_DAYS * 86_400 + 60));
+        schreiben(&ancient).unwrap();
 
-        let mut uralt_aber_laeuft = lesen(&dritter.id).unwrap();
-        uralt_aber_laeuft.zustand = Zustand::Laeuft;
-        uralt_aber_laeuft.beendet = None;
-        uralt_aber_laeuft.gestartet = jetzt() - (AUFBEWAHRUNG_TAGE * 86_400 + 60);
-        uralt_aber_laeuft.zuletzt_gesehen = jetzt();
-        schreiben(&uralt_aber_laeuft).unwrap();
+        let mut ancient_but_running = lesen(&third.id).unwrap();
+        ancient_but_running.zustand = Zustand::Laeuft;
+        ancient_but_running.beendet = None;
+        ancient_but_running.gestartet = jetzt() - (RETENTION_DAYS * 86_400 + 60);
+        ancient_but_running.zuletzt_gesehen = jetzt();
+        schreiben(&ancient_but_running).unwrap();
 
         let ids: Vec<String> = liste().unwrap().into_iter().map(|l| l.id).collect();
         assert!(
-            !ids.contains(&zweiter.id),
-            "alter abgeschlossener Lauf muss weg sein"
+            !ids.contains(&second.id),
+            "an old finished run must be gone"
         );
         assert!(
-            ids.contains(&dritter.id),
-            "ein laufender Lauf darf nie wegen Alters verschwinden"
+            ids.contains(&third.id),
+            "a running run must never vanish because of its age"
         );
 
-        // Zwei Läufe in DERSELBEN Sekunde aus DEMSELBEN Prozess brauchen
-        // verschiedene Kennungen. Beim ersten Wurf hatten sie dieselbe, und der
-        // zweite überschrieb den ersten — gefunden, weil der Test oben drei
-        // Läufe hintereinander anlegt und der älteste nicht verschwand.
+        // Two runs in the SAME second from the SAME process need different
+        // ids. Otherwise the second overwrites the first — which showed up
+        // because the test above creates three runs in a row and the oldest
+        // did not disappear.
         let a = anlegen(NeuerLauf {
             modell: "claude".to_string(),
             verzeichnis: "/tmp".to_string(),
@@ -763,53 +755,50 @@ mod tests {
         })
         .unwrap();
 
-        assert_ne!(
-            a.id, b.id,
-            "zwei Läufe in einer Sekunde brauchen zwei Kennungen"
-        );
+        assert_ne!(a.id, b.id, "two runs in one second need two ids");
         assert!(
             lesen(&a.id).is_ok(),
-            "der erste Lauf darf nicht überschrieben sein"
+            "the first run must not be overwritten"
         );
         assert!(lesen(&b.id).is_ok());
 
-        // Die Regel für Pane-Läufe: `ruht` heisst nur dann fertig, wenn vorher
-        // gearbeitet wurde. Sonst hing das Pane an einem Dialog und das
-        // Register meldete einen Erfolg, den es nie gab.
+        // The rule for pane runs: `ruht` only means done if there was work
+        // before. Otherwise the pane hung on a dialog and the register
+        // reported a success that never happened.
         use crate::imkr::PaneZustand;
 
         assert_eq!(
-            aus_pane_zustand(PaneZustand::Ruht, true, "s/1").0,
+            from_pane_state(PaneZustand::Ruht, true, "s/1").0,
             Zustand::Fertig
         );
 
-        let (zustand, grund) = aus_pane_zustand(PaneZustand::Ruht, false, "s/1");
+        let (state, reason) = from_pane_state(PaneZustand::Ruht, false, "s/1");
         assert_eq!(
-            zustand,
+            state,
             Zustand::Wartet,
-            "ohne vorherige Arbeit darf `ruht` nicht als fertig gelten"
+            "without prior work `ruht` must not count as done"
         );
-        assert!(grund.unwrap().contains("never worked"));
+        assert!(reason.unwrap().contains("never worked"));
 
         assert_eq!(
-            aus_pane_zustand(PaneZustand::Arbeitet, false, "s/1").0,
+            from_pane_state(PaneZustand::Arbeitet, false, "s/1").0,
             Zustand::Laeuft
         );
         assert_eq!(
-            aus_pane_zustand(PaneZustand::Wartet, true, "s/1").0,
+            from_pane_state(PaneZustand::Wartet, true, "s/1").0,
             Zustand::Wartet
         );
 
-        let (zustand, grund) = aus_pane_zustand(PaneZustand::Weg, true, "s/1");
-        assert_eq!(zustand, Zustand::Fehler);
-        assert!(grund.unwrap().contains("no longer exists"));
+        let (state, reason) = from_pane_state(PaneZustand::Weg, true, "s/1");
+        assert_eq!(state, Zustand::Fehler);
+        assert!(reason.unwrap().contains("no longer exists"));
 
-        // Pfad-Einschleusung über die Kennung muss scheitern, nicht lesen.
+        // Path injection through the id must fail, not read.
         assert!(lesen("../../etc/passwd").is_err());
         assert!(lesen("").is_err());
 
-        let _ = fs::remove_dir_all(&spielwiese);
-        match sicherung {
+        let _ = fs::remove_dir_all(&sandbox);
+        match backup {
             Some(v) => std::env::set_var("XDG_STATE_HOME", v),
             None => std::env::remove_var("XDG_STATE_HOME"),
         }

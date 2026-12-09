@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 0.12.3 — 2026-12-09
+
+- Release: both macOS targets are built in one job. The 0.12.2 release lacks the Intel Mac
+  programs in its checksum list because a second macOS job never got a runner.
+
 ## 0.12.2 — 2026-12-09
 
 - Code structure: English module and item names, `relay` split into a module directory, the long

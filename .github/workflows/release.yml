@@ -1,39 +1,29 @@
 name: Release
 
-# Gebaute Programme statt „installier dir erst mal Rust".
+# Built programs instead of "install Rust first".
 #
-# Die Läufer bauen dort, wo das Ziel auch läuft — Kreuzkompilieren von Linux
-# nach macOS bräuchte das Apple-SDK und ist die deutlich mühsamere Variante.
-# Für öffentliche Repositories sind macOS- und Windows-Läufer kostenlos.
+# Each runner builds where its target runs; cross-compiling from Linux to
+# macOS would need Apple's SDK. macOS and Windows runners are free for
+# public repositories.
 #
-# ## Signieren: vorbereitet, aber nur mit Schlüsseln (Stand 27.10.2026)
+# ## Signing: prepared, runs only with keys
 #
-# Hier stand bis zum 27.10.2026: „Signieren ist bewusst NICHT dabei: Ein
-# Programm, das per curl im Terminal ankommt, bekommt unter macOS kein
-# Quarantäne-Merkmal und läuft ohne Signatur. Nötig wäre sie für .dmg/.pkg
-# oder alles, was jemand im Finder doppelklickt."
+# The tray sits in the menu bar, starts at login and gets clicked, so it is
+# worth signing. Until the keys are stored as secrets it ships unsigned: the
+# signing steps are skipped, not failed. A release that turned red without a
+# certificate would hold up every user for an improvement nobody ordered, so
+# one step decides first what is there and the signing steps follow it.
 #
-# Das galt, solange nur die CLI ausgeliefert wurde. Der Tray ist etwas
-# anderes: Er steht in der Leiste, startet beim Anmelden und wird angeklickt.
-# Entschieden ist, ihn **jetzt unsigniert**
-# auszuliefern und die Signierschritte vorzubereiten — sie laufen, sobald die
-# Schlüssel als Secrets hinterlegt sind, und werden sonst übersprungen.
+# Secrets (all optional):
 #
-# **Übersprungen, nicht gescheitert.** Ein Release, das ohne Zertifikat rot
-# wird, hält die Auslieferung für alle auf — wegen einer Verbesserung, die
-# niemand bestellt hat. Deshalb entscheidet ein eigener Schritt zuerst, was
-# überhaupt da ist, und die Signierschritte hängen an seinem Ergebnis.
-#
-# Was dafür hinterlegt werden muss (alles optional):
-#
-# | Secret | Wofür |
+# | Secret | Purpose |
 # |---|---|
-# | `APPLE_CERT_P12` | „Developer ID Application"-Zertifikat, base64 |
-# | `APPLE_CERT_PASSWORT` | Passwort des p12 |
-# | `APPLE_SIGNATUR_ID` | Name der Identität, z. B. `Developer ID Application: … (TEAMID)` |
-# | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORT` | für die Notarisierung |
-# | `WINDOWS_CERT_PFX` | Code-Signing-Zertifikat, base64 |
-# | `WINDOWS_CERT_PASSWORT` | Passwort des pfx |
+# | `APPLE_CERT_P12` | "Developer ID Application" certificate, base64 |
+# | `APPLE_CERT_PASSWORT` | password of the p12 |
+# | `APPLE_SIGNATUR_ID` | identity name, e.g. `Developer ID Application: … (TEAMID)` |
+# | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORT` | for notarization |
+# | `WINDOWS_CERT_PFX` | code signing certificate, base64 |
+# | `WINDOWS_CERT_PASSWORT` | password of the pfx |
 
 on:
   push:
@@ -42,7 +32,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Version, z.B. v0.2.0'
+        description: 'Version, e.g. v0.2.0'
         required: true
 
 permissions:
@@ -50,148 +40,99 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.ziel }}
+    name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    # Ohne Grenze wartet ein Auftrag auf einem nicht verfuegbaren Laeufer
-    # stundenlang, statt zu scheitern. Lieber ein klarer Fehlschlag nach 30
-    # Minuten als ein Release, das nie kommt.
-    timeout-minutes: 30
+    # Without a limit a job waits for an unavailable runner for hours instead
+    # of failing. A clear failure is better than a release that never comes.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          # `tray: true` ueberall (seit 27.10.2026). Vorher nur hier, weil
-          # ksni StatusNotifierItem ueber D-Bus spricht und es das unter macOS
-          # und Windows nicht gibt. Richtig war daran die Technik, falsch die
-          # Folgerung: Der Tray haelt jetzt beide Leisten in EINEM Programm
-          # (ksni unter Linux, tray-icon + tao unter macOS und Windows).
           - os: ubuntu-latest
-            ziel: x86_64-unknown-linux-gnu
-            datei: ai-brain-harness
-            tray: true
-          # Linux/aarch64 — der Raspberry Pi. Kein Kreuzbau, sondern
-          # ein eigener Laeufer: `ubuntu-24.04-arm` ist fuer oeffentliche
-          # Repositories kostenlos, und wer dort baut, braucht weder
-          # Linker-Pakete noch ein fremdes Sysroot.
-          #
-          # ## Warum die Fassung dasteht und nicht `-latest`
-          #
-          # Ein gnu-Programm laeuft nur auf einer glibc, die MINDESTENS so neu
-          # ist wie die, gegen die es gebaut wurde — nach unten ist nichts
-          # verhandelbar. Ubuntu 24.04 bringt 2.39, der Testrechner
-          # (Raspberry Pi OS trixie) hat 2.43: passt. Mit `ubuntu-latest-arm`
-          # (gibt es ohnehin nicht als Marke) oder einem stillen Sprung auf
-          # 26.04 waere die Untergrenze ohne Zutun gewandert, und das faellt
-          # erst auf dem Pi auf.
-          #
-          # Nach unten begrenzt das zugleich: Raspberry Pi OS bookworm (2.36)
-          # bekommt mit diesem Bau KEIN laufendes Programm. Wer das braucht,
-          # baut hier auf `ubuntu-22.04-arm` (2.35) — dieselbe Zeile, eine
-          # aeltere Marke, und das Ziel heisst unveraendert gnu.
+            name: x86_64-unknown-linux-gnu
+            targets: x86_64-unknown-linux-gnu
+          # Linux on aarch64 (Raspberry Pi) on its own runner, no cross build.
+          # The version is pinned on purpose: a gnu program runs only on a glibc
+          # at least as new as the one it was built against. Ubuntu 24.04 has
+          # 2.39; `-latest` would move that floor silently. For Raspberry Pi OS
+          # bookworm (2.36) build on `ubuntu-22.04-arm` (2.35) instead.
           - os: ubuntu-24.04-arm
-            ziel: aarch64-unknown-linux-gnu
-            datei: ai-brain-harness
-            tray: true
-          # Beide macOS-Ziele auf demselben Laeufer: Das SDK bringt beide
-          # Architekturen mit, Rust kann von Apple Silicon nach Intel bauen.
-          # Der frueher hier stehende `macos-13`-Laeufer ist ausgemustert — der
-          # Auftrag blieb dadurch stundenlang in der Warteschlange haengen und
-          # hat, weil das Release auf ALLE Ziele wartet, das ganze Release
-          # blockiert. Ein nicht verfuegbarer Laeufer scheitert nicht, er
-          # wartet: der unangenehmere Fehlermodus.
+            name: aarch64-unknown-linux-gnu
+            targets: aarch64-unknown-linux-gnu
+          # Both macOS targets in ONE job: the SDK carries both architectures
+          # and Rust builds Intel from Apple Silicon. Two parallel macOS jobs
+          # repeatedly left one without a runner until it was cancelled, and
+          # the release then lacked that platform.
           - os: macos-latest
-            ziel: aarch64-apple-darwin
-            datei: ai-brain-harness
-            tray: true
-          - os: macos-latest
-            ziel: x86_64-apple-darwin
-            datei: ai-brain-harness
-            tray: true
+            name: apple-darwin
+            targets: aarch64-apple-darwin x86_64-apple-darwin
           - os: windows-latest
-            ziel: x86_64-pc-windows-msvc
-            datei: ai-brain-harness.exe
-            tray: true
+            name: x86_64-pc-windows-msvc
+            targets: x86_64-pc-windows-msvc
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Rust einrichten
-        run: rustup target add ${{ matrix.ziel }}
+      - name: Set up Rust
+        shell: bash
+        run: rustup target add ${{ matrix.targets }}
 
-      - name: Bauen
-        run: cargo build --release --target ${{ matrix.ziel }}
-
-      - name: Umbenennen
+      # The tray is its own package in the workspace: without `-p` a plain
+      # `cargo build` would leave it out and the release would look complete.
+      - name: Build
         shell: bash
         run: |
+          set -eu
           mkdir -p dist
-          cp "target/${{ matrix.ziel }}/release/${{ matrix.datei }}" \
-             "dist/ai-brain-harness-${{ matrix.ziel }}${{ matrix.datei == 'ai-brain-harness.exe' && '.exe' || '' }}"
+          for target in ${{ matrix.targets }}; do
+            cargo build --release --target "$target" -p ai-brain-harness -p ai-brain-tray
+            ext=""
+            if [ "${{ runner.os }}" = "Windows" ]; then ext=".exe"; fi
+            cp "target/$target/release/ai-brain-harness$ext" "dist/ai-brain-harness-$target$ext"
+            cp "target/$target/release/ai-brain-tray$ext" "dist/ai-brain-tray-$target$ext"
+          done
+          ls -la dist
 
-      # Der Tray ist ein eigenes Paket im Workspace. `cargo build` im
-      # Wurzelverzeichnis baut nur das Harness-Paket — ohne `-p` kaeme er nie
-      # mit, und das Release saehe vollstaendig aus.
-      - name: Tray bauen
-        if: matrix.tray
-        run: cargo build --release --target ${{ matrix.ziel }} -p ai-brain-tray
-
-      - name: Tray umbenennen
-        if: matrix.tray
-        shell: bash
-        run: |
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            cp "target/${{ matrix.ziel }}/release/ai-brain-tray.exe" \
-               "dist/ai-brain-tray-${{ matrix.ziel }}.exe"
-          else
-            cp "target/${{ matrix.ziel }}/release/ai-brain-tray" \
-               "dist/ai-brain-tray-${{ matrix.ziel }}"
-          fi
-
-      # ------------------------------------------------------------------
-      # Signieren — nur, wenn die Schluessel da sind
-      # ------------------------------------------------------------------
-      #
-      # Warum ein eigener Schritt und kein `if: secrets.X != ''`: In der
-      # `if`-Bedingung eines Schritts steht der `secrets`-Kontext nicht zur
-      # Verfuegung, und Secrets als Auftrags-Umgebung zu setzen, legt sie
-      # JEDEM Schritt vor — auch `cargo build`. Hier liest ein Schritt sie,
-      # gibt nur ein ja/nein weiter, und die Schluessel selbst bleiben in den
-      # Schritten, die sie brauchen.
-      - name: Liegen Schluessel bereit?
-        id: schluessel
+      # Why a step of its own and not `if: secrets.X != ''`: the `secrets`
+      # context is not available in a step's `if`, and setting secrets as job
+      # environment hands them to EVERY step, `cargo build` included. This
+      # step reads them, passes on only yes/no, and the keys stay in the steps
+      # that need them.
+      - name: Are keys available?
+        id: keys
         shell: bash
         env:
           APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
           APPLE_APP_PASSWORT: ${{ secrets.APPLE_APP_PASSWORT }}
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
         run: |
-          # `if`, nicht `[ … ] && x=ja`: GitHub startet die Shell mit `-e`,
-          # und ein Test, der nein sagt, beendet dann den ganzen Schritt.
-          # „Keine Schluessel" ist hier aber die Normallage.
-          apple=nein; notar=nein; windows=nein
+          # `if`, not `[ … ] && x=yes`: the shell runs with `-e`, and a test
+          # that says no would end the step. "No keys" is the normal case.
+          apple=no; notary=no; windows=no
 
           if [ -n "$APPLE_CERT_P12" ]; then
-            apple=ja
+            apple=yes
 
             if [ -n "$APPLE_APP_PASSWORT" ]; then
-              notar=ja
+              notary=yes
             fi
           fi
 
           if [ -n "$WINDOWS_CERT_PFX" ]; then
-            windows=ja
+            windows=yes
           fi
 
           {
             echo "apple=$apple"
-            echo "notar=$notar"
+            echo "notary=$notary"
             echo "windows=$windows"
           } >> "$GITHUB_OUTPUT"
 
-          echo "Apple-Zertifikat: $apple, Notarisierung: $notar, Windows-Zertifikat: $windows"
+          echo "Apple certificate: $apple, notarization: $notary, Windows certificate: $windows"
 
-      - name: macOS — signieren
-        if: runner.os == 'macOS' && steps.schluessel.outputs.apple == 'ja'
+      - name: macOS — sign
+        if: runner.os == 'macOS' && steps.keys.outputs.apple == 'yes'
         env:
           APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
           APPLE_CERT_PASSWORT: ${{ secrets.APPLE_CERT_PASSWORT }}
@@ -199,36 +140,36 @@ jobs:
         run: |
           set -eu
 
-          # Ein eigener Schluesselbund, nicht der Anmeldebund: Der Laeufer ist
-          # ein Wegwerfrechner, und ein Passwort fuer einen Bund, den es in 20
-          # Minuten nicht mehr gibt, ist die harmlose Variante.
-          bund="$RUNNER_TEMP/signieren.keychain-db"
-          bundpass="$(uuidgen)"
+          # A keychain of its own, not the login keychain: the runner is
+          # thrown away, and a password for a keychain gone in 20 minutes is
+          # the harmless kind.
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          keychain_pass="$(uuidgen)"
 
-          security create-keychain -p "$bundpass" "$bund"
-          security set-keychain-settings -lut 1200 "$bund"
-          security unlock-keychain -p "$bundpass" "$bund"
+          security create-keychain -p "$keychain_pass" "$keychain"
+          security set-keychain-settings -lut 1200 "$keychain"
+          security unlock-keychain -p "$keychain_pass" "$keychain"
 
-          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/zert.p12"
-          security import "$RUNNER_TEMP/zert.p12" -k "$bund" \
+          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" \
             -P "$APPLE_CERT_PASSWORT" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: \
-            -k "$bundpass" "$bund" >/dev/null
-          security list-keychains -d user -s "$bund" login.keychain-db
+            -k "$keychain_pass" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
 
-          # `--options runtime` ist Pflicht fuer die Notarisierung, und
-          # `--timestamp` auch: Ohne Zeitstempel verfaellt die Signatur mit
-          # dem Zertifikat, statt den Zeitpunkt zu belegen.
+          # `--options runtime` is required for notarization, and so is
+          # `--timestamp`: without it the signature expires with the
+          # certificate instead of proving the time of signing.
           for f in dist/*; do
             codesign --force --timestamp --options runtime \
               --sign "$APPLE_SIGNATUR_ID" "$f"
             codesign --verify --strict --verbose=2 "$f"
           done
 
-          rm -f "$RUNNER_TEMP/zert.p12"
+          rm -f "$RUNNER_TEMP/cert.p12"
 
-      - name: macOS — notarisieren
-        if: runner.os == 'macOS' && steps.schluessel.outputs.notar == 'ja'
+      - name: macOS — notarize
+        if: runner.os == 'macOS' && steps.keys.outputs.notary == 'yes'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -236,23 +177,21 @@ jobs:
         run: |
           set -eu
 
-          # notarytool nimmt kein nacktes Programm, nur ein Archiv.
-          ditto -c -k --keepParent dist "$RUNNER_TEMP/zur-notarisierung.zip"
+          # notarytool takes only an archive, not a bare program.
+          ditto -c -k --keepParent dist "$RUNNER_TEMP/for-notarization.zip"
 
-          xcrun notarytool submit "$RUNNER_TEMP/zur-notarisierung.zip" \
+          xcrun notarytool submit "$RUNNER_TEMP/for-notarization.zip" \
             --apple-id "$APPLE_ID" \
             --team-id "$APPLE_TEAM_ID" \
             --password "$APPLE_APP_PASSWORT" \
             --wait
 
-          # `xcrun stapler` gibt es hier NICHT: Ein Ticket laesst sich nur an
-          # ein Bundle (.app/.dmg/.pkg) heften, nicht an eine nackte
-          # Programmdatei. Gatekeeper fragt fuer die stattdessen online nach —
-          # was reicht, solange der Rechner Netz hat. Wer das nicht will,
-          # braucht ein Bundle, und das ist eine eigene Entscheidung.
+          # No `xcrun stapler`: a ticket can only be attached to a bundle
+          # (.app/.dmg/.pkg), not to a bare program. Gatekeeper asks online for
+          # it instead, which is enough while the machine has a network.
 
-      - name: Windows — signieren
-        if: runner.os == 'Windows' && steps.schluessel.outputs.windows == 'ja'
+      - name: Windows — sign
+        if: runner.os == 'Windows' && steps.keys.outputs.windows == 'yes'
         shell: pwsh
         env:
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
@@ -260,39 +199,36 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $pfx = Join-Path $env:RUNNER_TEMP 'zert.pfx'
+          $pfx = Join-Path $env:RUNNER_TEMP 'cert.pfx'
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
 
-          # signtool liegt im Windows SDK und ist auf dem Laeufer da, aber
-          # nicht im PATH — deshalb gesucht und die neueste Fassung genommen.
+          # signtool is in the Windows SDK on the runner but not on PATH, so
+          # it is searched for and the newest version taken.
           $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
             Sort-Object FullName | Select-Object -Last 1
 
-          if (-not $signtool) { throw 'signtool.exe nicht gefunden.' }
+          if (-not $signtool) { throw 'signtool.exe not found.' }
 
-          # Zeitstempel (/tr) nicht weglassen: Ohne ihn gilt die Signatur nur,
-          # solange das Zertifikat gilt.
+          # Keep the timestamp (/tr): without it the signature is valid only
+          # as long as the certificate is.
           Get-ChildItem dist | ForEach-Object {
             & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORT `
               /fd sha256 /tr http://timestamp.digicert.com /td sha256 $_.FullName
-            if ($LASTEXITCODE -ne 0) { throw "signtool scheiterte an $($_.Name)" }
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed on $($_.Name)" }
           }
 
           Remove-Item $pfx -Force
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ matrix.ziel }}
+          name: ${{ matrix.name }}
           path: dist/*
 
   release:
     needs: build
-    # `always()` ist hier kein Schlamperei-Schalter, sondern die Lehre aus dem
-    # ersten Versuch: Drei Ziele waren fertig, das vierte hing auf einem
-    # ausgemusterten Laeufer — und weil der Release-Schritt auf ALLE wartete,
-    # kam gar nichts heraus. Ein Release mit drei von vier Programmen ist
-    # besser als keins: install.sh faellt fuer die fehlende Plattform ohnehin
-    # auf den Quelltext zurueck.
+    # `always()` is deliberate: a release with most platforms beats none, and
+    # install.sh falls back to building from source for a missing one. The
+    # step below still refuses an empty release.
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -301,20 +237,19 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Was ist angekommen?
+      - name: What arrived?
         run: |
           ls -la dist/ || true
-          # Ohne ein einziges Programm waere ein Release sinnlos — dann lieber
-          # scheitern, damit es auffaellt.
-          [ -n "$(ls -A dist 2>/dev/null)" ] || { echo "Kein einziges Ziel gebaut."; exit 1; }
+          # Without a single program a release is pointless: fail loudly.
+          [ -n "$(ls -A dist 2>/dev/null)" ] || { echo "Not a single target built."; exit 1; }
 
-      - name: Pruefsummen
+      - name: Checksums
         run: |
           cd dist
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
-      - name: Veroeffentlichen
+      - name: Publish
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.event.inputs.tag || github.ref_name }}

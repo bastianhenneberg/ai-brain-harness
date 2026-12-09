@@ -74,40 +74,7 @@ impl Turn {
 
 /// `brain` — the chat screen.
 pub fn starten(args: &[String]) -> Result<(), String> {
-    let has = |name: &str| args.iter().any(|a| a == name);
-
-    let value = |name: &str| -> Option<String> {
-        args.iter()
-            .position(|a| a == name)
-            .and_then(|i| args.get(i + 1))
-            .filter(|v| !v.starts_with("--"))
-            .cloned()
-    };
-
-    let dir = match value("--verzeichnis").or_else(|| value("--dir")) {
-        Some(p) => freigabe::aufloesen(&p)?,
-        None => std::env::current_dir()
-            .map_err(|e| format!("cannot read the working directory: {e}"))?,
-    };
-
-    let mut rights = if has("--steuernd") || has("--vollzugriff") {
-        Rechte::Vollzugriff
-    } else {
-        Rechte::Fragend
-    };
-
-    if rights != Rechte::Fragend && !freigabe::ist_frei(&dir) {
-        return Err(format!(
-            "{} is not granted — control rights apply only in granted directories.\n\
-             Grant it:  ai-brain-harness grant add {}",
-            dir.display(),
-            dir.display()
-        ));
-    }
-
-    let project = value("--projekt")
-        .or_else(|| value("--project"))
-        .or_else(|| chat::projekt_aus_claude_md(&dir));
+    let (dir, rights, project) = read_options(args)?;
 
     let connection = config::load()?;
 
@@ -129,6 +96,66 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         pane: std::env::var("IMKR_PANE").ok().filter(|p| !p.is_empty()),
     })?;
 
+    let mut env = open(&connection, project.as_deref(), &dir, rights, &run.id);
+
+    conversation(&run.id, &dir, project.as_deref(), rights, &mut env);
+
+    register::abschliessen(&run.id, Some(0), None)?;
+
+    println!("\n  See you.");
+
+    Ok(())
+}
+
+/// Directory, rights and project from the command line.
+fn read_options(args: &[String]) -> Result<(PathBuf, Rechte, Option<String>), String> {
+    let has = |name: &str| args.iter().any(|a| a == name);
+
+    let value = |name: &str| -> Option<String> {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .filter(|v| !v.starts_with("--"))
+            .cloned()
+    };
+
+    let dir = match value("--verzeichnis").or_else(|| value("--dir")) {
+        Some(p) => freigabe::aufloesen(&p)?,
+        None => std::env::current_dir()
+            .map_err(|e| format!("cannot read the working directory: {e}"))?,
+    };
+
+    let rights = if has("--steuernd") || has("--vollzugriff") {
+        Rechte::Vollzugriff
+    } else {
+        Rechte::Fragend
+    };
+
+    if rights != Rechte::Fragend && !freigabe::ist_frei(&dir) {
+        return Err(format!(
+            "{} is not granted — control rights apply only in granted directories.\n\
+             Grant it:  ai-brain-harness grant add {}",
+            dir.display(),
+            dir.display()
+        ));
+    }
+
+    let project = value("--projekt")
+        .or_else(|| value("--project"))
+        .or_else(|| chat::projekt_aus_claude_md(&dir));
+
+    Ok((dir, rights, project))
+}
+
+/// Sets up the account, shows the banner and syncs the memory. Returns the
+/// environment of the chosen account.
+fn open(
+    connection: &Connection,
+    project: Option<&str>,
+    dir: &Path,
+    rights: Rechte,
+    run: &str,
+) -> BTreeMap<String, String> {
     // The environment of the chosen account. Empty means: whatever the session
     // already brings. Set up BEFORE the banner, because the banner shows it.
     let mut env: BTreeMap<String, String> = BTreeMap::new();
@@ -140,11 +167,11 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     let (source, chain_label) = konto::kette(&mut env);
 
     banner(
-        &connection,
-        project.as_deref(),
-        &dir,
+        connection,
+        project,
+        dir,
         rights,
-        &run.id,
+        run,
         AccountState {
             env: &env,
             source,
@@ -170,8 +197,20 @@ pub fn starten(args: &[String]) -> Result<(), String> {
     // Memory syncs on startup, not on request. A sync that has to be
     // triggered eventually stops happening — and then the harness remembers
     // things that have long changed elsewhere.
-    sync_on_start(project.as_deref());
+    sync_on_start(project);
 
+    env
+}
+
+/// The conversation: read a line, run a command or a turn — until `/ende`
+/// or the end of input.
+fn conversation(
+    run: &str,
+    dir: &Path,
+    project: Option<&str>,
+    mut rights: Rechte,
+    env: &mut BTreeMap<String, String>,
+) {
     let mut session: Option<String> = None;
     let stdin = std::io::stdin();
 
@@ -198,14 +237,7 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         }
 
         if text.starts_with('/') {
-            match command(
-                text,
-                &mut rights,
-                &mut session,
-                &mut env,
-                &dir,
-                project.as_deref(),
-            ) {
+            match command(text, &mut rights, &mut session, env, dir, project) {
                 Next::Continue => continue,
                 Next::Quit => break,
             }
@@ -214,18 +246,18 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         // **Before the turn, not after.** Without a login the engine passes
         // through its own message, which reads like a program error. The
         // person in front of it needs a sentence that says what to do.
-        if !konto::angemeldet(&env) {
+        if !konto::angemeldet(env) {
             eprintln!();
-            for line in konto::anmeldehinweis(&env).lines() {
+            for line in konto::anmeldehinweis(env).lines() {
                 eprintln!("  {line}");
             }
 
             continue;
         }
 
-        let _ = register::herzschlag(&run.id);
+        let _ = register::herzschlag(run);
 
-        match run_turn(text, &dir, rights, session.as_deref(), &env) {
+        match run_turn(text, dir, rights, session.as_deref(), env) {
             Ok(turn) => {
                 if let Some(new) = turn.session {
                     session = Some(new);
@@ -240,12 +272,6 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             Err(e) => eprintln!("\n  \x1b[31m{e}\x1b[0m"),
         }
     }
-
-    register::abschliessen(&run.id, Some(0), None)?;
-
-    println!("\n  See you.");
-
-    Ok(())
 }
 
 enum Next {
@@ -280,10 +306,7 @@ fn command(
 
         "/hilfe" | "/help" | "/?" => help(),
 
-        "/neu" => {
-            *session = None;
-            println!("  New conversation — the history of the last one stays with the engine.");
-        }
+        "/neu" => new_conversation(session),
 
         "/aufgaben" => report(aufgaben::anzeigen(&project_args())),
 
@@ -296,131 +319,154 @@ fn command(
 
         "/erinnerungen" => report(erinnerungen::abgleichen(&[])),
 
-        "/dienste" => {
-            // Straight into the tool layer, without the engine and without MCP.
-            let args = if rest.is_empty() {
-                serde_json::json!({})
-            } else {
-                serde_json::json!({ "dienste": rest.split_whitespace().collect::<Vec<_>>() })
-            };
+        "/dienste" => services(rest),
 
-            match crate::rechner::fuer_maske("rechner-dienste", &args) {
-                Ok(t) => println!("{t}"),
-                Err(e) => eprintln!("  {e}"),
-            }
-        }
-
-        "/rechner" => {
-            for tool in ["rechner-last", "rechner-datentraeger"] {
-                match crate::rechner::fuer_maske(tool, &serde_json::json!({})) {
-                    Ok(t) => println!("{t}\n"),
-                    Err(e) => eprintln!("  {e}"),
-                }
-            }
-        }
+        "/rechner" => machine(),
 
         "/konto" => match rest {
-            "" => {
-                println!("  Now:    {}", konto::aktuelles(env));
-                println!("  Model:  {}", konto::modell(env));
-
-                if !konto::angemeldet(env) {
-                    println!();
-                    for line in konto::anmeldehinweis(env).lines() {
-                        println!("  {line}");
-                    }
-                }
-
-                // **Two sources, both labelled.** imkr users keep their
-                // accounts there; everyone else keeps them in AI Brain. Both
-                // happen, and a chat screen that knows only one source has
-                // nothing to offer on the other kind of machine.
-                let mut found_any = false;
-
-                if let Some(list) = konto::liste() {
-                    found_any = true;
-                    println!();
-                    println!("  \x1b[2mOn this machine (imkr)\x1b[0m");
-                    for l in list.lines() {
-                        println!("  {l}");
-                    }
-                } else {
-                    println!();
-                    println!("  \x1b[2mOn this machine: no imkr\x1b[0m");
-                }
-
-                match konto::aus_ai_brain() {
-                    Ok(accounts) if !accounts.is_empty() => {
-                        found_any = true;
-                        println!();
-                        println!("  \x1b[2mIn AI Brain\x1b[0m");
-                        for a in &accounts {
-                            println!("{}", a.zeile());
-                        }
-                    }
-                    Ok(_) => {
-                        println!();
-                        println!("  \x1b[2mIn AI Brain: no model account set up\x1b[0m");
-                    }
-                    // An error here must not swallow the imkr list.
-                    Err(e) => {
-                        println!();
-                        println!("  \x1b[2mIn AI Brain: cannot be queried — {e}\x1b[0m");
-                    }
-                }
-
-                println!();
-
-                if found_any {
-                    println!(
-                        "  Switch:  /konto <name>   \x1b[2m(imkr accounts, e.g. claude:team)\x1b[0m"
-                    );
-                } else {
-                    println!("  No account to choose. The run uses what the machine has.");
-                }
-            }
-            name => match konto::wechseln(name) {
-                Ok(new) => {
-                    env.extend(new);
-                    // A conversation belongs to the account it started with,
-                    // so switching starts a new one.
-                    *session = None;
-                    println!(
-                        "  Account: {}  \x1b[2m(new conversation)\x1b[0m",
-                        konto::aktuelles(env)
-                    );
-                }
-                Err(e) => eprintln!("  {e}"),
-            },
+            "" => account_overview(env),
+            name => switch_account(name, env, session),
         },
 
-        "/rechte" => match rest {
-            "" => println!("  {}", rights_label(*rights)),
-            "steuernd" => {
-                if freigabe::ist_frei(dir) {
-                    *rights = Rechte::Vollzugriff;
-                    println!("  Rights: {}", rights_label(*rights));
-                } else {
-                    eprintln!(
-                        "  {} is not granted.\n  Grant it:  ai-brain-harness grant add {}",
-                        dir.display(),
-                        dir.display()
-                    );
-                }
-            }
-            "lesend" => {
-                *rights = Rechte::Fragend;
-                println!("  Rights: {}", rights_label(*rights));
-            }
-            other => eprintln!(
-                "  I do not know `/rechte {other}`. Allowed: lesend (read), steuernd (control)."
-            ),
-        },
+        "/rechte" => set_rights(rest, rights, dir),
 
         other => eprintln!("  I do not know `{other}`. `/help` shows what there is."),
     }
 
     Next::Continue
+}
+
+/// `/neu`
+fn new_conversation(session: &mut Option<String>) {
+    *session = None;
+    println!("  New conversation — the history of the last one stays with the engine.");
+}
+
+/// `/dienste [name …]`
+fn services(rest: &str) {
+    // Straight into the tool layer, without the engine and without MCP.
+    let args = if rest.is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::json!({ "dienste": rest.split_whitespace().collect::<Vec<_>>() })
+    };
+
+    match crate::rechner::fuer_maske("rechner-dienste", &args) {
+        Ok(t) => println!("{t}"),
+        Err(e) => eprintln!("  {e}"),
+    }
+}
+
+/// `/rechner`
+fn machine() {
+    for tool in ["rechner-last", "rechner-datentraeger"] {
+        match crate::rechner::fuer_maske(tool, &serde_json::json!({})) {
+            Ok(t) => println!("{t}\n"),
+            Err(e) => eprintln!("  {e}"),
+        }
+    }
+}
+
+/// `/konto` without a name: the current account and what there is to choose.
+fn account_overview(env: &BTreeMap<String, String>) {
+    println!("  Now:    {}", konto::aktuelles(env));
+    println!("  Model:  {}", konto::modell(env));
+
+    if !konto::angemeldet(env) {
+        println!();
+        for line in konto::anmeldehinweis(env).lines() {
+            println!("  {line}");
+        }
+    }
+
+    // **Two sources, both labelled.** imkr users keep their
+    // accounts there; everyone else keeps them in AI Brain. Both
+    // happen, and a chat screen that knows only one source has
+    // nothing to offer on the other kind of machine.
+    let mut found_any = false;
+
+    if let Some(list) = konto::liste() {
+        found_any = true;
+        println!();
+        println!("  \x1b[2mOn this machine (imkr)\x1b[0m");
+        for l in list.lines() {
+            println!("  {l}");
+        }
+    } else {
+        println!();
+        println!("  \x1b[2mOn this machine: no imkr\x1b[0m");
+    }
+
+    match konto::aus_ai_brain() {
+        Ok(accounts) if !accounts.is_empty() => {
+            found_any = true;
+            println!();
+            println!("  \x1b[2mIn AI Brain\x1b[0m");
+            for a in &accounts {
+                println!("{}", a.zeile());
+            }
+        }
+        Ok(_) => {
+            println!();
+            println!("  \x1b[2mIn AI Brain: no model account set up\x1b[0m");
+        }
+        // An error here must not swallow the imkr list.
+        Err(e) => {
+            println!();
+            println!("  \x1b[2mIn AI Brain: cannot be queried — {e}\x1b[0m");
+        }
+    }
+
+    println!();
+
+    if found_any {
+        println!("  Switch:  /konto <name>   \x1b[2m(imkr accounts, e.g. claude:team)\x1b[0m");
+    } else {
+        println!("  No account to choose. The run uses what the machine has.");
+    }
+}
+
+/// `/konto <name>`
+fn switch_account(name: &str, env: &mut BTreeMap<String, String>, session: &mut Option<String>) {
+    match konto::wechseln(name) {
+        Ok(new) => {
+            env.extend(new);
+            // A conversation belongs to the account it started with,
+            // so switching starts a new one.
+            *session = None;
+            println!(
+                "  Account: {}  \x1b[2m(new conversation)\x1b[0m",
+                konto::aktuelles(env)
+            );
+        }
+        Err(e) => eprintln!("  {e}"),
+    }
+}
+
+/// `/rechte [lesend|steuernd]`
+fn set_rights(rest: &str, rights: &mut Rechte, dir: &Path) {
+    match rest {
+        "" => println!("  {}", rights_label(*rights)),
+        "steuernd" => {
+            if freigabe::ist_frei(dir) {
+                *rights = Rechte::Vollzugriff;
+                println!("  Rights: {}", rights_label(*rights));
+            } else {
+                eprintln!(
+                    "  {} is not granted.\n  Grant it:  ai-brain-harness grant add {}",
+                    dir.display(),
+                    dir.display()
+                );
+            }
+        }
+        "lesend" => {
+            *rights = Rechte::Fragend;
+            println!("  Rights: {}", rights_label(*rights));
+        }
+        other => eprintln!(
+            "  I do not know `/rechte {other}`. Allowed: lesend (read), steuernd (control)."
+        ),
+    }
 }
 
 fn report(result: Result<(), String>) {
@@ -585,112 +631,9 @@ fn render_event(e: &serde_json::Value, turn: &mut Turn, display: &Anzeige) {
     let kind = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
     match kind {
-        "system" => match e.get("subtype").and_then(|s| s.as_str()) {
-            Some("init") => {
-                if let Some(id) = e.get("session_id").and_then(|s| s.as_str()) {
-                    turn.session = Some(id.to_string());
-                }
-            }
-            // The engine is thinking. Without this line the wait before the
-            // first character looks like a hang.
-            Some("status") => {
-                if e.get("status").and_then(|s| s.as_str()) == Some("requesting") {
-                    display.taetigkeit(Some("thinking".to_string()));
-                }
-            }
-            // A denied tool call must be shown, not swallowed: otherwise the
-            // turn ends with "I could not do it" and no reason.
-            Some("permission_denied") => {
-                let tool = e
-                    .get("tool_name")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("a tool");
+        "system" => render_system(e, turn, display),
 
-                display.zeile(&format!(
-                    "  \x1b[33m⊘ {} denied\x1b[0m \x1b[2m(this run's rights)\x1b[0m",
-                    anzeige::werkzeugname(tool)
-                ));
-            }
-            _ => {}
-        },
-
-        "stream_event" => {
-            let event = e.get("event").unwrap_or(&serde_json::Value::Null);
-            let event_type = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
-
-            match event_type {
-                "content_block_start" => {
-                    let block = event
-                        .get("content_block")
-                        .unwrap_or(&serde_json::Value::Null);
-
-                    if block.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
-                        let name = anzeige::werkzeugname(
-                            block.get("name").and_then(|n| n.as_str()).unwrap_or("?"),
-                        );
-
-                        turn.open_tool = Some(name.clone());
-                        turn.open_args.clear();
-                        display.taetigkeit(Some(format!("{name} …")));
-                    }
-                }
-
-                "content_block_delta" => {
-                    let delta = event.get("delta").unwrap_or(&serde_json::Value::Null);
-
-                    match delta.get("type").and_then(|t| t.as_str()) {
-                        Some("text_delta") => {
-                            if let Some(piece) = delta.get("text").and_then(|t| t.as_str()) {
-                                display.taetigkeit(None);
-                                display.text(piece);
-                            }
-                        }
-                        // Arguments stream in as JSON fragments.
-                        Some("input_json_delta") => {
-                            if let Some(piece) = delta.get("partial_json").and_then(|t| t.as_str())
-                            {
-                                turn.open_args.push_str(piece);
-
-                                if let Some(name) = &turn.open_tool {
-                                    let args = anzeige::argumente_kurz(&turn.open_args, 60);
-                                    display.taetigkeit(Some(if args.is_empty() {
-                                        format!("{name} …")
-                                    } else {
-                                        format!("{name}  {args}")
-                                    }));
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-
-                // The arguments are complete: show the call and start counting
-                // its run time from here — that is the stretch where nothing
-                // else happens.
-                "content_block_stop" => {
-                    if let Some(name) = turn.open_tool.take() {
-                        let args = anzeige::argumente_kurz(&turn.open_args, 72);
-                        turn.tool_calls += 1;
-
-                        display.zeile(&format!(
-                            "  \x1b[2m⚒ {name}\x1b[0m{}",
-                            if args.is_empty() {
-                                String::new()
-                            } else {
-                                format!("  \x1b[2m{args}\x1b[0m")
-                            }
-                        ));
-
-                        display.taetigkeit(Some(format!("{name} working")));
-                        turn.last_call = Some((name, args));
-                        turn.open_args.clear();
-                    }
-                }
-
-                _ => {}
-            }
-        }
+        "stream_event" => render_stream(e, turn, display),
 
         // A tool result has arrived — from here on the engine thinks again.
         "user" => {
@@ -718,6 +661,117 @@ fn render_event(e: &serde_json::Value, turn: &mut Turn, display: &Anzeige) {
 
             if e.get("subtype").and_then(|s| s.as_str()) != Some("success") {
                 turn.aborted = true;
+            }
+        }
+
+        _ => {}
+    }
+}
+
+/// A `system` event: session id, thinking, denied tool calls.
+fn render_system(e: &serde_json::Value, turn: &mut Turn, display: &Anzeige) {
+    match e.get("subtype").and_then(|s| s.as_str()) {
+        Some("init") => {
+            if let Some(id) = e.get("session_id").and_then(|s| s.as_str()) {
+                turn.session = Some(id.to_string());
+            }
+        }
+        // The engine is thinking. Without this line the wait before the
+        // first character looks like a hang.
+        Some("status") => {
+            if e.get("status").and_then(|s| s.as_str()) == Some("requesting") {
+                display.taetigkeit(Some("thinking".to_string()));
+            }
+        }
+        // A denied tool call must be shown, not swallowed: otherwise the
+        // turn ends with "I could not do it" and no reason.
+        Some("permission_denied") => {
+            let tool = e
+                .get("tool_name")
+                .and_then(|t| t.as_str())
+                .unwrap_or("a tool");
+
+            display.zeile(&format!(
+                "  \x1b[33m⊘ {} denied\x1b[0m \x1b[2m(this run's rights)\x1b[0m",
+                anzeige::werkzeugname(tool)
+            ));
+        }
+        _ => {}
+    }
+}
+
+/// A `stream_event`: tool calls as they start, text and arguments as they
+/// stream in.
+fn render_stream(e: &serde_json::Value, turn: &mut Turn, display: &Anzeige) {
+    let event = e.get("event").unwrap_or(&serde_json::Value::Null);
+    let event_type = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
+
+    match event_type {
+        "content_block_start" => {
+            let block = event
+                .get("content_block")
+                .unwrap_or(&serde_json::Value::Null);
+
+            if block.get("type").and_then(|t| t.as_str()) == Some("tool_use") {
+                let name = anzeige::werkzeugname(
+                    block.get("name").and_then(|n| n.as_str()).unwrap_or("?"),
+                );
+
+                turn.open_tool = Some(name.clone());
+                turn.open_args.clear();
+                display.taetigkeit(Some(format!("{name} …")));
+            }
+        }
+
+        "content_block_delta" => {
+            let delta = event.get("delta").unwrap_or(&serde_json::Value::Null);
+
+            match delta.get("type").and_then(|t| t.as_str()) {
+                Some("text_delta") => {
+                    if let Some(piece) = delta.get("text").and_then(|t| t.as_str()) {
+                        display.taetigkeit(None);
+                        display.text(piece);
+                    }
+                }
+                // Arguments stream in as JSON fragments.
+                Some("input_json_delta") => {
+                    if let Some(piece) = delta.get("partial_json").and_then(|t| t.as_str()) {
+                        turn.open_args.push_str(piece);
+
+                        if let Some(name) = &turn.open_tool {
+                            let args = anzeige::argumente_kurz(&turn.open_args, 60);
+                            display.taetigkeit(Some(if args.is_empty() {
+                                format!("{name} …")
+                            } else {
+                                format!("{name}  {args}")
+                            }));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // The arguments are complete: show the call and start counting
+        // its run time from here — that is the stretch where nothing
+        // else happens.
+        "content_block_stop" => {
+            if let Some(name) = turn.open_tool.take() {
+                let args = anzeige::argumente_kurz(&turn.open_args, 72);
+                turn.tool_calls += 1;
+
+                display.zeile(&format!(
+                    "  \x1b[2m⚒ {name}\x1b[0m{}",
+                    if args.is_empty() {
+                        String::new()
+                    } else {
+                        format!("  \x1b[2m{args}\x1b[0m")
+                    }
+                ));
+
+                display.taetigkeit(Some(format!("{name} working")));
+                turn.last_call = Some((name, args));
+                turn.open_args.clear();
             }
         }
 

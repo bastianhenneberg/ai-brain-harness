@@ -40,12 +40,7 @@ impl std::fmt::Debug for Connection {
 /// Windows does not set `HOME`; there it is `USERPROFILE`. Without this
 /// fallback the program aborts on Windows before doing anything, with a
 /// message about a variable nobody there knows.
-pub fn home_dir() -> Result<PathBuf, String> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .ok_or_else(|| "Neither HOME nor USERPROFILE is set.".to_string())
-}
+pub use ai_brain_plattform::home_dir;
 
 pub fn config_dir() -> Result<PathBuf, String> {
     if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {

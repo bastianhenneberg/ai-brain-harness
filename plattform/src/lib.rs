@@ -27,3 +27,27 @@ pub mod autostart;
 pub mod open;
 
 pub use autostart::AutostartEntry;
+
+/// Seconds since the Unix epoch.
+///
+/// Never negative: a clock that stands before 1970 gives 0. Signed because
+/// most callers subtract or compare with stored signed stamps; a caller that
+/// keeps `u64` stamps takes `unsigned_abs()`, which is lossless here.
+#[must_use]
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// The user's home folder: `HOME`, else `USERPROFILE` (Windows).
+///
+/// # Errors
+///
+/// When neither variable is set.
+pub fn home_dir() -> Result<std::path::PathBuf, String> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "Neither HOME nor USERPROFILE is set.".to_string())
+}

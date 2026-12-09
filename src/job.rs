@@ -95,7 +95,7 @@ fn runs_today() -> usize {
 
     // Midnight as a Unix second, without a time zone library: a day has 86400
     // seconds, and we need no calendar, only a boundary that resets daily.
-    let day_start = (crate::runs::now() / 86_400) * 86_400;
+    let day_start = (ai_brain_plattform::now().unsigned_abs() / 86_400) * 86_400;
 
     runs.iter()
         .filter(|l| l.started >= day_start)

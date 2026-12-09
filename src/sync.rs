@@ -1207,8 +1207,8 @@ fn compare_lines(here: &str, there: &str) {
             println!("      differing lines  (- here  /  + instance):");
         }
 
-        println!("      {:>5} - {}", i + 1, shorten(x));
-        println!("      {:>5} + {}", i + 1, shorten(y));
+        println!("      {:>5} - {}", i + 1, shorten_diff_line(x));
+        println!("      {:>5} + {}", i + 1, shorten_diff_line(y));
 
         shown += 1;
 
@@ -1228,7 +1228,7 @@ fn compare_lines(here: &str, there: &str) {
     );
 }
 
-fn shorten(line: &str) -> String {
+fn shorten_diff_line(line: &str) -> String {
     let trimmed = line.trim_end();
 
     if trimmed.chars().count() <= 96 {

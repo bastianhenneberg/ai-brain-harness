@@ -58,6 +58,7 @@ mod setup;
 mod status;
 mod sync;
 mod tasks;
+mod text;
 mod tunnel;
 mod usage;
 

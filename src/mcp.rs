@@ -18,6 +18,7 @@
 //!   waits for an answer that never comes.
 
 use crate::config::{self, Connection};
+use ai_brain_plattform::now;
 use serde::Deserialize;
 use std::io::{BufRead, Read, Write};
 use std::time::{Duration, Instant};
@@ -168,12 +169,6 @@ fn token_path() -> Option<std::path::PathBuf> {
 /// A function of its own so the rule can be tested without setting a clock.
 fn expiry(now: i64, lifetime: i64) -> i64 {
     now.saturating_add((lifetime - TOKEN_MARGIN).max(0))
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn stored_token() -> Option<String> {

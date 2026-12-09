@@ -13,12 +13,7 @@
 //! learns of it.
 
 use crate::provider::{Message, ToolCall};
-
-fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
-}
+use ai_brain_plattform::now;
 
 fn sessions_dir() -> Result<std::path::PathBuf, String> {
     let path = crate::config::config_dir()?.join("sitzungen");
@@ -39,7 +34,7 @@ pub struct Session {
 
 impl Session {
     pub fn new(provider: &str) -> Self {
-        let now = now();
+        let now = now().unsigned_abs();
 
         Session {
             // The id is the timestamp: short, sortable, and without a source
@@ -157,7 +152,7 @@ pub fn save(session: &Session) -> Result<std::path::PathBuf, String> {
         "kennung": session.id,
         "anbieter": session.provider,
         "angelegt": session.created,
-        "beruehrt": now(),
+        "beruehrt": now().unsigned_abs(),
         "verlauf": session.history.iter().map(message_to_json).collect::<Vec<_>>(),
     });
 

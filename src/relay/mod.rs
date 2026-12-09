@@ -52,6 +52,8 @@ mod viewer;
 
 use std::time::Duration;
 
+use ai_brain_plattform::now;
+
 pub use admin::{manage, reachability, summary, Reachability};
 pub use service::{enable_autostart, status_word};
 
@@ -113,12 +115,6 @@ but only panes on this machine.
 // ---------------------------------------------------------------------------
 // Odds and ends
 // ---------------------------------------------------------------------------
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
 
 fn clock_time(unix: i64) -> String {
     let s = unix.rem_euclid(86_400);

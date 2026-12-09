@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::config;
+use crate::text::shorten;
 
 /// What a session used — the final total, not an increment.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1271,14 +1272,6 @@ fn show(args: &[String]) {
             ))
         );
     }
-}
-
-fn shorten(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
-        return text.to_string();
-    }
-
-    text.chars().take(limit - 1).collect::<String>() + "…"
 }
 
 fn report(args: &[String]) -> Result<(), String> {

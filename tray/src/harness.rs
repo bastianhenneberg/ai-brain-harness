@@ -67,7 +67,7 @@ pub fn candidates(
 fn found() -> PathBuf {
     let configured = std::env::var("AI_BRAIN_HARNESS").ok();
     let own = std::env::current_exe().ok();
-    let home = home_dir();
+    let home = ai_brain_plattform::home_dir().ok();
 
     let paths = candidates(configured.as_deref(), own.as_deref(), home.as_deref());
 
@@ -82,12 +82,6 @@ fn found() -> PathBuf {
     }
 
     PathBuf::from(BIN_NAME)
-}
-
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
 }
 
 /// Calls the harness and returns its output.

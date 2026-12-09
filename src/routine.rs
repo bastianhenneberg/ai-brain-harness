@@ -26,6 +26,7 @@ use serde::Deserialize;
 
 use crate::config::{self, Connection};
 use crate::mcp;
+use crate::text::shorten;
 
 #[derive(Debug, Deserialize)]
 struct Response {
@@ -203,19 +204,6 @@ pub fn show(args: &[String]) -> Result<(), String> {
     println!("Run what is due now:  ai-brain-harness routines --run");
 
     Ok(())
-}
-
-fn shorten(text: &str, limit: usize) -> String {
-    let chars: Vec<char> = text.chars().collect();
-
-    if chars.len() <= limit {
-        return text.to_string();
-    }
-
-    format!(
-        "{}…",
-        chars[..limit.saturating_sub(1)].iter().collect::<String>()
-    )
 }
 
 /// `daueraufgaben --fahren` — fetch, run, report.

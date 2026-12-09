@@ -25,9 +25,9 @@
 //! the case a process query misses: the process lives but does nothing
 //! anymore.
 
+use ai_brain_plattform::now;
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -140,7 +140,9 @@ pub struct Run {
 impl Run {
     /// Run time in seconds — until the end, or until now.
     pub fn duration(&self) -> u64 {
-        self.ended.unwrap_or_else(now).saturating_sub(self.started)
+        self.ended
+            .unwrap_or_else(|| now().unsigned_abs())
+            .saturating_sub(self.started)
     }
 }
 
@@ -154,12 +156,6 @@ pub struct NewRun {
     pub job: Option<String>,
     pub pid: Option<u32>,
     pub pane: Option<String>,
-}
-
-pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
 }
 
 /// Where the runs live.
@@ -207,7 +203,7 @@ fn run_file(id: &str) -> Result<PathBuf, String> {
 
 #[allow(dead_code)] // caller: `agent`
 pub fn create(new: NewRun) -> Result<Run, String> {
-    let now = now();
+    let now = now().unsigned_abs();
     let (id, _dir) = claim_id(now)?;
 
     let run = Run {
@@ -285,7 +281,7 @@ pub fn read(id: &str) -> Result<Run, String> {
 pub fn set_pid(id: &str, pid: u32) -> Result<(), String> {
     let mut run = read(id)?;
     run.pid = Some(pid);
-    run.last_seen = now();
+    run.last_seen = now().unsigned_abs();
 
     write(&run)
 }
@@ -294,17 +290,17 @@ pub fn set_pid(id: &str, pid: u32) -> Result<(), String> {
 /// `HEARTBEAT_TOLERANCE`. Callers: `agent` and `chat`.
 pub fn heartbeat(id: &str) -> Result<(), String> {
     let mut run = read(id)?;
-    run.last_seen = now();
+    run.last_seen = now().unsigned_abs();
     write(&run)
 }
 
 pub fn set_state(id: &str, state: RunState) -> Result<(), String> {
     let mut run = read(id)?;
     run.state = state;
-    run.last_seen = now();
+    run.last_seen = now().unsigned_abs();
 
     if state.is_finished() && run.ended.is_none() {
-        run.ended = Some(now());
+        run.ended = Some(now().unsigned_abs());
     }
 
     write(&run)
@@ -312,7 +308,7 @@ pub fn set_state(id: &str, state: RunState) -> Result<(), String> {
 
 pub fn finish(id: &str, exit_code: Option<i32>, reason: Option<String>) -> Result<(), String> {
     let mut run = read(id)?;
-    let now = now();
+    let now = now().unsigned_abs();
 
     run.state = if exit_code == Some(0) {
         RunState::Done
@@ -345,7 +341,7 @@ pub fn list() -> Result<Vec<Run>, String> {
     let entries =
         fs::read_dir(&root).map_err(|e| format!("cannot read {}: {e}", root.display()))?;
 
-    let now = now();
+    let now = now().unsigned_abs();
     let mut runs = Vec::new();
 
     for entry in entries.flatten() {
@@ -675,7 +671,7 @@ mod tests {
         // A run without a sign of life counts as vanished — and the list
         // writes that into the file instead of only showing it.
         let mut stale = read(&run.id).unwrap();
-        stale.last_seen = now() - (HEARTBEAT_TOLERANCE + 10);
+        stale.last_seen = now().unsigned_abs() - (HEARTBEAT_TOLERANCE + 10);
         write(&stale).unwrap();
 
         let after_list = &list().unwrap()[0];
@@ -717,14 +713,14 @@ mod tests {
 
         // Finished runs that are too old disappear, running ones NEVER.
         let mut ancient = read(&second.id).unwrap();
-        ancient.ended = Some(now() - (RETENTION_DAYS * 86_400 + 60));
+        ancient.ended = Some(now().unsigned_abs() - (RETENTION_DAYS * 86_400 + 60));
         write(&ancient).unwrap();
 
         let mut ancient_but_running = read(&third.id).unwrap();
         ancient_but_running.state = RunState::Running;
         ancient_but_running.ended = None;
-        ancient_but_running.started = now() - (RETENTION_DAYS * 86_400 + 60);
-        ancient_but_running.last_seen = now();
+        ancient_but_running.started = now().unsigned_abs() - (RETENTION_DAYS * 86_400 + 60);
+        ancient_but_running.last_seen = now().unsigned_abs();
         write(&ancient_but_running).unwrap();
 
         let ids: Vec<String> = list().unwrap().into_iter().map(|l| l.id).collect();

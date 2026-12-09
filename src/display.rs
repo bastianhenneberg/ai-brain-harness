@@ -212,11 +212,11 @@ pub fn short_arguments(raw: &str, limit: usize) -> String {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
         // Incomplete JSON is the normal case while the arguments still
         // stream: then the raw text, without the leading brace.
-        return shorten(raw.trim_start_matches('{').trim(), limit);
+        return flatten_and_shorten(raw.trim_start_matches('{').trim(), limit);
     };
 
     let Some(object) = value.as_object() else {
-        return shorten(&value.to_string(), limit);
+        return flatten_and_shorten(&value.to_string(), limit);
     };
 
     // The most telling value first: a command or a path says more than a
@@ -231,7 +231,7 @@ pub fn short_arguments(raw: &str, limit: usize) -> String {
         "command",
     ] {
         if let Some(v) = object.get(name).and_then(|v| v.as_str()) {
-            return shorten(v, limit);
+            return flatten_and_shorten(v, limit);
         }
     }
 
@@ -243,10 +243,10 @@ pub fn short_arguments(raw: &str, limit: usize) -> String {
         })
         .collect();
 
-    shorten(&parts.join(" "), limit)
+    flatten_and_shorten(&parts.join(" "), limit)
 }
 
-fn shorten(text: &str, limit: usize) -> String {
+fn flatten_and_shorten(text: &str, limit: usize) -> String {
     let one_line: String = text
         .chars()
         .map(|c| {

@@ -13,6 +13,8 @@
 use std::sync::mpsc;
 use std::sync::Mutex;
 
+use ai_brain_plattform::now;
+
 use crate::harness;
 use crate::view::{view, Knowledge, View};
 
@@ -247,12 +249,6 @@ pub fn take_error() -> Option<String> {
 /// still works in that case.
 pub fn report_error(reason: String) {
     LAST_ERROR.lock().map(|mut f| *f = Some(reason)).ok();
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]

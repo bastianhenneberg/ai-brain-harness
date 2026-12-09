@@ -64,7 +64,7 @@ pub fn serve() -> Result<(), String> {
     let connection = config::load()?;
 
     eprintln!(
-        "ai-brain-harness: verbunden mit {} als Gerät „{}“",
+        "ai-brain-harness: connected to {} as device \"{}\"",
         connection.base_url, connection.device_name
     );
 
@@ -74,7 +74,7 @@ pub fn serve() -> Result<(), String> {
     let mut stdout = std::io::stdout();
 
     for line in stdin.lock().lines() {
-        let line = line.map_err(|e| format!("stdin nicht lesbar: {e}"))?;
+        let line = line.map_err(|e| format!("cannot read stdin: {e}"))?;
         let trimmed = line.trim();
 
         if trimmed.is_empty() {
@@ -84,7 +84,7 @@ pub fn serve() -> Result<(), String> {
         let message: serde_json::Value = match serde_json::from_str(trimmed) {
             Ok(value) => value,
             Err(e) => {
-                eprintln!("ai-brain-harness: ungültiges JSON von Claude Code übersprungen ({e})");
+                eprintln!("ai-brain-harness: skipped invalid JSON from Claude Code ({e})");
                 continue;
             }
         };
@@ -98,11 +98,10 @@ pub fn serve() -> Result<(), String> {
         // Instanz gerade nicht erreichbar ist.
         if let Some(antwort) = eigenes_werkzeug(&message) {
             if !is_notification {
-                writeln!(stdout, "{antwort}")
-                    .map_err(|e| format!("stdout nicht beschreibbar: {e}"))?;
+                writeln!(stdout, "{antwort}").map_err(|e| format!("cannot write stdout: {e}"))?;
                 stdout
                     .flush()
-                    .map_err(|e| format!("stdout nicht leerbar: {e}"))?;
+                    .map_err(|e| format!("cannot flush stdout: {e}"))?;
             }
 
             continue;
@@ -126,11 +125,10 @@ pub fn serve() -> Result<(), String> {
                 if !is_notification {
                     let body = mit_eigenen_werkzeugen(&message, body);
 
-                    writeln!(stdout, "{body}")
-                        .map_err(|e| format!("stdout nicht beschreibbar: {e}"))?;
+                    writeln!(stdout, "{body}").map_err(|e| format!("cannot write stdout: {e}"))?;
                     stdout
                         .flush()
-                        .map_err(|e| format!("stdout nicht leerbar: {e}"))?;
+                        .map_err(|e| format!("cannot flush stdout: {e}"))?;
                 }
             }
             Ok(None) => {
@@ -299,16 +297,16 @@ fn token(connection: &Connection, cache: &mut Option<TokenCache>) -> Result<Stri
         ])
         .map_err(|e| match e {
             ureq::Error::Status(401, _) => TokenFehler::Abgewiesen(format!(
-                "Der Gerätezugang wurde abgelehnt. Wurde er unter „Meine Geräte“ entzogen? \
-                 Dann neu koppeln: ai-brain-harness connect {}",
+                "The device access was refused. Was it revoked under \"My devices\"? \
+                 Then pair again: ai-brain-harness connect {}",
                 connection.base_url
             )),
-            other => TokenFehler::Sonst(format!("Token nicht erhältlich: {other}")),
+            other => TokenFehler::Sonst(format!("Cannot get a token: {other}")),
         })?;
 
     let token: TokenResponse = response
         .into_json()
-        .map_err(|e| TokenFehler::Sonst(format!("Token-Antwort ist unlesbar: {e}")))?;
+        .map_err(|e| TokenFehler::Sonst(format!("The token answer cannot be read: {e}")))?;
 
     let lifetime = Duration::from_secs(token.expires_in.saturating_sub(60).max(30));
 
@@ -344,24 +342,24 @@ pub fn call_tool(
     .to_string();
 
     let body = forward(connection, token, &payload)?
-        .ok_or_else(|| format!("Die Instanz hat auf {name} nichts geantwortet."))?;
+        .ok_or_else(|| format!("The instance gave no answer to {name}."))?;
 
     let antwort: serde_json::Value = serde_json::from_str(&nutzlast(&body))
-        .map_err(|e| format!("Antwort auf {name} ist unlesbar: {e}"))?;
+        .map_err(|e| format!("The answer to {name} cannot be read: {e}"))?;
 
     if let Some(fehler) = antwort.get("error") {
         let grund = fehler
             .get("message")
             .and_then(|m| m.as_str())
-            .unwrap_or("kein Grund genannt");
+            .unwrap_or("no reason given");
 
-        return Err(format!("Die Instanz lehnt {name} ab: {grund}"));
+        return Err(format!("The instance refuses {name}: {grund}"));
     }
 
     let text = antwort
         .pointer("/result/content/0/text")
         .and_then(|t| t.as_str())
-        .ok_or_else(|| format!("Antwort auf {name} hat keinen Inhalt."))?;
+        .ok_or_else(|| format!("The answer to {name} has no content."))?;
 
     // Ein abgelehnter Aufruf kommt als gewöhnliche Antwort mit `isError` —
     // der Text ist dann eine Meldung, kein JSON. Ohne diese Abzweigung
@@ -371,7 +369,8 @@ pub fn call_tool(
         return Err(text.to_string());
     }
 
-    serde_json::from_str(text).map_err(|e| format!("Inhalt von {name} ist kein JSON: {e} — {text}"))
+    serde_json::from_str(text)
+        .map_err(|e| format!("The content of {name} is not JSON: {e} — {text}"))
 }
 
 /// Wie `call_tool`, gibt aber den Text zurück statt ihn als JSON zu lesen.
@@ -396,24 +395,24 @@ pub fn call_tool_text(
     .to_string();
 
     let body = forward(connection, token, &payload)?
-        .ok_or_else(|| format!("Die Instanz hat auf {name} nichts geantwortet."))?;
+        .ok_or_else(|| format!("The instance gave no answer to {name}."))?;
 
     let antwort: serde_json::Value = serde_json::from_str(&nutzlast(&body))
-        .map_err(|e| format!("Antwort auf {name} ist unlesbar: {e}"))?;
+        .map_err(|e| format!("The answer to {name} cannot be read: {e}"))?;
 
     if let Some(fehler) = antwort.get("error") {
         let grund = fehler
             .get("message")
             .and_then(|m| m.as_str())
-            .unwrap_or("kein Grund genannt");
+            .unwrap_or("no reason given");
 
-        return Err(format!("Die Instanz lehnt {name} ab: {grund}"));
+        return Err(format!("The instance refuses {name}: {grund}"));
     }
 
     let text = antwort
         .pointer("/result/content/0/text")
         .and_then(|t| t.as_str())
-        .ok_or_else(|| format!("Antwort auf {name} hat keinen Inhalt."))?;
+        .ok_or_else(|| format!("The answer to {name} has no content."))?;
 
     if antwort.pointer("/result/isError").and_then(|f| f.as_bool()) == Some(true) {
         return Err(text.to_string());
@@ -457,9 +456,9 @@ fn forward(connection: &Connection, token: &str, payload: &str) -> Result<Option
                 }
 
                 let body = resp.into_string().unwrap_or_default();
-                format!("Instanz antwortet mit HTTP {code}: {}", body.trim())
+                format!("The instance answers with HTTP {code}: {}", body.trim())
             }
-            other => format!("Instanz nicht erreichbar: {other}"),
+            other => format!("Cannot reach the instance: {other}"),
         })?;
 
     // NICHT `into_string()`: Das deckelt bei 10 MB und bricht mit „response too
@@ -477,7 +476,7 @@ fn forward(connection: &Connection, token: &str, payload: &str) -> Result<Option
         .into_reader()
         .take(OBERGRENZE)
         .read_to_string(&mut body)
-        .map_err(|e| format!("Antwort der Instanz ist unlesbar: {e}"))?;
+        .map_err(|e| format!("The instance's answer cannot be read: {e}"))?;
 
     let trimmed = body.trim();
 
@@ -575,10 +574,10 @@ fn respond_with_error(
         }
     });
 
-    writeln!(stdout, "{error}").map_err(|e| format!("stdout nicht beschreibbar: {e}"))?;
+    writeln!(stdout, "{error}").map_err(|e| format!("cannot write stdout: {e}"))?;
     stdout
         .flush()
-        .map_err(|e| format!("stdout nicht leerbar: {e}"))?;
+        .map_err(|e| format!("cannot flush stdout: {e}"))?;
 
     Ok(())
 }
@@ -598,18 +597,18 @@ pub fn tools_list(connection: &Connection, token: &str) -> Result<Vec<serde_json
     .to_string();
 
     let body = forward(connection, token, &payload)?
-        .ok_or_else(|| "Die Instanz hat auf tools/list nichts geantwortet.".to_string())?;
+        .ok_or_else(|| "The instance gave no answer to tools/list.".to_string())?;
 
     let antwort: serde_json::Value = serde_json::from_str(&nutzlast(&body))
-        .map_err(|e| format!("Antwort auf tools/list ist unlesbar: {e}"))?;
+        .map_err(|e| format!("The answer to tools/list cannot be read: {e}"))?;
 
     if let Some(fehler) = antwort.get("error") {
         let grund = fehler
             .get("message")
             .and_then(|m| m.as_str())
-            .unwrap_or("kein Grund genannt");
+            .unwrap_or("no reason given");
 
-        return Err(format!("Die Instanz lehnt tools/list ab: {grund}"));
+        return Err(format!("The instance refuses tools/list: {grund}"));
     }
 
     Ok(antwort
@@ -704,7 +703,7 @@ mod proxy_tests {
         .to_string();
 
         let neu = mit_eigenen_werkzeugen(&m, koerper);
-        let wert: serde_json::Value = serde_json::from_str(&neu).expect("lesbar");
+        let wert: serde_json::Value = serde_json::from_str(&neu).expect("readable");
         let namen: Vec<&str> = wert["result"]["tools"]
             .as_array()
             .unwrap()
@@ -714,7 +713,7 @@ mod proxy_tests {
 
         assert!(
             namen.contains(&"list-tasks-tool"),
-            "die Instanz bleibt drin"
+            "the instance's tools stay"
         );
         assert!(namen.contains(&"tunnel-start"));
         assert_eq!(namen.len(), 4);
@@ -728,7 +727,7 @@ mod proxy_tests {
         let m = serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
 
         for koerper in [
-            "kein json".to_string(),
+            "not json".to_string(),
             serde_json::json!({"result": {}}).to_string(),
             serde_json::json!({"error": {"message":"nein"}}).to_string(),
             "data: {\"result\":{\"tools\":[]}}\n".to_string(),
@@ -736,7 +735,7 @@ mod proxy_tests {
             assert_eq!(
                 mit_eigenen_werkzeugen(&m, koerper.clone()),
                 koerper,
-                "unveraendert durchlassen"
+                "pass through unchanged"
             );
         }
     }

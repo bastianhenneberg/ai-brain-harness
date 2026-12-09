@@ -67,7 +67,7 @@ pub fn connect(args: &[String]) -> Result<(), String> {
                 i += 1;
                 device_name = Some(
                     args.get(i)
-                        .ok_or_else(|| "--name braucht einen Wert.".to_string())?
+                        .ok_or_else(|| "--name needs a value.".to_string())?
                         .clone(),
                 );
             }
@@ -75,7 +75,7 @@ pub fn connect(args: &[String]) -> Result<(), String> {
             "--no-claude-config" => configure_claude = false,
             "--kein-browser" => browser = false,
             other if other.starts_with("--") => {
-                return Err(format!("Unbekannte Option: {other}"));
+                return Err(format!("Unknown option: {other}"));
             }
             other => domain = Some(other.to_string()),
         }
@@ -101,22 +101,22 @@ pub fn connect(args: &[String]) -> Result<(), String> {
             let z = "\n           ";
 
             return Err([
-                "Dieser Rechner ist bereits verbunden.".to_string(),
-                format!("{z}Instanz : {}", vorhanden.base_url),
-                format!("{z}Gerät   : {}", vorhanden.device_name),
+                "This machine is connected already.".to_string(),
+                format!("{z}Instance : {}", vorhanden.base_url),
+                format!("{z}Device   : {}", vorhanden.device_name),
                 z.to_string(),
-                format!("{z}Für ein Update genügt es, das Programm zu ersetzen — die Verbindung"),
-                format!("{z}bleibt bestehen. Weiter geht es mit:"),
+                format!("{z}For an update, replacing the program is enough — the connection"),
+                format!("{z}stays. Carry on with:"),
                 z.to_string(),
                 format!("{z}  ai-brain-harness status"),
                 format!("{z}  ai-brain-harness sync --apply"),
                 z.to_string(),
-                format!("{z}Soll wirklich ein ZWEITER Gerätezugang entstehen (etwa für ein"),
-                format!("{z}zweites Konto auf dieser Maschine), dann ausdrücklich:"),
+                format!("{z}If you really want a SECOND device access (say for a second"),
+                format!("{z}account on this machine), ask for it explicitly:"),
                 z.to_string(),
-                format!("{z}  ai-brain-harness connect --neu"),
+                format!("{z}  ai-brain-harness connect --new"),
                 z.to_string(),
-                format!("{z}Bestehende Verbindung ersetzen: erst disconnect, dann connect."),
+                format!("{z}To replace the connection: disconnect first, then connect."),
             ]
             .concat());
         }
@@ -128,20 +128,20 @@ pub fn connect(args: &[String]) -> Result<(), String> {
     let domain = match domain {
         Some(d) => d,
         None => gemerkte_instanz().ok_or_else(|| {
-            "Welche Instanz? Beispiel:\n  ai-brain-harness connect brain.example.com\n\n             Kam das Programm von einer Instanz, steht ihre Adresse in\n             ~/.config/ai-brain-harness/instanz — dort ist sie offenbar nicht."
+            "Which instance? Example:\n  ai-brain-harness connect brain.example.com\n\n             If the program came from an instance, its address is in\n             ~/.config/ai-brain-harness/instanz — it is not there."
                 .to_string()
         })?,
     };
 
     let base_url = discovery::normalize_domain(&domain);
 
-    println!("Frage {base_url} …");
+    println!("Asking {base_url} …");
     let instance = discovery::fetch(&base_url)?;
 
     let client_id = instance.oauth.companion_client_id.clone().ok_or_else(|| {
         format!(
-            "{} kennt noch keinen CLI-Zugang.\n\
-             Auf der Instanz einmalig ausführen:  php artisan mcp:companion-client",
+            "{} has no CLI access yet.\n\
+             Run this once on the instance:  php artisan mcp:companion-client",
             instance.name
         )
     })?;
@@ -170,23 +170,23 @@ pub fn connect(args: &[String]) -> Result<(), String> {
     // zu bauen hiesse, jemanden auf ein Fenster warten zu lassen, das nicht
     // kommt — während die Angabe, die er braucht, ungelesen vor ihm steht.
     println!();
-    println!("  Dein Code:  {}", device.user_code);
+    println!("  Your code:  {}", device.user_code);
     println!();
-    println!("  Bestätige ihn unter:");
+    println!("  Confirm it at:");
     println!("  {adresse}");
 
     if browser && browser_sinnvoll() {
         if ai_brain_plattform::oeffnen::jetzt(adresse) {
             println!();
-            println!("  (Browser geöffnet — kommt keiner, nimm die Adresse von oben.)");
+            println!("  (Browser opened — if none shows up, use the address above.)");
         } else {
             println!();
-            println!("  (Browser liess sich nicht öffnen — nimm die Adresse von oben.)");
+            println!("  (Could not open a browser — use the address above.)");
         }
     }
 
     println!();
-    print!("Warte auf die Bestätigung ");
+    print!("Waiting for the confirmation ");
     let _ = std::io::stdout().flush();
 
     let access_token = poll_for_token(
@@ -198,7 +198,7 @@ pub fn connect(args: &[String]) -> Result<(), String> {
     )?;
 
     println!();
-    println!("Bestätigt. Richte den Gerätezugang ein …");
+    println!("Confirmed. Setting up the device access …");
 
     let provisioned = provision(
         &instance.companion.provision_endpoint,
@@ -221,16 +221,16 @@ pub fn connect(args: &[String]) -> Result<(), String> {
     let stored = config::save(&connection)?;
 
     println!();
-    println!("Fertig.");
-    println!("  Gerät          : {}", connection.device_name);
-    println!("  Zugerechnet an : {}", connection.owner);
-    println!("  Hinterlegt in  : {}", stored.display());
+    println!("Done.");
+    println!("  Device         : {}", connection.device_name);
+    println!("  Belongs to     : {}", connection.owner);
+    println!("  Stored in      : {}", stored.display());
 
     if configure_claude {
         match config::write_claude_config() {
             Ok(path) => {
                 println!(
-                    "  Claude Code    : Eintrag „ai-brain“ in {}",
+                    "  Claude Code    : entry \"ai-brain\" in {}",
                     path.display()
                 );
 
@@ -240,27 +240,25 @@ pub fn connect(args: &[String]) -> Result<(), String> {
                 match config::write_codex_config() {
                     Ok(Some(stand)) => println!("  Codex          : {}", stand.wort()),
                     Ok(None) => {}
-                    Err(err) => eprintln!("  Codex          : nicht eingetragen ({err})"),
+                    Err(err) => eprintln!("  Codex          : not registered ({err})"),
                 }
 
                 println!();
-                println!("Starte deine Werkzeuge neu, dann stehen die Befehle bereit.");
+                println!("Restart your tools, then the commands are there.");
             }
             Err(err) => {
                 // Kein Abbruch: die Kopplung ist gelungen und gespeichert. Nur
                 // der bequeme Teil hat gehakt — das darf den Nutzer nicht um
                 // das Ergebnis bringen.
                 eprintln!();
-                eprintln!("Hinweis: Claude-Code-Konfiguration nicht angepasst ({err}).");
-                eprintln!(
-                    "Trag den MCP-Server „ai-brain“ von Hand ein, Befehl: ai-brain-harness mcp"
-                );
+                eprintln!("Note: Claude Code configuration not changed ({err}).");
+                eprintln!("Add the MCP server \"ai-brain\" by hand, command: ai-brain-harness mcp");
             }
         }
     }
 
     println!();
-    println!("Widerrufen kannst du das Gerät jederzeit unter:");
+    println!("You can revoke the device at any time at:");
     println!("  {}", instance.companion.devices_url);
 
     Ok(())
@@ -291,9 +289,9 @@ fn request_device_code(
         .timeout(std::time::Duration::from_secs(30))
         .set("Accept", "application/json")
         .send_form(&[("client_id", client_id), ("scope", scope)])
-        .map_err(|e| format!("Kopplung lässt sich nicht starten: {}", describe(e)))?
+        .map_err(|e| format!("Cannot start pairing: {}", describe(e)))?
         .into_json()
-        .map_err(|e| format!("Antwort auf die Kopplungsanfrage ist unlesbar: {e}"))
+        .map_err(|e| format!("The answer to the pairing request cannot be read: {e}"))
 }
 
 fn poll_for_token(
@@ -308,7 +306,7 @@ fn poll_for_token(
 
     loop {
         if Instant::now() >= deadline {
-            return Err("Der Code ist abgelaufen. Starte die Kopplung noch einmal.".to_string());
+            return Err("The code has expired. Start the pairing again.".to_string());
         }
 
         sleep(wait);
@@ -328,7 +326,7 @@ fn poll_for_token(
             Ok(response) => {
                 let token: TokenResponse = response
                     .into_json()
-                    .map_err(|e| format!("Token-Antwort ist unlesbar: {e}"))?;
+                    .map_err(|e| format!("The token answer cannot be read: {e}"))?;
 
                 return Ok(token.access_token);
             }
@@ -339,10 +337,7 @@ fn poll_for_token(
                 let text = response.into_string().unwrap_or_default();
                 let err: OAuthError = serde_json::from_str(&text).map_err(|_| {
                     let anfang: String = text.chars().take(200).collect();
-                    format!(
-                        "Fehlerantwort (HTTP {code}) ist kein JSON: {}",
-                        anfang.trim()
-                    )
+                    format!("Error answer (HTTP {code}) is not JSON: {}", anfang.trim())
                 })?;
 
                 match err.error.as_str() {
@@ -355,21 +350,19 @@ fn poll_for_token(
                         continue;
                     }
                     "access_denied" => {
-                        return Err("Die Kopplung wurde im Browser abgelehnt.".to_string());
+                        return Err("The pairing was declined in the browser.".to_string());
                     }
                     "expired_token" => {
-                        return Err(
-                            "Der Code ist abgelaufen. Starte die Kopplung noch einmal.".to_string()
-                        );
+                        return Err("The code has expired. Start the pairing again.".to_string());
                     }
                     other => {
                         let detail = err.error_description.unwrap_or_default();
-                        return Err(format!("Kopplung fehlgeschlagen ({other}). {detail}"));
+                        return Err(format!("Pairing failed ({other}). {detail}"));
                     }
                 }
             }
             Err(transport) => {
-                return Err(format!("Verbindung zur Instanz verloren: {transport}"));
+                return Err(format!("Lost the connection to the instance: {transport}"));
             }
         }
     }
@@ -388,9 +381,9 @@ fn provision(
             "device_name": device_name,
             "platform": platform_label(),
         }))
-        .map_err(|e| format!("Gerätezugang konnte nicht angelegt werden: {}", describe(e)))?
+        .map_err(|e| format!("Could not create the device access: {}", describe(e)))?
         .into_json()
-        .map_err(|e| format!("Antwort der Provisionierung ist unlesbar: {e}"))
+        .map_err(|e| format!("The provisioning answer cannot be read: {e}"))
 }
 
 /// Die Adresse, die das Installationsskript der Instanz hinterlassen hat.

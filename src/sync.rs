@@ -89,12 +89,8 @@ fn default_encoding() -> String {
 impl ItemFile {
     fn bytes(&self) -> Result<Vec<u8>, String> {
         match self.encoding.as_str() {
-            "base64" => decode_base64(&self.content).ok_or_else(|| {
-                format!(
-                    "{} ist als base64 gekennzeichnet, laesst sich aber nicht dekodieren",
-                    self.path
-                )
-            }),
+            "base64" => decode_base64(&self.content)
+                .ok_or_else(|| format!("{} is marked as base64, but cannot be decoded", self.path)),
             _ => Ok(self.content.as_bytes().to_vec()),
         }
     }
@@ -219,11 +215,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 i += 1;
                 only = Some(
                     args.get(i)
-                        .ok_or_else(|| "--only braucht einen Namen.".to_string())?
+                        .ok_or_else(|| "--only needs a name.".to_string())?
                         .clone(),
                 );
             }
-            other => return Err(format!("Unbekannte Option: {other}")),
+            other => return Err(format!("Unknown option: {other}")),
         }
         i += 1;
     }
@@ -254,7 +250,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         // Rechner lahmlegen (erlebt mit Item 189).
         if item.slug.trim().is_empty() {
             eprintln!(
-                "Uebersprungen: ein Eintrag vom Typ {} hat keinen Namen — auf der Instanz nachtragen.",
+                "Skipped: an entry of type {} has no name — add it on the instance.",
                 item.kind
             );
             continue;
@@ -306,7 +302,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 // Laesst sich der Eintrag nicht holen, ist das kein Grund den
                 // ganzen Lauf abzubrechen. Im Zweifel gilt: nicht anfassen.
                 Err(err) => {
-                    eprintln!("Konnte {}/{} nicht pruefen: {err}", item.kind, item.slug);
+                    eprintln!("Could not check {}/{}: {err}", item.kind, item.slug);
                     Verdict::Fremd
                 }
             },
@@ -344,10 +340,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                             // einen Konflikt melden, den jemand ansieht, als
                             // ungeprueft zu uebernehmen.
                             Err(err) => {
-                                eprintln!(
-                                    "Konnte {}/{} nicht pruefen: {err}",
-                                    item.kind, item.slug
-                                );
+                                eprintln!("Could not check {}/{}: {err}", item.kind, item.slug);
                                 Verdict::Konflikt
                             }
                         }
@@ -389,7 +382,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         match crate::select::ausdruecklich_gewaehlt(&connection, &token) {
             Ok(liste) => Some(liste),
             Err(err) => {
-                eprintln!("Auswahl dieses Rechners nicht abrufbar — MCP-Server bleiben unangetastet: {err}");
+                eprintln!("Cannot fetch this machine's choice — MCP servers stay untouched: {err}");
                 None
             }
         }
@@ -428,7 +421,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }) {
             Ok(d) => d,
             Err(err) => {
-                eprintln!("Uebersprungen: {err}");
+                eprintln!("Skipped: {err}");
                 mcp_fehlgeschlagen += 1;
                 continue;
             }
@@ -550,7 +543,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     weg.push((ort.clone(), pfad));
                 } else {
                     println!();
-                    println!("Nicht mehr ausgewaehlt, aber hier geaendert — bleibt liegen: {key} in {ort}");
+                    println!("No longer chosen, but changed here — stays: {key} in {ort}");
                 }
             }
 
@@ -595,16 +588,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
             ueberzaehlig.push((key.clone(), verzeichnis));
         } else {
             println!();
-            println!("Nicht mehr ausgewaehlt, aber hier geaendert — bleibt liegen: {key}");
+            println!("No longer chosen, but changed here — stays: {key}");
         }
     }
 
     if !ueberzaehlig.is_empty() {
         println!();
-        println!("Nicht mehr ausgewaehlt ({})", ueberzaehlig.len());
+        println!("No longer chosen ({})", ueberzaehlig.len());
 
         if !aufraeumen {
-            println!("  bleibt liegen — mit --aufraeumen entfernen");
+            println!("  stays — remove with --prune");
         }
 
         for (key, _) in ueberzaehlig.iter().take(20) {
@@ -616,10 +609,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
     if mcp_weg > 0 {
         println!();
-        println!("MCP-Server nicht mehr ausgewaehlt ({mcp_weg} Eintrag/Eintraege)");
+        println!("MCP servers no longer chosen ({mcp_weg} entry/entries)");
 
         if !aufraeumen {
-            println!("  bleibt eingetragen — mit --aufraeumen austragen");
+            println!("  stays registered — unregister with --prune");
         }
 
         for (key, weg) in &mcp_ueberzaehlig {
@@ -653,13 +646,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
 
         if etwas_zu_tun {
             println!();
-            apply = crate::frage::ja_nein("Anwenden?", false)?;
+            apply = crate::frage::ja_nein("Apply?", false)?;
         }
     }
 
     if !apply {
         println!();
-        println!("Nichts geschrieben. Zum Anwenden:  ai-brain-harness sync --apply");
+        println!("Nothing written. To apply:  ai-brain-harness sync --apply");
         return Ok(());
     }
 
@@ -690,7 +683,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             // restlichen 160 verhindern. Genau das ist passiert: skill/kami
             // antwortete mit 500, und der Lauf endete mittendrin.
             Err(err) => {
-                eprintln!("Uebersprungen: {err}");
+                eprintln!("Skipped: {err}");
                 fehlgeschlagen += 1;
                 continue;
             }
@@ -719,7 +712,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
 
             copy_directory(target, &backup)?;
-            println!("  Lokale Fassung gesichert: {}", backup.display());
+            println!("  Local version backed up: {}", backup.display());
         }
 
         write_item(target, &detail)?;
@@ -810,10 +803,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     geschrieben += 1;
                 }
                 Err(err) => {
-                    eprintln!(
-                        "Uebersprungen: mcp/{} in {}: {err}",
-                        plan.item.slug, ort.ort
-                    );
+                    eprintln!("Skipped: mcp/{} in {}: {err}", plan.item.slug, ort.ort);
                     fehlgeschlagen += 1;
                 }
             }
@@ -831,7 +821,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         println!();
         aufraeumen = crate::frage::ja_nein(
             &format!(
-                "{} nicht mehr ausgewaehlte Eintraege entfernen?",
+                "Remove {} entries that are no longer chosen?",
                 ueberzaehlig.len() + mcp_weg
             ),
             false,
@@ -841,7 +831,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if aufraeumen {
         for (key, verzeichnis) in &ueberzaehlig {
             fs::remove_dir_all(verzeichnis)
-                .map_err(|e| format!("{} nicht entfernbar: {e}", verzeichnis.display()))?;
+                .map_err(|e| format!("cannot remove {}: {e}", verzeichnis.display()))?;
 
             state.items.remove(key);
             entfernt += 1;
@@ -865,7 +855,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         entfernt += 1;
                     }
                     Err(err) => {
-                        eprintln!("{key} in {ort} nicht austragbar: {err}");
+                        eprintln!("cannot unregister {key} in {ort}: {err}");
                         alle_weg = false;
                     }
                 }
@@ -888,21 +878,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
     save_state(&state)?;
 
     println!();
-    println!("{geschrieben} geschrieben.");
+    println!("{geschrieben} written.");
 
     if entfernt > 0 {
-        println!("{entfernt} entfernt.");
+        println!("{entfernt} removed.");
     }
 
     if fehlgeschlagen > 0 {
-        println!("{fehlgeschlagen} nicht abrufbar — siehe Meldungen oben.");
+        println!("{fehlgeschlagen} could not be fetched — see the messages above.");
     }
 
     if uebersprungen > 0 {
         println!(
-            "{uebersprungen} übersprungen, weil hier Änderungen liegen. Am Terminal wird je \
-             Eintrag gefragt; --force überschreibt sie alle. Die hiesige Fassung wird dabei \
-             gesichert."
+            "{uebersprungen} skipped, because they were changed here. At a terminal you are asked \
+             for each entry; --force overwrites them all. The local version is backed up \
+             first."
         );
     }
 
@@ -921,8 +911,8 @@ fn entscheiden(
     detail: &ItemDetail,
 ) -> Result<bool, String> {
     let lage = match verdict {
-        Verdict::Konflikt => "hier UND auf der Instanz geaendert",
-        _ => "liegt hier, stammt aber nicht vom ai-brain-harness",
+        Verdict::Konflikt => "changed here AND on the instance",
+        _ => "is here, but did not come from ai-brain-harness",
     };
 
     println!();
@@ -930,19 +920,19 @@ fn entscheiden(
 
     loop {
         match crate::frage::auswahl(
-            "Was damit tun?",
+            "What to do with it?",
             &[
-                ('b', "behalten — die hiesige Fassung bleibt"),
+                ('k', "keep — the local version stays"),
                 (
-                    'u',
-                    "ueberschreiben — die Fassung der Instanz gilt (hiesige wird gesichert)",
+                    'o',
+                    "overwrite — the instance's version wins (the local one is backed up)",
                 ),
-                ('d', "Unterschied ansehen"),
+                ('d', "show the difference"),
             ],
-            'b',
+            'k',
         )? {
-            'b' => return Ok(false),
-            'u' => return Ok(true),
+            'k' => return Ok(false),
+            'o' => return Ok(true),
             _ => unterschied_zeigen(target, detail)?,
         }
     }
@@ -968,24 +958,24 @@ fn unterschied_zeigen(target: &Path, detail: &ItemDetail) -> Result<(), String> 
         let dort = datei.bytes()?;
 
         if !hier.exists() {
-            println!("  nur auf der Instanz: {}", datei.path);
+            println!("  only on the instance: {}", datei.path);
             abweichend += 1;
             continue;
         }
 
-        let lokal = fs::read(&hier).map_err(|e| format!("{} nicht lesbar: {e}", hier.display()))?;
+        let lokal = fs::read(&hier).map_err(|e| format!("cannot read {}: {e}", hier.display()))?;
 
         if lokal == dort {
             continue;
         }
 
         abweichend += 1;
-        println!("  verschieden: {}", datei.path);
+        println!("  different: {}", datei.path);
 
         // Binärdateien nicht auf den Schirm kippen — Größe sagt hier mehr.
         match (String::from_utf8(lokal.clone()), String::from_utf8(dort)) {
             (Ok(a), Ok(b)) => zeilen_gegenueberstellen(&a, &b),
-            _ => println!("      (keine Textdatei, {} Bytes hier)", lokal.len()),
+            _ => println!("      (not a text file, {} bytes here)", lokal.len()),
         }
     }
 
@@ -997,13 +987,13 @@ fn unterschied_zeigen(target: &Path, detail: &ItemDetail) -> Result<(), String> 
 
     for (pfad, _) in hiesige {
         if !bekannt.contains(&pfad) {
-            println!("  nur hier: {pfad}");
+            println!("  only here: {pfad}");
             abweichend += 1;
         }
     }
 
     if abweichend == 0 {
-        println!("  Kein Unterschied in den Dateien.");
+        println!("  No difference in the files.");
     }
 
     println!();
@@ -1026,7 +1016,7 @@ fn zeilen_gegenueberstellen(hier: &str, dort: &str) {
         }
 
         if gezeigt == 0 {
-            println!("      abweichende Zeilen  (- hier  /  + Instanz):");
+            println!("      differing lines  (- here  /  + instance):");
         }
 
         println!("      {:>5} - {}", i + 1, kuerzen(x));
@@ -1035,7 +1025,7 @@ fn zeilen_gegenueberstellen(hier: &str, dort: &str) {
         gezeigt += 1;
 
         if gezeigt >= 8 {
-            println!("      … weitere nicht gezeigt");
+            println!("      … more not shown");
             break;
         }
     }
@@ -1043,7 +1033,11 @@ fn zeilen_gegenueberstellen(hier: &str, dort: &str) {
     // Wurde oben etwas eingefügt, verschiebt sich alles danach und erscheint
     // als abweichend. Die Zeilenzahlen machen das erkennbar, statt einen
     // falschen Eindruck zu hinterlassen.
-    println!("      Zeilen gesamt: hier {}, Instanz {}", a.len(), b.len());
+    println!(
+        "      lines in total: here {}, instance {}",
+        a.len(),
+        b.len()
+    );
 }
 
 fn kuerzen(zeile: &str) -> String {
@@ -1079,13 +1073,12 @@ fn mcp_sicherung_ablegen(slug: &str, wert: &serde_json::Value) -> Result<(), Str
 
     if let Some(eltern) = ziel.parent() {
         fs::create_dir_all(eltern)
-            .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", eltern.display()))?;
+            .map_err(|e| format!("cannot create {}: {e}", eltern.display()))?;
     }
 
     let json = serde_json::to_string_pretty(wert).unwrap_or_default();
-    fs::write(&ziel, json)
-        .map_err(|e| format!("{} lässt sich nicht schreiben: {e}", ziel.display()))?;
-    println!("  Bisherige Codex-Angabe gesichert: {}", ziel.display());
+    fs::write(&ziel, json).map_err(|e| format!("cannot write {}: {e}", ziel.display()))?;
+    println!("  Previous Codex entry backed up: {}", ziel.display());
 
     Ok(())
 }
@@ -1094,38 +1087,38 @@ fn mcp_sicherung_ablegen(slug: &str, wert: &serde_json::Value) -> Result<(), Str
 fn entscheiden_mcp(plan: &McpPlan, strittig: &[&McpOrt]) -> Result<bool, String> {
     println!();
     println!(
-        "mcp {} — steht an {} Ort(en) anders, als die Instanz ihn vorsieht",
+        "mcp {} — differs in {} place(s) from what the instance intends",
         plan.item.slug,
         strittig.len()
     );
 
     loop {
         match crate::frage::auswahl(
-            "Was damit tun?",
+            "What to do with it?",
             &[
-                ('b', "behalten — die hiesigen Eintraege bleiben"),
+                ('k', "keep — the local entries stay"),
                 (
-                    'u',
-                    "ueberschreiben — die Fassung der Instanz gilt (vorher gesichert)",
+                    'o',
+                    "overwrite — the instance's version wins (backed up first)",
                 ),
-                ('d', "Unterschied ansehen"),
+                ('d', "show the difference"),
             ],
-            'b',
+            'k',
         )? {
-            'b' => return Ok(false),
-            'u' => return Ok(true),
+            'k' => return Ok(false),
+            'o' => return Ok(true),
             _ => {
                 for ort in strittig {
                     println!();
                     println!("  {}", ort.ort);
                     println!(
-                        "    hier    : {}",
+                        "    here     : {}",
                         ort.vorhanden
                             .as_ref()
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "—".to_string())
                     );
-                    println!("    Instanz : {}", ort.gewuenscht);
+                    println!("    instance : {}", ort.gewuenscht);
                 }
                 println!();
             }
@@ -1142,15 +1135,15 @@ fn report_mcp(plan: &[McpPlan], nicht_gewaehlt: &[ManifestItem]) {
                 .filter(|o| o.lage != Lage::Unveraendert)
                 .map(move |o| {
                     let lage = match o.lage {
-                        Lage::Neu => "neu",
-                        Lage::Aktualisiert => "aktualisiert",
-                        Lage::LokalGeaendert => "hier geändert — bleibt",
-                        Lage::Konflikt => "Konflikt — ohne --force nicht angefasst",
+                        Lage::Neu => "new",
+                        Lage::Aktualisiert => "updated",
+                        Lage::LokalGeaendert => "changed here — stays",
+                        Lage::Konflikt => "conflict — not touched without --force",
                         Lage::Fremd => {
-                            "fremder Eintrag gleichen Namens — ohne --force nicht angefasst"
+                            "foreign entry with the same name — not touched without --force"
                         }
-                        Lage::Uebernommen => "stand schon richtig da",
-                        Lage::Unveraendert => "unverändert",
+                        Lage::Uebernommen => "was right already",
+                        Lage::Unveraendert => "unchanged",
                     };
                     (format!("{} in {}", p.item.slug, o.ort), lage)
                 })
@@ -1159,7 +1152,7 @@ fn report_mcp(plan: &[McpPlan], nicht_gewaehlt: &[ManifestItem]) {
 
     if !zeilen.is_empty() {
         println!();
-        println!("MCP-Server ({})", zeilen.len());
+        println!("MCP servers ({})", zeilen.len());
 
         for (wo, lage) in &zeilen {
             println!("  - {wo}: {lage}");
@@ -1178,16 +1171,16 @@ fn report_mcp(plan: &[McpPlan], nicht_gewaehlt: &[ManifestItem]) {
 
     if unveraendert > 0 {
         println!();
-        println!("MCP-Server unverändert: {unveraendert} Eintrag/Einträge");
+        println!("MCP servers unchanged: {unveraendert} entry/entries");
     }
 
     if !nicht_gewaehlt.is_empty() {
         println!();
         println!(
-            "MCP-Server nicht einzeln gewählt ({})",
+            "MCP servers not chosen one by one ({})",
             nicht_gewaehlt.len()
         );
-        println!("  werden nicht eingetragen — MCP-Server nur über `select`, nie über „alles“");
+        println!("  not registered — MCP servers only through `select`, never through \"all\"");
 
         for item in nicht_gewaehlt.iter().take(20) {
             println!("  - {}", item.name);
@@ -1216,36 +1209,36 @@ fn report(plan: &[(ManifestItem, Verdict, PathBuf)]) {
         }
 
         if treffer.len() > 20 {
-            println!("  … und {} weitere", treffer.len() - 20);
+            println!("  … and {} more", treffer.len() - 20);
         }
     };
 
-    zeige(&Verdict::Neu, "Neu", "");
-    zeige(&Verdict::Aktualisiert, "Aktualisiert", "");
+    zeige(&Verdict::Neu, "New", "");
+    zeige(&Verdict::Aktualisiert, "Updated", "");
     zeige(
         &Verdict::Konflikt,
-        "Konflikt",
-        "hier UND dort geändert — wird ohne --force nicht angefasst",
+        "Conflict",
+        "changed here AND there — not touched without --force",
     );
     zeige(
         &Verdict::Uebernommen,
-        "Lag schon richtig hier",
-        "inhaltlich identisch — ab jetzt bekannt, nichts geschrieben",
+        "Was right here already",
+        "same content — known from now on, nothing written",
     );
     zeige(
         &Verdict::Fremd,
-        "Liegt hier in anderer Fassung",
-        "wird ohne --force nicht angefasst",
+        "Is here in another version",
+        "not touched without --force",
     );
     zeige(
         &Verdict::LokalGeaendert,
-        "Lokal geändert",
-        "bleibt so, die Instanz hat sich nicht bewegt",
+        "Changed locally",
+        "stays as it is, the instance has not moved",
     );
     zeige(
         &Verdict::KeinDateibestand,
-        "Nicht als Datei ablegbar",
-        "Hooks sind Befehle in der settings.json — die richtet die CLI nicht selbst ein",
+        "Cannot be stored as a file",
+        "hooks are commands in settings.json — the CLI does not set them up itself",
     );
 
     let unveraendert = plan
@@ -1255,7 +1248,7 @@ fn report(plan: &[(ManifestItem, Verdict, PathBuf)]) {
 
     if unveraendert > 0 {
         println!();
-        println!("Unverändert: {unveraendert}");
+        println!("Unchanged: {unveraendert}");
     }
 }
 
@@ -1271,7 +1264,7 @@ fn fetch_item_ueber(
 ) -> Result<ItemDetail, String> {
     let wert = fetch_bundle_roh(connection, token, kind, slug)?;
 
-    serde_json::from_value(wert).map_err(|e| format!("{kind}/{slug} ist unlesbar: {e}"))
+    serde_json::from_value(wert).map_err(|e| format!("{kind}/{slug} cannot be read: {e}"))
 }
 
 /// Das Bundle eines Eintrags, ungedeutet — MCP-Server lesen es anders als
@@ -1317,7 +1310,7 @@ fn fetch_manifest(connection: &Connection, token: &str) -> Result<Manifest, Stri
         serde_json::json!({}),
     )?;
 
-    serde_json::from_value(wert).map_err(|e| format!("Manifest über MCP ist unlesbar: {e}"))
+    serde_json::from_value(wert).map_err(|e| format!("The manifest from MCP cannot be read: {e}"))
 }
 
 fn write_item(target: &Path, detail: &ItemDetail) -> Result<(), String> {
@@ -1327,36 +1320,35 @@ fn write_item(target: &Path, detail: &ItemDetail) -> Result<(), String> {
         // sondern der klassische Weg, ueber eine Synchronisation fremde Dateien
         // zu ueberschreiben.
         if file.path.contains("..") || file.path.starts_with('/') {
-            return Err(format!("Verdaechtiger Pfad abgelehnt: {}", file.path));
+            return Err(format!("Suspicious path refused: {}", file.path));
         }
 
         let full = target.join(&file.path);
 
         if let Some(parent) = full.parent() {
             fs::create_dir_all(parent)
-                .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", parent.display()))?;
+                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
         }
 
         fs::write(&full, file.bytes()?)
-            .map_err(|e| format!("{} lässt sich nicht schreiben: {e}", full.display()))?;
+            .map_err(|e| format!("cannot write {}: {e}", full.display()))?;
     }
 
     Ok(())
 }
 
 fn copy_directory(from: &Path, to: &Path) -> Result<(), String> {
-    fs::create_dir_all(to)
-        .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", to.display()))?;
+    fs::create_dir_all(to).map_err(|e| format!("cannot create {}: {e}", to.display()))?;
 
-    for entry in fs::read_dir(from).map_err(|e| format!("{} nicht lesbar: {e}", from.display()))? {
-        let entry = entry.map_err(|e| format!("Eintrag nicht lesbar: {e}"))?;
+    for entry in fs::read_dir(from).map_err(|e| format!("cannot read {}: {e}", from.display()))? {
+        let entry = entry.map_err(|e| format!("cannot read an entry: {e}"))?;
         let ziel = to.join(entry.file_name());
 
         if entry.path().is_dir() {
             copy_directory(&entry.path(), &ziel)?;
         } else {
             fs::copy(entry.path(), &ziel)
-                .map_err(|e| format!("{} nicht kopierbar: {e}", entry.path().display()))?;
+                .map_err(|e| format!("cannot copy {}: {e}", entry.path().display()))?;
         }
     }
 
@@ -1378,7 +1370,7 @@ fn files_match(target: &Path, detail: &ItemDetail) -> Result<bool, String> {
         }
 
         let vorhanden =
-            fs::read(&full).map_err(|e| format!("{} nicht lesbar: {e}", full.display()))?;
+            fs::read(&full).map_err(|e| format!("cannot read {}: {e}", full.display()))?;
 
         if vorhanden != file.bytes()? {
             return Ok(false);
@@ -1413,8 +1405,8 @@ fn sammle(wurzel: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result
         return Ok(());
     }
 
-    for entry in fs::read_dir(dir).map_err(|e| format!("{} nicht lesbar: {e}", dir.display()))? {
-        let entry = entry.map_err(|e| format!("Eintrag nicht lesbar: {e}"))?;
+    for entry in fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| format!("cannot read an entry: {e}"))?;
         let pfad = entry.path();
 
         if pfad.is_dir() {
@@ -1424,12 +1416,11 @@ fn sammle(wurzel: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result
 
         let relativ = pfad
             .strip_prefix(wurzel)
-            .map_err(|_| "Pfad ausserhalb des Verzeichnisses".to_string())?
+            .map_err(|_| "path outside the directory".to_string())?
             .to_string_lossy()
             .to_string();
 
-        let inhalt =
-            fs::read(&pfad).map_err(|e| format!("{} nicht lesbar: {e}", pfad.display()))?;
+        let inhalt = fs::read(&pfad).map_err(|e| format!("cannot read {}: {e}", pfad.display()))?;
 
         out.push((relativ, inhalt));
     }
@@ -1462,9 +1453,9 @@ fn load_state() -> Result<SyncState, String> {
     }
 
     let raw =
-        fs::read_to_string(&path).map_err(|e| format!("{} nicht lesbar: {e}", path.display()))?;
+        fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
-    serde_json::from_str(&raw).map_err(|e| format!("{} ist beschädigt: {e}", path.display()))
+    serde_json::from_str(&raw).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
 
 fn save_state(state: &SyncState) -> Result<(), String> {
@@ -1472,14 +1463,13 @@ fn save_state(state: &SyncState) -> Result<(), String> {
 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", parent.display()))?;
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
 
-    let json = serde_json::to_string_pretty(state)
-        .map_err(|e| format!("Zustand nicht schreibbar: {e}"))?;
+    let json =
+        serde_json::to_string_pretty(state).map_err(|e| format!("cannot write the state: {e}"))?;
 
-    fs::write(&path, json)
-        .map_err(|e| format!("{} lässt sich nicht schreiben: {e}", path.display()))
+    fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 // ---------------------------------------------------------------- geben ----
@@ -1500,19 +1490,18 @@ pub fn publish(args: &[String]) -> Result<(), String> {
                 i += 1;
                 grund = Some(
                     args.get(i)
-                        .ok_or_else(|| "--grund braucht einen Text.".to_string())?
+                        .ok_or_else(|| "--reason needs a text.".to_string())?
                         .clone(),
                 );
             }
-            other if other.starts_with("--") => return Err(format!("Unbekannte Option: {other}")),
+            other if other.starts_with("--") => return Err(format!("Unknown option: {other}")),
             other => name = Some(other.to_string()),
         }
         i += 1;
     }
 
-    let name = name.ok_or_else(|| {
-        "Welcher Eintrag? Beispiel:\n  ai-brain-harness publish mein-skill".to_string()
-    })?;
+    let name = name
+        .ok_or_else(|| "Which entry? Example:\n  ai-brain-harness publish my-skill".to_string())?;
 
     let connection = config::load()?;
     let claude = claude_dir()?;
@@ -1524,14 +1513,14 @@ pub fn publish(args: &[String]) -> Result<(), String> {
         ("agent", claude.join("agents").join(&name), "AGENTS.md")
     } else {
         return Err(format!(
-            "„{name}“ liegt weder unter ~/.claude/skills/ noch unter ~/.claude/agents/."
+            "\"{name}\" is neither in ~/.claude/skills/ nor in ~/.claude/agents/."
         ));
     };
 
     let hauptdatei = verzeichnis.join(haupt);
 
     let inhalt = fs::read_to_string(&hauptdatei)
-        .map_err(|e| format!("{} nicht lesbar: {e}", hauptdatei.display()))?;
+        .map_err(|e| format!("cannot read {}: {e}", hauptdatei.display()))?;
 
     let mut dateien: Vec<(String, Vec<u8>)> = Vec::new();
     sammle(&verzeichnis, &verzeichnis, &mut dateien)?;
@@ -1571,21 +1560,21 @@ pub fn publish(args: &[String]) -> Result<(), String> {
             "name": name,
             "content": inhalt,
             "files": anhang,
-            "change_reason": grund.unwrap_or_else(|| format!("Vom Rechner {} zurueckgegeben", connection.device_name)),
+            "change_reason": grund.unwrap_or_else(|| format!("Returned from machine {}", connection.device_name)),
         }),
     )?;
 
     let status = antwort
         .get("status")
         .and_then(|v| v.as_str())
-        .unwrap_or("uebertragen");
+        .unwrap_or("transferred");
 
     println!("{name} ({kind}) — {status}.");
-    println!("  {} Datei(en) uebertragen", anhang.len() + 1);
+    println!("  {} file(s) transferred", anhang.len() + 1);
 
     if !uebersprungen.is_empty() {
         println!();
-        println!("Nicht uebertragen, weil keine Textdateien:");
+        println!("Not transferred, because they are not text files:");
 
         for pfad in &uebersprungen {
             println!("  - {pfad}");
@@ -1594,7 +1583,7 @@ pub fn publish(args: &[String]) -> Result<(), String> {
 
     println!();
     println!(
-        "Im Repository sichtbar unter {}/command-center/repository",
+        "Visible in the repository at {}/command-center/repository",
         connection.base_url
     );
 

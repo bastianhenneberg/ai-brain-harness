@@ -26,7 +26,7 @@ impl std::fmt::Debug for Connection {
             .field("instance_name", &self.instance_name)
             .field("device_name", &self.device_name)
             .field("client_id", &self.client_id)
-            .field("client_secret", &"<geschwärzt>")
+            .field("client_secret", &"<redacted>")
             .field("token_endpoint", &self.token_endpoint)
             .field("mcp_url", &self.mcp_url)
             .field("scope", &self.scope)
@@ -44,7 +44,7 @@ pub fn heimat() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
-        .ok_or_else(|| "Weder HOME noch USERPROFILE ist gesetzt.".to_string())
+        .ok_or_else(|| "Neither HOME nor USERPROFILE is set.".to_string())
 }
 
 pub fn config_dir() -> Result<PathBuf, String> {
@@ -81,10 +81,10 @@ fn alter_config_dir() -> Result<PathBuf, String> {
     let neu = config_dir()?;
     let name = neu
         .file_name()
-        .ok_or_else(|| format!("{} hat keinen Namen.", neu.display()))?;
+        .ok_or_else(|| format!("{} has no name.", neu.display()))?;
 
     if name != "ai-brain-cli" {
-        return Err("Unerwarteter Name der Ablage.".to_string());
+        return Err("Unexpected name of the storage folder.".to_string());
     }
 
     Ok(neu.with_file_name("ai-brain-companion"))
@@ -118,18 +118,12 @@ pub fn uebernimm_alte_ablage() {
     }
 
     if let Err(e) = fs::create_dir_all(&neu) {
-        eprintln!(
-            "ai-brain-harness: {} lässt sich nicht anlegen ({e}).",
-            neu.display()
-        );
+        eprintln!("ai-brain-harness: cannot create {} ({e}).", neu.display());
         return;
     }
 
     let Ok(eintraege) = fs::read_dir(&alt) else {
-        eprintln!(
-            "ai-brain-harness: {} lässt sich nicht lesen.",
-            alt.display()
-        );
+        eprintln!("ai-brain-harness: cannot read {}.", alt.display());
         return;
     };
 
@@ -149,7 +143,7 @@ pub fn uebernimm_alte_ablage() {
             Err(e) => {
                 stehengeblieben += 1;
                 eprintln!(
-                    "ai-brain-harness: {} liess sich nicht übernehmen ({e}).",
+                    "ai-brain-harness: could not take over {} ({e}).",
                     eintrag.path().display()
                 );
             }
@@ -165,12 +159,12 @@ pub fn uebernimm_alte_ablage() {
     }
 
     eprintln!(
-        "ai-brain-harness: Ablage übernommen — {} Eintrag/Einträge aus {} nach {}{}",
+        "ai-brain-harness: storage taken over — {} entry/entries from {} to {}{}",
         geholt,
         alt.display(),
         neu.display(),
         if stehengeblieben > 0 {
-            format!(", {stehengeblieben} blieb(en) stehen")
+            format!(", {stehengeblieben} left behind")
         } else {
             String::new()
         }
@@ -192,36 +186,39 @@ pub fn geheim_schreiben(path: &Path, inhalt: &[u8]) -> Result<(), String> {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         optionen.mode(0o600);
         if let Some(ordner) = path.parent() {
-            fs::set_permissions(ordner, fs::Permissions::from_mode(0o700))
-                .map_err(|e| format!("{} lässt sich nicht eng stellen: {e}", ordner.display()))?;
+            fs::set_permissions(ordner, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                format!(
+                    "cannot restrict the permissions of {}: {e}",
+                    ordner.display()
+                )
+            })?;
         }
     }
 
     let mut datei = optionen
         .open(path)
-        .map_err(|e| format!("{} lässt sich nicht schreiben: {e}", path.display()))?;
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
 
     // Eine schon vorhandene Datei behält beim Öffnen ihre alten Rechte.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-            .map_err(|e| format!("{} lässt sich nicht eng stellen: {e}", path.display()))?;
+            .map_err(|e| format!("cannot restrict the permissions of {}: {e}", path.display()))?;
     }
 
     datei
         .write_all(inhalt)
-        .map_err(|e| format!("{} lässt sich nicht schreiben: {e}", path.display()))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 pub fn save(connection: &Connection) -> Result<PathBuf, String> {
     let dir = config_dir()?;
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", dir.display()))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
 
     let path = config_path()?;
     let json = serde_json::to_string_pretty(connection)
-        .map_err(|e| format!("Verbindung lässt sich nicht schreiben: {e}"))?;
+        .map_err(|e| format!("cannot write the connection: {e}"))?;
 
     // Die Datei enthält ein Client-Secret.
     geheim_schreiben(&path, json.as_bytes())?;
@@ -233,12 +230,12 @@ pub fn load() -> Result<Connection, String> {
     let path = config_path()?;
 
     let raw = fs::read_to_string(&path).map_err(|_| {
-        "Dieser Rechner ist noch nicht verbunden.\n\
-         Führe zuerst aus:  ai-brain-harness connect <domain>"
+        "This machine is not connected yet.\n\
+         Run this first:  ai-brain-harness connect <domain>"
             .to_string()
     })?;
 
-    serde_json::from_str(&raw).map_err(|e| format!("{} ist beschädigt: {e}", path.display()))
+    serde_json::from_str(&raw).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
 
 // `print_status` ist am 29.10.2026 nach `stand::text` gewandert: Die
@@ -250,16 +247,15 @@ pub fn disconnect() -> Result<(), String> {
     let path = config_path()?;
 
     if path.exists() {
-        fs::remove_file(&path)
-            .map_err(|e| format!("{} lässt sich nicht löschen: {e}", path.display()))?;
-        println!("Lokale Verbindung entfernt.");
+        fs::remove_file(&path).map_err(|e| format!("cannot delete {}: {e}", path.display()))?;
+        println!("Local connection removed.");
     } else {
-        println!("Es war keine Verbindung hinterlegt.");
+        println!("There was no stored connection.");
     }
 
     println!();
-    println!("Hinweis: Der Gerätezugang besteht auf der Instanz weiter.");
-    println!("Endgültig entziehen kannst du ihn unter „Meine Geräte“.");
+    println!("Note: the device access still exists on the instance.");
+    println!("You can revoke it for good under \"My devices\".");
 
     Ok(())
 }
@@ -359,28 +355,27 @@ pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), Strin
 
     let mut root: serde_json::Value = if path.exists() {
         let raw = fs::read_to_string(&path)
-            .map_err(|e| format!("{} lässt sich nicht lesen: {e}", path.display()))?;
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
         let backup = path.with_extension("json.vor-companion");
-        fs::write(&backup, &raw)
-            .map_err(|e| format!("Sicherung {} schlug fehl: {e}", backup.display()))?;
+        fs::write(&backup, &raw).map_err(|e| format!("backup {} failed: {e}", backup.display()))?;
 
         serde_json::from_str(&raw)
-            .map_err(|e| format!("{} enthält kein gültiges JSON: {e}", path.display()))?
+            .map_err(|e| format!("{} holds no valid JSON: {e}", path.display()))?
     } else {
         serde_json::json!({})
     };
 
-    let executable = std::env::current_exe()
-        .map_err(|e| format!("Eigener Programmpfad nicht ermittelbar: {e}"))?;
+    let executable =
+        std::env::current_exe().map_err(|e| format!("cannot find this program's own path: {e}"))?;
 
     let server = root
         .as_object_mut()
-        .ok_or_else(|| format!("{} ist kein JSON-Objekt.", path.display()))?
+        .ok_or_else(|| format!("{} is not a JSON object.", path.display()))?
         .entry("mcpServers")
         .or_insert_with(|| serde_json::json!({}))
         .as_object_mut()
-        .ok_or_else(|| "mcpServers ist kein JSON-Objekt.".to_string())?;
+        .ok_or_else(|| "mcpServers is not a JSON object.".to_string())?;
 
     let geraeumt = alte_eintraege_raeumen(server);
 
@@ -394,10 +389,9 @@ pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), Strin
     );
 
     let json = serde_json::to_string_pretty(&root)
-        .map_err(|e| format!("Konfiguration lässt sich nicht schreiben: {e}"))?;
+        .map_err(|e| format!("cannot write the configuration: {e}"))?;
 
-    fs::write(&path, json)
-        .map_err(|e| format!("{} lässt sich nicht schreiben: {e}", path.display()))?;
+    fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
 
     Ok((path, geraeumt))
 }
@@ -465,16 +459,16 @@ impl Eintragsstand {
     /// Ein ganzer Satz fuer die Zeile beim Schritt.
     pub fn wort(&self) -> String {
         match self {
-            Eintragsstand::Schon => "Eintrag „ai-brain“ stand schon drin".to_string(),
-            Eintragsstand::Angelegt => "Eintrag „ai-brain“ angelegt".to_string(),
+            Eintragsstand::Schon => "entry \"ai-brain\" was there already".to_string(),
+            Eintragsstand::Angelegt => "entry \"ai-brain\" added".to_string(),
             Eintragsstand::Erneuert => {
-                "Eintrag „ai-brain“ erneuert (zeigte vorher woanders hin)".to_string()
+                "entry \"ai-brain\" renewed (it pointed elsewhere before)".to_string()
             }
             Eintragsstand::Verschwunden => {
-                "geschrieben, aber nicht wiedergefunden — bitte nachsehen".to_string()
+                "written, but not found again — please check".to_string()
             }
             Eintragsstand::Ungeprueft(grund) => {
-                format!("Eintrag „ai-brain“ geschrieben, nicht nachgelesen ({grund})")
+                format!("entry \"ai-brain\" written, not read back ({grund})")
             }
         }
     }
@@ -482,11 +476,11 @@ impl Eintragsstand {
     /// Dasselbe in Kurzform, fuer eine Uebersichtszeile.
     pub fn kurz(&self) -> String {
         match self {
-            Eintragsstand::Schon => "schon drin".to_string(),
-            Eintragsstand::Angelegt => "eingetragen".to_string(),
-            Eintragsstand::Erneuert => "erneuert".to_string(),
-            Eintragsstand::Verschwunden => "geschrieben, aber nicht wiedergefunden".to_string(),
-            Eintragsstand::Ungeprueft(_) => "eingetragen (nicht nachgelesen)".to_string(),
+            Eintragsstand::Schon => "there already".to_string(),
+            Eintragsstand::Angelegt => "registered".to_string(),
+            Eintragsstand::Erneuert => "renewed".to_string(),
+            Eintragsstand::Verschwunden => "written, but not found again".to_string(),
+            Eintragsstand::Ungeprueft(_) => "registered (not read back)".to_string(),
         }
     }
 }
@@ -495,7 +489,7 @@ impl Eintragsstand {
 fn eigener_pfad() -> Result<String, String> {
     std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
-        .map_err(|e| format!("Eigener Programmpfad nicht ermittelbar: {e}"))
+        .map_err(|e| format!("cannot find this program's own path: {e}"))
 }
 
 /// Zeigt der Eintrag „ai-brain" in dieser `mcpServers`-Datei genau auf uns?
@@ -586,12 +580,12 @@ pub fn write_codex_config() -> Result<Option<Eintragsstand>, String> {
     let ergebnis = std::process::Command::new("codex")
         .args(["mcp", "add", "ai-brain", "--", &pfad, "mcp"])
         .output()
-        .map_err(|e| format!("codex liess sich nicht aufrufen: {e}"))?;
+        .map_err(|e| format!("could not call codex: {e}"))?;
 
     if !ergebnis.status.success() {
         let fehler = String::from_utf8_lossy(&ergebnis.stderr);
 
-        return Err(format!("codex mcp add schlug fehl: {}", fehler.trim()));
+        return Err(format!("codex mcp add failed: {}", fehler.trim()));
     }
 
     Ok(Some(nachgelesen_wenn_moeglich(
@@ -610,10 +604,10 @@ fn codex_zeigt_auf(unser: &str) -> Result<Option<bool>, String> {
     let aus = std::process::Command::new("codex")
         .args(["mcp", "list", "--json"])
         .output()
-        .map_err(|e| format!("codex liess sich nicht aufrufen: {e}"))?;
+        .map_err(|e| format!("could not call codex: {e}"))?;
 
     if !aus.status.success() {
-        return Err("codex mcp list --json antwortet nicht".to_string());
+        return Err("codex mcp list --json does not answer".to_string());
     }
 
     // NICHT blind parsen: Auf Omarchy ist `codex` ein mise-Wrapper,
@@ -621,11 +615,11 @@ fn codex_zeigt_auf(unser: &str) -> Result<Option<bool>, String> {
     // `mise ~/.config/mise/config.toml tools: codex@0.163.0` VOR die Antwort,
     // auf die Standardausgabe. Gemessen auf einem Laptop.
     let wert = crate::mcp_eintraege::json_ab_erster_klammer(&aus.stdout)
-        .map_err(|e| format!("codex mcp list --json lieferte kein JSON: {e}"))?;
+        .map_err(|e| format!("codex mcp list --json returned no JSON: {e}"))?;
 
     let liste = wert
         .as_array()
-        .ok_or_else(|| "codex mcp list --json lieferte keine Liste".to_string())?;
+        .ok_or_else(|| "codex mcp list --json returned no list".to_string())?;
 
     let Some(eintrag) = liste
         .iter()
@@ -715,12 +709,12 @@ pub fn write_pi_config() -> Result<Option<Eintragsstand>, String> {
     let ergebnis = std::process::Command::new("pi")
         .args(["mcp", "add", "ai-brain", "--", &pfad, "mcp"])
         .output()
-        .map_err(|e| format!("pi liess sich nicht aufrufen: {e}"))?;
+        .map_err(|e| format!("could not call pi: {e}"))?;
 
     if !ergebnis.status.success() {
         let fehler = String::from_utf8_lossy(&ergebnis.stderr);
 
-        return Err(format!("pi mcp add schlug fehl: {}", fehler.trim()));
+        return Err(format!("pi mcp add failed: {}", fehler.trim()));
     }
 
     Ok(Some(nachgelesen(vorher, mcp_json_zeigt_auf(&datei, &pfad))))
@@ -778,12 +772,12 @@ pub fn imkr_konten_versorgen() -> Result<Option<String>, String> {
     let ergebnis = std::process::Command::new("imkr")
         .args(["account", "sync"])
         .output()
-        .map_err(|e| format!("imkr liess sich nicht aufrufen: {e}"))?;
+        .map_err(|e| format!("could not call imkr: {e}"))?;
 
     if !ergebnis.status.success() {
         let fehler = String::from_utf8_lossy(&ergebnis.stderr);
 
-        return Err(format!("imkr account sync schlug fehl: {}", fehler.trim()));
+        return Err(format!("imkr account sync failed: {}", fehler.trim()));
     }
 
     Ok(Some(
@@ -865,17 +859,17 @@ pub fn riegel_bauverzeichnis() -> Result<(), String> {
     // Quelltextes landet im Text — beim ersten Versuch stand die Meldung mit
     // neun Leerzeichen Einzug auf dem Schirm.
     let zeilen = [
-        "Dieses Programm läuft aus dem Bauverzeichnis:".to_string(),
+        "This program runs from the build directory:".to_string(),
         format!("  {}", eigenes.display()),
         String::new(),
-        "Ein MCP-Eintrag würde auf diesen Pfad zeigen. Der verschwindet beim".to_string(),
-        "nächsten `cargo clean` oder Zweigwechsel — und dann ist AI Brain in".to_string(),
-        "deinen Werkzeugen still weg, während der Eintrag richtig aussieht.".to_string(),
+        "An MCP entry would point to this path. It goes away with the next".to_string(),
+        "`cargo clean` or branch switch — and then AI Brain is silently gone".to_string(),
+        "from your tools while the entry looks right.".to_string(),
         String::new(),
-        "Nimm das installierte Programm:".to_string(),
-        "  ai-brain-harness einrichten".to_string(),
+        "Use the installed program:".to_string(),
+        "  ai-brain-harness setup".to_string(),
         String::new(),
-        "Zum Prüfen in einem eigenen HOME:".to_string(),
+        "To test in a HOME of its own:".to_string(),
         "  AI_BRAIN_HARNESS_AUS_DEM_BAUM=1 …".to_string(),
     ];
 
@@ -926,7 +920,7 @@ pub fn imkr_konten_stand() -> Option<Vec<(String, bool)>> {
         let name = konto
             .get("name")
             .and_then(|n| n.as_str())
-            .unwrap_or("(ohne Namen)")
+            .unwrap_or("(no name)")
             .to_string();
 
         let drin = konto
@@ -1060,7 +1054,7 @@ mod tests {
         // Ohne jede Angabe darf nicht geraten werden.
         assert!(
             heimat().is_err(),
-            "ohne HOME und USERPROFILE darf es kein Ergebnis geben"
+            "without HOME and USERPROFILE there must be no result"
         );
 
         // Der Windows-Fall: nur USERPROFILE gesetzt. Genau hier brach das
@@ -1109,7 +1103,7 @@ mod tests {
         alt_anlegen();
         uebernimm_alte_ablage();
 
-        assert!(!alt.exists(), "der leere alte Ordner muss verschwinden");
+        assert!(!alt.exists(), "the empty old folder must go away");
         assert_eq!(
             fs::read_to_string(neu.join("connection.json")).unwrap(),
             "{}"
@@ -1117,7 +1111,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(neu.join("sync-state.json")).unwrap(),
             "ABGLEICH",
-            "der Abgleichstand muss mit umziehen"
+            "the sync state must move along"
         );
 
         // Fall 2 — der Fall, der fast durchgerutscht waere: `install.sh` legt
@@ -1135,16 +1129,16 @@ mod tests {
         assert_eq!(
             fs::read_to_string(neu.join("connection.json")).unwrap(),
             "{}",
-            "die Verbindung muss trotz vorhandenem Ordner herueberkommen"
+            "the connection must come over despite the existing folder"
         );
         assert_eq!(
             fs::read_to_string(neu.join("instanz")).unwrap(),
             "https://neue-instanz.example",
-            "die vom Installer geschriebene Instanz ist die aktuellere und bleibt"
+            "the instance the installer wrote is newer and stays"
         );
         assert!(
             alt.exists(),
-            "blieb etwas stehen, bleibt auch der alte Ordner — kein Loeschweg"
+            "if something was left behind, the old folder stays too — no way to delete"
         );
 
         // Fall 3: Ist die Verbindung schon drueben, wird nichts mehr angefasst.
@@ -1155,7 +1149,7 @@ mod tests {
         assert_eq!(
             fs::read_to_string(neu.join("connection.json")).unwrap(),
             "{}",
-            "eine vorhandene Verbindung darf nicht ueberschrieben werden"
+            "an existing connection must not be overwritten"
         );
 
         let _ = fs::remove_dir_all(&spielwiese);
@@ -1229,7 +1223,7 @@ mod umbenennung_tests {
         }));
 
         assert!(alte_eintraege_raeumen(&mut s).is_empty());
-        assert_eq!(s.len(), 2, "fremde Server gehoeren jemand anderem");
+        assert_eq!(s.len(), 2, "foreign servers belong to someone else");
     }
 
     #[test]
@@ -1239,7 +1233,7 @@ mod umbenennung_tests {
         // werden, denn wir wissen nicht, wem er gehoert.
         let mut s = server(serde_json::json!({
             "kaputt": { "args": ["mcp"] },
-            "auch-kaputt": "gar kein Objekt",
+            "auch-kaputt": "not an object at all",
         }));
 
         assert!(alte_eintraege_raeumen(&mut s).is_empty());
@@ -1294,19 +1288,15 @@ mod eintraege {
         use Eintragsstand::*;
 
         let stand = nachgelesen_wenn_moeglich(
-            Err("codex mcp list --json antwortet nicht".to_string()),
-            Err("codex mcp list --json antwortet nicht".to_string()),
+            Err("codex mcp list --json does not answer".to_string()),
+            Err("codex mcp list --json does not answer".to_string()),
         );
 
         assert!(matches!(stand, Ungeprueft(_)), "{stand:?}");
         // Und die Zeile sagt es auch so.
+        assert!(stand.wort().contains("not read back"), "{}", stand.wort());
         assert!(
-            stand.wort().contains("nicht nachgelesen"),
-            "{}",
-            stand.wort()
-        );
-        assert!(
-            !stand.wort().contains("nicht wiedergefunden"),
+            !stand.wort().contains("not found again"),
             "{}",
             stand.wort()
         );
@@ -1314,7 +1304,7 @@ mod eintraege {
         // Keine Auskunft VORHER, aber eine danach: dann gilt die danach. Ohne
         // Vorher-Wert ist „angelegt" die vorsichtigere der beiden Aussagen.
         assert_eq!(
-            nachgelesen_wenn_moeglich(Err("keine Auskunft".to_string()), Ok(Some(true))),
+            nachgelesen_wenn_moeglich(Err("no answer".to_string()), Ok(Some(true))),
             Angelegt
         );
 

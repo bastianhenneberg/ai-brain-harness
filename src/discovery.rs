@@ -71,7 +71,7 @@ fn herkunft(adresse: &str) -> Option<String> {
 /// Unverschlüsselt nur zum eigenen Rechner: Über die Basisadresse gehen danach
 /// das Client-Secret und jedes Token.
 pub fn sichere_basis(base_url: &str) -> Result<(), String> {
-    let herkunft = herkunft(base_url).ok_or_else(|| format!("{base_url} ist keine Adresse."))?;
+    let herkunft = herkunft(base_url).ok_or_else(|| format!("{base_url} is not an address."))?;
     if herkunft.starts_with("https://") {
         return Ok(());
     }
@@ -87,8 +87,8 @@ pub fn sichere_basis(base_url: &str) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{base_url} ist nicht verschlüsselt. Über diese Adresse gingen Client-Secret und \
-         Tokens im Klartext — nur https://, oder http:// zum eigenen Rechner (localhost)."
+        "{base_url} is not encrypted. The client secret and tokens would cross this address \
+         in plain text — https:// only, or http:// to this machine (localhost)."
     ))
 }
 
@@ -110,8 +110,8 @@ fn gleiche_herkunft(base_url: &str, discovery: &Discovery) -> Result<(), String>
     ] {
         if herkunft(adresse) != basis {
             return Err(format!(
-                "Der Steckbrief von {base_url} schickt {name} an {adresse} — eine andere \
-                 Instanz. Abgebrochen, damit kein Geheimnis dorthin geht."
+                "The discovery document of {base_url} sends {name} to {adresse} — another \
+                 instance. Stopped, so that no secret goes there."
             ));
         }
     }
@@ -128,19 +128,19 @@ pub fn fetch(base_url: &str) -> Result<Discovery, String> {
         .call()
         .map_err(|e| match e {
             ureq::Error::Status(404, _) => format!(
-                "Unter {base_url} antwortet zwar ein Server, aber kein AI Brain \
-                 (kein Steckbrief unter /.well-known/ai-brain). Stimmt die Adresse?"
+                "A server answers at {base_url}, but not AI Brain \
+                 (no discovery document at /.well-known/ai-brain). Is the address right?"
             ),
-            other => format!("{base_url} ist nicht erreichbar: {other}"),
+            other => format!("{base_url} cannot be reached: {other}"),
         })?;
 
     let discovery: Discovery = response
         .into_json()
-        .map_err(|e| format!("Der Steckbrief von {base_url} ist unlesbar: {e}"))?;
+        .map_err(|e| format!("The discovery document of {base_url} cannot be read: {e}"))?;
 
     if discovery.product != "ai-brain" {
         return Err(format!(
-            "Unter {base_url} läuft etwas anderes (product = „{}“).",
+            "Something else runs at {base_url} (product = \"{}\").",
             discovery.product
         ));
     }

@@ -36,33 +36,33 @@
 use crate::{config, erinnerungen, leitung, neustart, pairing, select, sync};
 
 const HILFE: &str = "\
-Richtet diesen Rechner vollstaendig fuer AI Brain ein — in einem Befehl.
+Sets this machine up completely for AI Brain — in one command.
 
-Aufruf:
-  ai-brain-harness einrichten [Optionen]
+Usage:
+  ai-brain-harness setup [options]
 
-Schritte:
-  1 Verbinden        Geraetecode holen, Browser oeffnen, bestaetigen lassen
-  2 Abgleichen       Skills, Agents und gewaehlte MCP-Server holen
-  3 Werkzeuge        MCP-Eintrag in Claude Code, Codex, pi und die imkr-Konten
-  4 Erinnerungen     das Gedaechtnis abgleichen und anwenden
-  5 Leitung, Leiste  Dienst und Tray anbieten
+Steps:
+  1 Connect          Get a device code, open the browser, have it confirmed
+  2 Sync             Fetch skills, agents and chosen MCP servers
+  3 Tools            MCP entry in Claude Code, Codex, pi and the imkr accounts
+  4 Memories         Sync the memory and apply it
+  5 Relay, tray      Offer the relay service and the tray
 
-Optionen:
-  --ja                Nicht fragen, sichere Vorgaben nehmen
-  --kein-dienst       Den Leitungsdienst nicht einrichten
-  --kein-tray         Den Tray-Autostart nicht einrichten
-  --kein-browser      Beim Verbinden keinen Browser oeffnen
-  --nur-auffrischen   Nur Tray und Leitungsdienst neu starten, falls sie noch
-                      in einer aelteren Fassung laufen — sonst nichts
-  --instanz <adresse> Instanz, mit der verbunden wird
-  --geraet <name>     Name dieses Geraetezugangs
+Options:
+  --yes               Do not ask, take the safe defaults
+  --no-service        Do not set up the relay service
+  --no-tray           Do not set up the tray autostart
+  --no-browser        Do not open a browser when connecting
+  --refresh-only      Only restart the tray and the relay service if they still
+                      run an older version — nothing else
+  --instance <address> Instance to connect to
+  --device <name>     Name of this device access
 
-Schon verbunden? Dann wird Schritt 1 uebersprungen — ein zweiter Lauf legte
-sonst einen ZWEITEN Geraetezugang an.
+Connected already? Then step 1 is skipped — a second run would otherwise
+create a SECOND device access.
 
-Schritt 4 schreibt, ueberschreibt aber nichts: Was hier und dort seit dem
-letzten Abgleich beides geaendert wurde, bleibt liegen, geloescht wird nie.
+Step 4 writes, but overwrites nothing: what was changed both here and there
+since the last sync stays as it is, nothing is ever deleted.
 ";
 
 /// Was der Assistent am Ende berichtet. Jedes Feld ist eine Messung.
@@ -115,17 +115,13 @@ fn gelesen(args: &[String]) -> Result<Wunsch, String> {
             "--nur-auffrischen" => w.nur_auffrischen = true,
             "--instanz" => {
                 i += 1;
-                w.instanz = Some(
-                    args.get(i)
-                        .ok_or("--instanz braucht eine Adresse.")?
-                        .clone(),
-                );
+                w.instanz = Some(args.get(i).ok_or("--instance needs an address.")?.clone());
             }
             "--geraet" | "--gerät" => {
                 i += 1;
-                w.geraet = Some(args.get(i).ok_or("--geraet braucht einen Namen.")?.clone());
+                w.geraet = Some(args.get(i).ok_or("--device needs a name.")?.clone());
             }
-            anders => return Err(format!("Unbekannt: {anders}\n\n{HILFE}")),
+            anders => return Err(format!("Unknown: {anders}\n\n{HILFE}")),
         }
 
         i += 1;
@@ -158,7 +154,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
     // prüfbar: Sonst hinge die einzige Probe an einem Lauf, der eine
     // Verbindung ins Netz braucht.
     if wunsch.nur_auffrischen {
-        println!("── Laufende Programme auffrischen");
+        println!("── Refresh running programs");
         println!();
         auffrischen(&mut bericht);
         println!();
@@ -173,13 +169,13 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    schritt(1, "Verbindung");
+    schritt(1, "Connection");
     verbinden(&wunsch, &mut bericht)?;
 
-    schritt(2, "Skills, Agents und MCP-Server abgleichen");
+    schritt(2, "Sync skills, agents and MCP servers");
     abgleichen(&mut bericht);
 
-    schritt(3, "MCP-Eintrag in den Werkzeugen");
+    schritt(3, "MCP entry in the tools");
 
     // Der Riegel steht VOR Schritt 3 und bricht nicht ab: Die Verbindung und
     // der Abgleich sind da, und die Zusammenfassung soll sagen, was fehlt.
@@ -189,7 +185,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         Err(grund) => {
             println!("{grund}");
 
-            let hinweis = "übersprungen (Lauf aus dem Bauverzeichnis)".to_string();
+            let hinweis = "skipped (running from the build directory)".to_string();
 
             bericht.claude = hinweis.clone();
             bericht.codex = hinweis.clone();
@@ -198,10 +194,10 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         }
     }
 
-    schritt(4, "Erinnerungen");
+    schritt(4, "Memories");
     bericht.erinnerungen = erinnerungen_abgleichen();
 
-    schritt(5, "Leitung und Leiste");
+    schritt(5, "Relay and tray");
     leitung_und_leiste(&wunsch, &mut bericht);
 
     zusammenfassen(&bericht);
@@ -211,7 +207,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
 
 fn schritt(nummer: u8, was: &str) {
     println!();
-    println!("── Schritt {nummer}/5 · {was}");
+    println!("── Step {nummer}/5 · {was}");
     println!();
 }
 
@@ -224,13 +220,13 @@ fn verbinden(wunsch: &Wunsch, bericht: &mut Bericht) -> Result<(), String> {
     // Zeiterfassung auf zwei Namen.
     if let Ok(vorhanden) = config::load() {
         println!(
-            "Schon verbunden mit {} als „{}“ — übersprungen.",
+            "Connected already to {} as \"{}\" — skipped.",
             vorhanden.base_url, vorhanden.device_name
         );
-        println!("Neu koppeln wäre ein eigener Schritt: erst `disconnect`, dann `connect`.");
+        println!("Pairing again is a step of its own: first `disconnect`, then `connect`.");
 
         bericht.verbindung = Some(format!(
-            "{} als „{}“, zugerechnet an {}",
+            "{} as \"{}\", belongs to {}",
             vorhanden.base_url, vorhanden.device_name, vorhanden.owner
         ));
 
@@ -257,7 +253,7 @@ fn verbinden(wunsch: &Wunsch, bericht: &mut Bericht) -> Result<(), String> {
     let neu = config::load()?;
 
     bericht.verbindung = Some(format!(
-        "{} als „{}“, zugerechnet an {}",
+        "{} as \"{}\", belongs to {}",
         neu.base_url, neu.device_name, neu.owner
     ));
 
@@ -277,7 +273,7 @@ fn verbinden(wunsch: &Wunsch, bericht: &mut Bericht) -> Result<(), String> {
 /// überschreibt, ist einer, den man einmal benutzt.
 fn abgleichen(bericht: &mut Bericht) {
     if let Err(grund) = select::run(&["--zeigen".to_string()]) {
-        println!("Auswahl nicht lesbar: {grund}");
+        println!("Cannot read the choice: {grund}");
     }
 
     println!();
@@ -285,12 +281,12 @@ fn abgleichen(bericht: &mut Bericht) {
     let args = ["--apply".to_string(), "--ja".to_string()];
 
     bericht.abgleich = match sync::run(&args) {
-        Ok(()) => "angewendet (nichts überschrieben, nichts entfernt)".to_string(),
-        Err(grund) => format!("nicht abgeglichen: {}", kurz(&grund)),
+        Ok(()) => "applied (nothing overwritten, nothing removed)".to_string(),
+        Err(grund) => format!("not synced: {}", kurz(&grund)),
     };
 
     println!();
-    println!("Auswahl ändern später:  ai-brain-harness select");
+    println!("To change the choice later:  ai-brain-harness select");
 }
 
 /// Schritt 3. Die Reihenfolge ist nicht beliebig: `imkr account sync` verteilt
@@ -303,29 +299,29 @@ fn werkzeuge(bericht: &mut Bericht) {
 
     bericht.claude = match config::write_claude_config_mit_bericht() {
         Ok((pfad, geraeumt)) => {
-            println!("Claude Code : {}", pfad.display());
+            println!("Claude Code   : {}", pfad.display());
 
             for schluessel in &geraeumt {
-                println!("              alter Eintrag „{schluessel}“ entfernt");
+                println!("                old entry \"{schluessel}\" removed");
             }
 
             // Nachgelesen, nicht behauptet.
             if !config::claude_hat_eintrag() {
-                "geschrieben, aber nicht wiedergefunden — bitte nachsehen".to_string()
+                "written, but not found again — please check".to_string()
             } else if claude_vorher {
-                format!("unverändert in {}", pfad.display())
+                format!("unchanged in {}", pfad.display())
             } else {
-                format!("eingetragen in {}", pfad.display())
+                format!("registered in {}", pfad.display())
             }
         }
         Err(grund) => {
-            println!("Claude Code : {grund}");
-            format!("nicht eingetragen: {}", kurz(&grund))
+            println!("Claude Code   : {grund}");
+            format!("not registered: {}", kurz(&grund))
         }
     };
 
-    bericht.codex = melden("Codex       ", config::write_codex_config());
-    bericht.pi = melden("pi          ", config::write_pi_config());
+    bericht.codex = melden("Codex         ", config::write_codex_config());
+    bericht.pi = melden("pi            ", config::write_pi_config());
 
     // Eigene Meldung, nicht `melden`: Dort hiesse es „Eintrag angelegt", und
     // das ist hier falsch. `imkr account sync` legt keinen Eintrag an — es
@@ -335,7 +331,7 @@ fn werkzeuge(bericht: &mut Bericht) {
     // schlimmer als keine.
     bericht.imkr = match config::imkr_konten_versorgen() {
         Ok(Some(_)) => {
-            println!("imkr-Konten : über „imkr account sync“ verteilt");
+            println!("imkr accounts : spread through \"imkr account sync\"");
 
             // NACH dem Verteilen nachlesen, nicht davor — sonst prüfte man
             // den Stand, den man gerade ändern wollte.
@@ -345,17 +341,17 @@ fn werkzeuge(bericht: &mut Bericht) {
             // Konten", und die Zeile sagt beides getrennt.
             match config::imkr_konten_stand() {
                 Some(konten) if konten.is_empty() => {
-                    println!("              keine claude-Konten vorhanden");
-                    "verteilt, keine claude-Konten".to_string()
+                    println!("                no claude accounts");
+                    "spread, no claude accounts".to_string()
                 }
                 Some(konten) => {
                     for (name, drin) in &konten {
                         println!(
-                            "              {name}: {}",
+                            "                {name}: {}",
                             if *drin {
-                                "Eintrag drin"
+                                "entry there"
                             } else {
-                                "Eintrag FEHLT"
+                                "entry MISSING"
                             }
                         );
                     }
@@ -367,28 +363,28 @@ fn werkzeuge(bericht: &mut Bericht) {
                         .collect();
 
                     if fehlen.is_empty() {
-                        format!("{}, Eintrag überall drin", konten_wort(konten.len()))
+                        format!("{}, entry everywhere", konten_wort(konten.len()))
                     } else {
                         format!(
-                            "{}, Eintrag fehlt bei: {}",
+                            "{}, entry missing in: {}",
                             konten_wort(konten.len()),
                             fehlen.join(", ")
                         )
                     }
                 }
                 None => {
-                    println!("              je Konto nicht nachlesbar (imkr vor v0.21.76)");
-                    "verteilt (je Konto nicht nachgelesen)".to_string()
+                    println!("                cannot check per account (imkr before v0.21.76)");
+                    "spread (not checked per account)".to_string()
                 }
             }
         }
         Ok(None) => {
-            println!("imkr-Konten : imkr nicht installiert, übersprungen");
-            "imkr nicht installiert".to_string()
+            println!("imkr accounts : imkr not installed, skipped");
+            "imkr not installed".to_string()
         }
         Err(grund) => {
-            println!("imkr-Konten : {grund}");
-            format!("nicht verteilt: {}", kurz(&grund))
+            println!("imkr accounts : {grund}");
+            format!("not spread: {}", kurz(&grund))
         }
     };
 }
@@ -424,7 +420,7 @@ fn erinnerungen_abgleichen() -> String {
 
     match erinnerungen::abgleichen_mit_bilanz(&args) {
         Ok((bilanz, verzeichnis)) => erinnerungen::bilanz_wort(&bilanz, &verzeichnis),
-        Err(grund) => format!("nicht abgeglichen: {}", kurz(&grund)),
+        Err(grund) => format!("not synced: {}", kurz(&grund)),
     }
 }
 
@@ -432,9 +428,9 @@ fn erinnerungen_abgleichen() -> String {
 /// eine, die niemand gelesen hat.
 fn konten_wort(n: usize) -> String {
     if n == 1 {
-        "1 Konto".to_string()
+        "1 account".to_string()
     } else {
-        format!("{n} Konten")
+        format!("{n} accounts")
     }
 }
 
@@ -453,7 +449,7 @@ fn kurz(grund: &str) -> String {
 
     let gekuerzt: String = erste.chars().take(70).collect();
 
-    format!("{gekuerzt}… (ganzer Text oben bei Schritt)")
+    format!("{gekuerzt}… (full text above at the step)")
 }
 
 /// Eine Zeile für ein Werkzeug, das es geben kann oder nicht.
@@ -470,12 +466,12 @@ fn melden(spalte: &str, ergebnis: Result<Option<config::Eintragsstand>, String>)
             stand.kurz().to_string()
         }
         Ok(None) => {
-            println!("{spalte}: nicht installiert, übersprungen");
-            "nicht installiert".to_string()
+            println!("{spalte}: not installed, skipped");
+            "not installed".to_string()
         }
         Err(grund) => {
             println!("{spalte}: {grund}");
-            format!("nicht eingetragen: {}", kurz(&grund))
+            format!("not registered: {}", kurz(&grund))
         }
     }
 }
@@ -483,30 +479,30 @@ fn melden(spalte: &str, ergebnis: Result<Option<config::Eintragsstand>, String>)
 /// Schritt 5. Die zwei Fragen, die ausdrücklich gewollt sind — und nur die.
 fn leitung_und_leiste(wunsch: &Wunsch, bericht: &mut Bericht) {
     bericht.leitung = if !wunsch.dienst {
-        println!("Leitungsdienst: auf Wunsch übersprungen.");
-        "nicht eingerichtet (--kein-dienst)".to_string()
+        println!("Relay service: skipped as asked.");
+        "not set up (--no-service)".to_string()
     } else {
-        println!("Die Live-Leitung lässt AI Brain die Fenster dieses Rechners sehen —");
-        println!("aber nur, solange ein Channel ihn dort freigegeben hat. Ohne Freigabe");
-        println!("bleibt sie aus, und `leitung aus` schaltet sie jederzeit ab.");
+        println!("The live relay lets AI Brain see this machine's windows —");
+        println!("but only while a channel there has shared it. Without that it");
+        println!("stays off, and `relay off` switches it off at any time.");
         println!();
 
-        if frage("Leitungsdienst beim Anmelden starten?", wunsch.fragen) {
+        if frage("Start the relay service at login?", wunsch.fragen) {
             match leitung::autostart_ein() {
-                Ok(()) => "eingerichtet".to_string(),
-                Err(grund) => format!("nicht eingerichtet: {}", kurz(&grund)),
+                Ok(()) => "set up".to_string(),
+                Err(grund) => format!("not set up: {}", kurz(&grund)),
             }
         } else {
-            println!("Später:  ai-brain-harness leitung autostart");
-            "abgelehnt".to_string()
+            println!("Later:  ai-brain-harness relay autostart");
+            "declined".to_string()
         }
     };
 
     println!();
 
     bericht.tray = if !wunsch.tray {
-        println!("Tray: auf Wunsch übersprungen.");
-        "nicht eingerichtet (--kein-tray)".to_string()
+        println!("Tray: skipped as asked.");
+        "not set up (--no-tray)".to_string()
     } else {
         tray_anbieten(wunsch.fragen)
     };
@@ -533,14 +529,14 @@ fn auffrischen(bericht: &mut Bericht) {
 
     if let Some(tray) = tray_programm() {
         let lage = neustart::tray_auffrischen(&tray);
-        println!("Tray, laufend  : {}", lage.wort());
+        println!("Tray, running         : {}", lage.wort());
         bericht.aufgefrischt.push(("Tray", lage));
     }
 
     if let Some(harness) = eigen {
         let lage = neustart::dienst_auffrischen(&harness);
-        println!("Leitungsdienst, laufend: {}", lage.wort());
-        bericht.aufgefrischt.push(("Leitungsdienst", lage));
+        println!("Relay service, running: {}", lage.wort());
+        bericht.aufgefrischt.push(("Relay service", lage));
     }
 }
 
@@ -548,22 +544,22 @@ fn auffrischen(bericht: &mut Bericht) {
 /// und nur wenn es da ist. Geholt hat es das Installationsskript.
 fn tray_anbieten(fragen: bool) -> String {
     let Some(tray) = tray_programm() else {
-        println!("Tray: nicht installiert, übersprungen.");
-        return "nicht installiert".to_string();
+        println!("Tray: not installed, skipped.");
+        return "not installed".to_string();
     };
 
-    if !frage("Tray beim Anmelden starten?", fragen) {
-        println!("Später:  ai-brain-tray --autostart");
-        return "abgelehnt".to_string();
+    if !frage("Start the tray at login?", fragen) {
+        println!("Later:  ai-brain-tray --autostart");
+        return "declined".to_string();
     }
 
     match std::process::Command::new(&tray)
         .arg("--autostart")
         .status()
     {
-        Ok(s) if s.success() => "eingerichtet".to_string(),
-        Ok(s) => format!("nicht eingerichtet (Ausgangscode {:?})", s.code()),
-        Err(e) => format!("nicht eingerichtet: {e}"),
+        Ok(s) if s.success() => "set up".to_string(),
+        Ok(s) => format!("not set up (exit code {:?})", s.code()),
+        Err(e) => format!("not set up: {e}"),
     }
 }
 
@@ -609,16 +605,16 @@ fn frage(text: &str, fragen: bool) -> bool {
     use std::io::{BufRead, IsTerminal, Write};
 
     if !fragen {
-        println!("{text} ja (--ja)");
+        println!("{text} yes (--yes)");
         return true;
     }
 
     if !std::io::stdin().is_terminal() {
-        println!("{text} ja (kein Terminal, Vorgabe)");
+        println!("{text} yes (no terminal, default)");
         return true;
     }
 
-    print!("{text} [J/n] ");
+    print!("{text} [Y/n] ");
     let _ = std::io::stdout().flush();
 
     let mut zeile = String::new();
@@ -657,34 +653,34 @@ fn raten(b: &Bericht) {
 
 fn zusammenfassen(b: &Bericht) {
     println!();
-    println!("── Fertig");
+    println!("── Done");
     println!();
     println!(
-        "  Verbindung    : {}",
-        b.verbindung.as_deref().unwrap_or("keine")
+        "  Connection    : {}",
+        b.verbindung.as_deref().unwrap_or("none")
     );
-    println!("  Abgleich      : {}", b.abgleich);
+    println!("  Sync          : {}", b.abgleich);
     println!("  Claude Code   : {}", b.claude);
     println!("  Codex         : {}", b.codex);
     println!("  pi            : {}", b.pi);
-    println!("  imkr-Konten   : {}", b.imkr);
-    println!("  Erinnerungen  : {}", b.erinnerungen);
-    println!("  Leitungsdienst: {}", b.leitung);
+    println!("  imkr accounts : {}", b.imkr);
+    println!("  Memories      : {}", b.erinnerungen);
+    println!("  Relay service : {}", b.leitung);
     println!("  Tray          : {}", b.tray);
 
     // Was eingerichtet ist, sagt nichts darüber, was LÄUFT. Die zwei
     // Begriffe standen früher in einer Zeile, und die Zeile
     // behauptete das Falsche.
     for (was, lage) in &b.aufgefrischt {
-        println!("  {was:<14}: {} (laufender Prozess)", lage.wort());
+        println!("  {was:<14}: {} (running process)", lage.wort());
     }
 
-    println!("  Leitung jetzt : {}", leitung::stand_wort());
+    println!("  Relay now     : {}", leitung::stand_wort());
     println!();
 
     raten(b);
 
-    println!("Starte deine Werkzeuge neu, damit die MCP-Einträge greifen.");
+    println!("Restart your tools so that the MCP entries take effect.");
 }
 
 #[cfg(test)]
@@ -695,31 +691,31 @@ mod tests {
     fn lange_gruende_sprengen_die_uebersicht_nicht() {
         // Der echte Fall aus der Probe: eine DNS-Meldung, die in der
         // Zusammenfassung drei Zeilen nahm.
-        let lang = "Token nicht erhältlich: https://attrappe.example.invalid/oauth/token: \
+        let lang = "Cannot get a token: https://attrappe.example.invalid/oauth/token: \
                     Dns Failed: resolve dns name 'attrappe.example.invalid:443': failed to \
                     lookup address information: Name or service not known";
 
         let k = kurz(lang);
 
         assert!(k.chars().count() < 120, "{k}");
-        assert!(k.contains("ganzer Text oben"), "{k}");
+        assert!(k.contains("full text above"), "{k}");
         // Der Anfang bleibt lesbar — er sagt, WORAN es lag.
-        assert!(k.starts_with("Token nicht erhältlich"), "{k}");
+        assert!(k.starts_with("Cannot get a token"), "{k}");
     }
 
     #[test]
     fn ein_konto_ist_kein_konten() {
-        assert_eq!(konten_wort(1), "1 Konto");
-        assert_eq!(konten_wort(3), "3 Konten");
-        assert_eq!(konten_wort(0), "0 Konten");
+        assert_eq!(konten_wort(1), "1 account");
+        assert_eq!(konten_wort(3), "3 accounts");
+        assert_eq!(konten_wort(0), "0 accounts");
     }
 
     #[test]
     fn ein_kurzer_grund_bleibt_unangetastet() {
-        assert_eq!(kurz("Netz weg"), "Netz weg");
+        assert_eq!(kurz("network gone"), "network gone");
         // Nur die erste Zeile: Ein mehrzeiliger Fehler würde die Tabelle
         // auseinanderreissen.
-        assert_eq!(kurz("Erste Zeile\nzweite Zeile"), "Erste Zeile");
+        assert_eq!(kurz("first line\nsecond line"), "first line");
     }
 
     #[test]

@@ -143,7 +143,7 @@ pub fn build(control: &Control) -> Vec<Entry> {
     // was wanted for lack of knowledge would be the next complaint.
     entries.push(Entry::Check {
         text: "Live relay".into(),
-        checked: control.on(),
+        checked: control.is_on(),
         enabled: control.knows_something(),
         action: Action::Toggle,
     });

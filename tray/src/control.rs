@@ -100,7 +100,7 @@ impl Control {
     }
 
     /// Is the relay running right now?
-    pub fn on(&self) -> bool {
+    pub fn is_on(&self) -> bool {
         matches!(&self.knowledge, Knowledge::Known(s) if s.on)
     }
 
@@ -331,7 +331,7 @@ mod tests {
             ..Default::default()
         }));
 
-        assert!(k.on());
+        assert!(k.is_on());
         assert!(k.knows_something());
     }
 
@@ -402,7 +402,7 @@ mod tests {
         // two provably decide alike.
         let (k, _rx) = control(Knowledge::Error("Harness silent".into()));
         assert!(k.knows_something());
-        assert!(!k.on());
+        assert!(!k.is_on());
     }
 
     /// The fault case switches on, it does not clean up; that is what the

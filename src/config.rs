@@ -1,4 +1,4 @@
-//! Ablage der Gerätezugangsdaten und Eintrag in Claude Code.
+//! Storage of the device credentials and registration in Claude Code.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -17,8 +17,8 @@ pub struct Connection {
     pub owner: String,
 }
 
-/// Von Hand statt abgeleitet: Ein `{:?}` irgendwo im Code oder in einem
-/// Fehlertext darf das Client-Secret nicht ins Protokoll tragen.
+/// Written by hand instead of derived: a `{:?}` anywhere in the code or in an
+/// error message must not carry the client secret into a log.
 impl std::fmt::Debug for Connection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Connection")
@@ -35,11 +35,11 @@ impl std::fmt::Debug for Connection {
     }
 }
 
-/// Das Heimatverzeichnis des Benutzers.
+/// The user's home directory.
 ///
-/// Windows setzt `HOME` nicht — dort heißt es `USERPROFILE`. Ohne diesen Zweig
-/// bricht das Programm auf Windows vor der ersten Aufgabe ab, mit einer Meldung
-/// über eine Variable, die dort niemand kennt.
+/// Windows does not set `HOME`; there it is `USERPROFILE`. Without this
+/// fallback the program aborts on Windows before doing anything, with a
+/// message about a variable nobody there knows.
 pub fn heimat() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -52,8 +52,8 @@ pub fn config_dir() -> Result<PathBuf, String> {
         return Ok(PathBuf::from(xdg).join("ai-brain-cli"));
     }
 
-    // Unter Windows gehört so etwas nach %APPDATA%, nicht in ein verstecktes
-    // Verzeichnis im Heimatordner. XDG gibt es dort nicht.
+    // On Windows this belongs in %APPDATA%, not in a hidden folder in the
+    // home directory. XDG does not exist there.
     if cfg!(windows) {
         if let Some(appdata) = std::env::var_os("APPDATA") {
             return Ok(PathBuf::from(appdata).join("ai-brain-cli"));
@@ -67,139 +67,134 @@ pub fn config_path() -> Result<PathBuf, String> {
     Ok(config_dir()?.join("connection.json"))
 }
 
-/// Der Ordner, unter dem bis zur ersten Umbenennung alles lag.
+/// The folder everything lived in before the first rename.
 ///
-/// **Der Name der Ablage bleibt `ai-brain-harness`, auch nachdem das Programm
-/// `ai-brain-harness` heisst.** Das ist Absicht: Die Ablage ist unsichtbar, und
-/// ein zweiter Datenumzug auf drei Rechnern waere Risiko ohne Gegenwert.
-/// `install.sh` schreibt `instanz` hinein, BEVOR das Programm das erste Mal
-/// laeuft — eine Umbenennung muesste also auf beiden Seiten gleichzeitig
-/// stimmen, sonst sucht das Programm an einer Stelle, die der Installer nie
-/// befuellt hat. Wer es doch aufraeumen will, erweitert diese Funktion um eine
-/// LISTE alter Namen statt den einen zu ersetzen.
-fn alter_config_dir() -> Result<PathBuf, String> {
-    let neu = config_dir()?;
-    let name = neu
+/// **The storage folder keeps its name `ai-brain-cli` even though the program
+/// is now called `ai-brain-harness`.** This is deliberate: the folder is
+/// invisible, and a second data migration would be risk without benefit.
+/// `install.sh` writes `instanz` into it BEFORE the program first runs, so a
+/// rename would have to be right on both sides at once, or the program looks
+/// in a place the installer never filled. To clean this up, extend this
+/// function to a LIST of old names instead of replacing the one.
+fn old_config_dir() -> Result<PathBuf, String> {
+    let new = config_dir()?;
+    let name = new
         .file_name()
-        .ok_or_else(|| format!("{} has no name.", neu.display()))?;
+        .ok_or_else(|| format!("{} has no name.", new.display()))?;
 
     if name != "ai-brain-cli" {
         return Err("Unexpected name of the storage folder.".to_string());
     }
 
-    Ok(neu.with_file_name("ai-brain-companion"))
+    Ok(new.with_file_name("ai-brain-companion"))
 }
 
-/// Holt die Ablage des alten Namens herüber — einmalig, beim ersten Lauf.
+/// Moves the storage of the old name over, once, on the first run.
 ///
-/// Die Bedingung hängt an der **Verbindung**, nicht am Ordner. Das ist kein
-/// Feinschliff: `install.sh` legt die Ablage selbst an und schreibt `instanz`
-/// hinein, bevor dieses Programm das erste Mal läuft. Eine Prüfung auf „neuer
-/// Ordner existiert nicht" würde nach jedem Installer-Lauf schweigen — und die
-/// Zugangsdaten blieben unter dem alten Namen liegen, während das Programm
-/// „Dieser Rechner ist noch nicht verbunden" meldet.
+/// The condition depends on the **connection**, not on the folder. This
+/// matters: `install.sh` creates the folder itself and writes `instanz` into
+/// it before this program first runs. A check for "new folder does not exist"
+/// would stay silent after every installer run, and the credentials would stay
+/// under the old name while the program reports "This machine is not connected
+/// yet".
 ///
-/// Es zieht der **ganze Inhalt** um, nicht nur `connection.json`: daneben liegen
-/// `sync-state.json` (welcher Eintrag in welcher Fassung hier liegt) und
-/// `gesicherte-fassungen/`. Bliebe der Abgleichstand zurück, meldete `sync`
-/// anschliessend jeden Eintrag als geändert — und `--force` schöbe die Arbeit
-/// der Nutzer als `.lokal` weg, obwohl sich nichts getan hat.
+/// The **whole content** moves, not only `connection.json`: next to it lie
+/// `sync-state.json` (which entry is here in which version) and
+/// `gesicherte-fassungen/`. If the sync state stayed behind, `sync` would then
+/// report every entry as changed, and `--force` would push the user's work
+/// aside as `.lokal` although nothing happened.
 ///
-/// Was schon im neuen Ordner liegt, bleibt liegen: Die `instanz`, die der
-/// Installer gerade geschrieben hat, nennt die Instanz, von der der Nutzer
-/// eben installiert hat — die ist aktueller als die alte.
+/// Whatever is already in the new folder stays: the `instanz` the installer
+/// just wrote names the instance the user just installed from, which is newer
+/// than the old one.
 pub fn uebernimm_alte_ablage() {
-    let (Ok(neu), Ok(alt)) = (config_dir(), alter_config_dir()) else {
+    let (Ok(new), Ok(old)) = (config_dir(), old_config_dir()) else {
         return;
     };
 
-    if neu.join("connection.json").exists() || !alt.join("connection.json").exists() {
+    if new.join("connection.json").exists() || !old.join("connection.json").exists() {
         return;
     }
 
-    if let Err(e) = fs::create_dir_all(&neu) {
-        eprintln!("ai-brain-harness: cannot create {} ({e}).", neu.display());
+    if let Err(e) = fs::create_dir_all(&new) {
+        eprintln!("ai-brain-harness: cannot create {} ({e}).", new.display());
         return;
     }
 
-    let Ok(eintraege) = fs::read_dir(&alt) else {
-        eprintln!("ai-brain-harness: cannot read {}.", alt.display());
+    let Ok(entries) = fs::read_dir(&old) else {
+        eprintln!("ai-brain-harness: cannot read {}.", old.display());
         return;
     };
 
-    let mut geholt = 0usize;
-    let mut stehengeblieben = 0usize;
+    let mut moved = 0usize;
+    let mut left_behind = 0usize;
 
-    for eintrag in eintraege.flatten() {
-        let ziel = neu.join(eintrag.file_name());
+    for entry in entries.flatten() {
+        let target = new.join(entry.file_name());
 
-        if ziel.exists() {
-            stehengeblieben += 1;
+        if target.exists() {
+            left_behind += 1;
             continue;
         }
 
-        match fs::rename(eintrag.path(), &ziel) {
-            Ok(()) => geholt += 1,
+        match fs::rename(entry.path(), &target) {
+            Ok(()) => moved += 1,
             Err(e) => {
-                stehengeblieben += 1;
+                left_behind += 1;
                 eprintln!(
                     "ai-brain-harness: could not take over {} ({e}).",
-                    eintrag.path().display()
+                    entry.path().display()
                 );
             }
         }
     }
 
-    // Nur wenn nichts zurückblieb, ist der alte Ordner wirklich erledigt.
-    // `remove_dir` (nicht `_all`) ist Absicht: Es darf nur ein LEERES
-    // Verzeichnis verschwinden — alles andere wäre ein Löschweg für Daten,
-    // die wir gerade nicht holen konnten.
-    if stehengeblieben == 0 {
-        let _ = fs::remove_dir(&alt);
+    // Only if nothing stayed behind is the old folder really done.
+    // `remove_dir` (not `_all`) is deliberate: only an EMPTY directory may
+    // disappear; anything else would delete data we just failed to move.
+    if left_behind == 0 {
+        let _ = fs::remove_dir(&old);
     }
 
     eprintln!(
         "ai-brain-harness: storage taken over — {} entry/entries from {} to {}{}",
-        geholt,
-        alt.display(),
-        neu.display(),
-        if stehengeblieben > 0 {
-            format!(", {stehengeblieben} left behind")
+        moved,
+        old.display(),
+        new.display(),
+        if left_behind > 0 {
+            format!(", {left_behind} left behind")
         } else {
             String::new()
         }
     );
 }
 
-/// Schreibt eine Datei mit einem Geheimnis: auf Unix 0600 schon beim Anlegen,
-/// der Ordner 0700. Erst schreiben und dann eng stellen liess das Geheimnis
-/// einen Augenblick mit den Rechten der umask (meist 0644) liegen — und ein
-/// gescheitertes Engstellen fiel niemandem auf.
-pub fn geheim_schreiben(path: &Path, inhalt: &[u8]) -> Result<(), String> {
+/// Writes a file holding a secret: on Unix 0600 from creation on, the folder
+/// 0700. Writing first and restricting afterwards left the secret readable
+/// with the umask's permissions (usually 0644) for a moment, and a failed
+/// restriction went unnoticed.
+pub fn geheim_schreiben(path: &Path, content: &[u8]) -> Result<(), String> {
     use std::io::Write;
 
-    let mut optionen = fs::OpenOptions::new();
-    optionen.write(true).create(true).truncate(true);
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        optionen.mode(0o600);
-        if let Some(ordner) = path.parent() {
-            fs::set_permissions(ordner, fs::Permissions::from_mode(0o700)).map_err(|e| {
-                format!(
-                    "cannot restrict the permissions of {}: {e}",
-                    ordner.display()
-                )
+        options.mode(0o600);
+        if let Some(dir) = path.parent() {
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(|e| {
+                format!("cannot restrict the permissions of {}: {e}", dir.display())
             })?;
         }
     }
 
-    let mut datei = optionen
+    let mut file = options
         .open(path)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
 
-    // Eine schon vorhandene Datei behält beim Öffnen ihre alten Rechte.
+    // An existing file keeps its old permissions when opened.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -207,8 +202,7 @@ pub fn geheim_schreiben(path: &Path, inhalt: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("cannot restrict the permissions of {}: {e}", path.display()))?;
     }
 
-    datei
-        .write_all(inhalt)
+    file.write_all(content)
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
@@ -220,7 +214,7 @@ pub fn save(connection: &Connection) -> Result<PathBuf, String> {
     let json = serde_json::to_string_pretty(connection)
         .map_err(|e| format!("cannot write the connection: {e}"))?;
 
-    // Die Datei enthält ein Client-Secret.
+    // The file holds a client secret.
     geheim_schreiben(&path, json.as_bytes())?;
 
     Ok(path)
@@ -238,10 +232,9 @@ pub fn load() -> Result<Connection, String> {
     serde_json::from_str(&raw).map_err(|e| format!("{} is damaged: {e}", path.display()))
 }
 
-// `print_status` ist am 29.10.2026 nach `stand::text` gewandert: Die
-// hinterlegte Verbindung allein beantwortet die Frage „haengt dieser Rechner?"
-// nicht — ein Zugang, den die Instanz laengst entzogen hat, las sich dort wie
-// ein verbundener. `status` prueft seither echt und zeigt die Felder dort.
+// The status output lives in `stand::text`: the stored connection alone does
+// not answer "is this machine connected?". Access the instance has revoked
+// would look connected, so `status` checks against the instance.
 
 pub fn disconnect() -> Result<(), String> {
     let path = config_path()?;
@@ -260,95 +253,89 @@ pub fn disconnect() -> Result<(), String> {
     Ok(())
 }
 
-/// Wo Claude Codes Konfiguration liegt — und warum NICHT `CLAUDE_CONFIG_DIR`.
+/// Where Claude Code's configuration lives, and why NOT `CLAUDE_CONFIG_DIR`.
 ///
-/// Immer `~/.claude.json`, auch wenn `CLAUDE_CONFIG_DIR` gesetzt ist. Das war
-/// anfangs keine Entscheidung, sondern nur so gebaut; seit dem
-/// Einrichtungsassistenten ist es eine, und deshalb steht sie hier.
+/// Always `~/.claude.json`, even if `CLAUDE_CONFIG_DIR` is set.
 ///
-/// Auf den Entwicklungsrechnern ist `CLAUDE_CONFIG_DIR` ausschliesslich **in
-/// imkr-Panes** gesetzt und zeigt dort auf das Konto des Panes
-/// (`~/.local/state/imkr/accounts/claude/<name>/`); in keiner Shell-Startdatei
-/// steht es. Gemessen auf zwei Rechnern.
+/// `CLAUDE_CONFIG_DIR` is typically set only **inside imkr panes**, where it
+/// points to the pane's account
+/// (`~/.local/state/imkr/accounts/claude/<name>/`); no shell startup file
+/// sets it.
 ///
-/// Würden wir ihm folgen, schrieben wir den MCP-Eintrag in ein Kontoverzeichnis
-/// — und `imkr account sync` ersetzt dort die ganze `mcpServers`-Struktur mit
-/// der aus `~/.claude.json`. Der Eintrag wäre beim nächsten Abgleich weg, und
-/// zwar still. Begründung ausführlich an {@link `imkr_konten_versorgen`}.
+/// If we followed it, we would write the MCP entry into an account directory,
+/// and `imkr account sync` replaces the whole `mcpServers` structure there
+/// with the one from `~/.claude.json`. The entry would be gone at the next
+/// sync, silently. Full reasoning at {@link `imkr_konten_versorgen`}.
 ///
-/// **Wer das später „korrigiert", baut genau diesen Fehler ein.** Der Weg zu
-/// den Konten führt über imkr, nicht über diese Funktion.
+/// **"Fixing" this later introduces exactly that bug.** The way to the
+/// accounts goes through imkr, not through this function.
 pub fn claude_config_path() -> Result<PathBuf, String> {
     Ok(heimat()?.join(".claude.json"))
 }
 
-/// Trägt die CLI als MCP-Server in Claude Code ein.
+/// Names this program has run under.
 ///
-/// Bewusst mit Sicherung vorher: `~/.claude.json` gehört Claude Code, enthält
-/// weit mehr als unseren Eintrag, und ein kaputtes JSON dort kostet den Nutzer
-/// seine gesamte Konfiguration. Wir lesen, ergänzen genau einen Schlüssel und
-/// schreiben zurück — alles andere bleibt unangetastet.
-/// Namen, unter denen dieses Programm schon gelaufen ist.
+/// Used to recognise old MCP entries. Entries pointing to an older name whose
+/// binary no longer exists silently disconnect AI Brain from Claude Code: the
+/// entry LOOKS right, only the path behind it is dead.
+const OWN_NAMES: &[&str] = &["ai-brain-harness", "ai-brain-cli", "ai-brain-companion"];
+
+/// Does this command point to one of our versions?
 ///
-/// Gebraucht, um alte MCP-Eintraege zu erkennen. Auf zwei Rechnern zeigte
-/// der Eintrag noch auf `ai-brain-companion` vom August — das
-/// Programm lag dort nicht mehr, und AI Brain war in Claude Code deshalb
-/// stillschweigend getrennt. Der Eintrag SAH richtig aus; nur der Pfad hinter
-/// ihm war tot.
-const EIGENE_NAMEN: &[&str] = &["ai-brain-harness", "ai-brain-cli", "ai-brain-companion"];
+/// **Handle both separators ourselves, do not ask `Path`.** `Path` follows the
+/// system it runs on: on Linux `C:\Programs\x.exe` is ONE file name with
+/// backslashes in it, and the check fails. The same configuration may come
+/// from a Windows machine and must be judged the same way here.
+fn is_our_program(command: &str) -> bool {
+    let last = command.rsplit(['/', '\\']).next().unwrap_or(command);
 
-/// Zeigt dieser Befehl auf eine unserer Fassungen?
-///
-/// **Beide Trennzeichen selbst behandeln, nicht `Path` fragen.** `Path` richtet
-/// sich nach dem System, auf dem es laeuft: Unter Linux ist `C:\Programs\x.exe`
-/// EIN Dateiname mit Backslashes darin, und die Pruefung schlaegt fehl. Dieselbe
-/// Konfiguration kann aber von einem Windows-Rechner stammen — und soll dort
-/// wie hier gleich bewertet werden.
-fn ist_unser_programm(befehl: &str) -> bool {
-    let letzter = befehl.rsplit(['/', '\\']).next().unwrap_or(befehl);
+    // Strip the extension, but only a known one: a dot in the name itself
+    // must not shorten it.
+    let name = last.strip_suffix(".exe").unwrap_or(last);
 
-    // Endung abschneiden, aber nur eine bekannte: ein Punkt im Namen selbst
-    // darf nicht zum Kuerzen fuehren.
-    let name = letzter.strip_suffix(".exe").unwrap_or(letzter);
-
-    EIGENE_NAMEN.contains(&name)
+    OWN_NAMES.contains(&name)
 }
 
-/// Raeumt MCP-Eintraege weg, die unter einem ANDEREN Schluessel auf eine
-/// unserer Fassungen zeigen.
+/// Removes MCP entries that point to one of our versions under a DIFFERENT
+/// key.
 ///
-/// **Warum das noetig ist.** Der Eintrag unter `ai-brain` wird beim Schreiben
-/// ohnehin ersetzt. Ein Eintrag unter `ai-brain-companion` oder `ai-brain-cli`
-/// bleibt dagegen stehen — und dann haengen zwei Server am Werkzeug, die beide
-/// dieselbe Instanz anbieten. Doppelte Werkzeugnamen sind keine Kleinigkeit:
-/// das Modell sieht jedes Werkzeug zweimal und muss raten, welches gilt.
+/// **Why this is needed.** The entry under `ai-brain` is replaced on write
+/// anyway. An entry under `ai-brain-companion` or `ai-brain-cli` stays,
+/// though, and then two servers offering the same instance hang off the tool.
+/// Duplicate tool names are no small thing: the model sees every tool twice
+/// and has to guess which one counts.
 ///
-/// Was NICHT angefasst wird: fremde Server. Ein Eintrag, dessen Befehl nicht
-/// auf eines unserer Programme zeigt, gehoert jemand anderem.
-fn alte_eintraege_raeumen(server: &mut serde_json::Map<String, serde_json::Value>) -> Vec<String> {
-    let zu_loeschen: Vec<String> = server
+/// NOT touched: foreign servers. An entry whose command does not point to one
+/// of our programs belongs to someone else.
+fn remove_old_entries(servers: &mut serde_json::Map<String, serde_json::Value>) -> Vec<String> {
+    let to_remove: Vec<String> = servers
         .iter()
-        .filter(|(schluessel, _)| schluessel.as_str() != "ai-brain")
-        .filter(|(_, wert)| {
-            wert.get("command")
+        .filter(|(key, _)| key.as_str() != "ai-brain")
+        .filter(|(_, value)| {
+            value
+                .get("command")
                 .and_then(|c| c.as_str())
-                .is_some_and(ist_unser_programm)
+                .is_some_and(is_our_program)
         })
-        .map(|(schluessel, _)| schluessel.clone())
+        .map(|(key, _)| key.clone())
         .collect();
 
-    for schluessel in &zu_loeschen {
-        server.remove(schluessel);
+    for key in &to_remove {
+        servers.remove(key);
     }
 
-    zu_loeschen
+    to_remove
 }
 
-/// Schreibt den MCP-Eintrag und raeumt alte Fassungen weg.
+/// Registers the CLI as an MCP server in Claude Code and removes old versions.
 ///
-/// Gibt den Pfad und die Schluessel zurueck, die dabei verschwunden sind —
-/// stillschweigend etwas aus einer fremden Konfiguration zu loeschen waere
-/// genau die Sorte Hilfsbereitschaft, die man spaeter nicht nachvollziehen kann.
+/// Reads, adds exactly one key and writes back, with a backup first:
+/// `~/.claude.json` belongs to Claude Code, holds far more than our entry,
+/// and broken JSON there costs the user their whole configuration.
+///
+/// Returns the path and the keys that were removed: silently deleting
+/// something from someone else's configuration would be exactly the kind of
+/// helpfulness nobody can trace later.
 pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), String> {
     let path = claude_config_path()?;
 
@@ -368,7 +355,7 @@ pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), Strin
     let executable =
         std::env::current_exe().map_err(|e| format!("cannot find this program's own path: {e}"))?;
 
-    let server = root
+    let servers = root
         .as_object_mut()
         .ok_or_else(|| format!("{} is not a JSON object.", path.display()))?
         .entry("mcpServers")
@@ -376,9 +363,9 @@ pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), Strin
         .as_object_mut()
         .ok_or_else(|| "mcpServers is not a JSON object.".to_string())?;
 
-    let geraeumt = alte_eintraege_raeumen(server);
+    let removed = remove_old_entries(servers);
 
-    server.insert(
+    servers.insert(
         "ai-brain".to_string(),
         serde_json::json!({
             "type": "stdio",
@@ -392,443 +379,423 @@ pub fn write_claude_config_mit_bericht() -> Result<(PathBuf, Vec<String>), Strin
 
     fs::write(&path, json).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
 
-    Ok((path, geraeumt))
+    Ok((path, removed))
 }
 
-/// Wie {@link `write_claude_config_mit_bericht`}, ohne den Bericht.
+/// Like {@link `write_claude_config_mit_bericht`}, without the report.
 pub fn write_claude_config() -> Result<PathBuf, String> {
-    write_claude_config_mit_bericht().map(|(pfad, _)| pfad)
+    write_claude_config_mit_bericht().map(|(path, _)| path)
 }
 
-/// Steht unser MCP-Eintrag wirklich in Claude Codes Konfiguration?
+/// Is our MCP entry really in Claude Code's configuration?
 ///
-/// **Gelesen, nicht erinnert.** Der Einrichtungsassistent berichtet am Ende,
-/// was eingetragen ist — und eine Zeile, die nur den eigenen Vorsatz
-/// wiedergibt („wir haben geschrieben"), ist genau die Sorte Anzeige, die
-/// technisch richtig ist und nichts beantwortet.
+/// **Read, not remembered.** The setup wizard reports at the end what is
+/// registered, and a line that only repeats our intent ("we wrote it") is
+/// technically right and answers nothing.
 ///
-/// Geprüft wird auch, dass der Befehl auf UNSER Programm zeigt: Ein Eintrag,
-/// der auf eine frühere Fassung an einem Pfad zeigt, der nicht mehr existiert,
-/// sieht in der Datei richtig aus und ist tot. Genau das lag auf zwei
-/// Rechnern vor ({@link `EIGENE_NAMEN`}).
+/// It also checks that the command points to OUR program: an entry pointing
+/// to an earlier version at a path that no longer exists looks right in the
+/// file and is dead (see {@link `OWN_NAMES`}).
 pub fn claude_hat_eintrag() -> bool {
-    claude_config_path().is_ok_and(|p| datei_hat_eintrag(&p.to_string_lossy()))
+    claude_config_path().is_ok_and(|p| file_has_entry(&p.to_string_lossy()))
 }
 
-/// Was ein Schreibversuch an einem Werkzeug ausgerichtet hat.
+/// What a write attempt did to a tool.
 ///
-/// **Warum es dafuer eine Unterscheidung braucht.** Bis v0.5.0 meldeten Codex
-/// und `pi` bei JEDEM Lauf „Eintrag „ai-brain" angelegt" — auch beim zweiten,
-/// dritten, zehnten. Beide Werkzeuge ersetzen einen vorhandenen Eintrag
-/// stillschweigend, und die Zeile gab den Vorsatz wieder statt des Ergebnisses.
-/// Gefunden beim ersten echten Lauf auf einem Entwicklungsrechner.
+/// **Why this distinction is needed.** Codex and `pi` both replace an
+/// existing entry silently, so a line saying "entry added" on every run
+/// (second, third, tenth) reported the intent instead of the result.
 ///
-/// Seitdem wird vorher nachgesehen. Steht der Eintrag schon genau so da, wird
-/// gar nicht geschrieben: Ein Einrichtungsbefehl, den man zweimal aufruft,
-/// soll beim zweiten Mal nichts tun und das auch sagen.
+/// So we look first. If the entry is already exactly right, nothing is
+/// written: a setup command run twice should do nothing the second time and
+/// say so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Eintragsstand {
-    /// Stand schon genau so da — nichts geschrieben.
-    Schon,
-    /// Es gab keinen; jetzt steht er da.
-    Angelegt,
-    /// Es gab einen, aber er zeigte woanders hin.
-    Erneuert,
-    /// Das Werkzeug hat geantwortet, und der Eintrag ist nicht da. Das ist ein
-    /// Befund, kein Erfolg — die Zeile sagt es, statt „eingetragen" zu
-    /// behaupten.
-    Verschwunden,
-    /// Geschrieben, aber die NACHLESE war nicht möglich.
+    /// Already exactly right; nothing written.
+    AlreadyThere,
+    /// There was none; now there is.
+    Added,
+    /// There was one, but it pointed elsewhere.
+    Renewed,
+    /// The tool answered, and the entry is not there. That is a finding, not
+    /// a success; the line says so instead of claiming "registered".
+    Missing,
+    /// Written, but reading it back was not possible.
     ///
-    /// **Das ist nicht dasselbe wie {@link `Eintragsstand::Verschwunden`}**, und
-    /// die Verwechslung hat einen Fehler ausgelöst: Auf einem Laptop schreibt
-    /// der mise-Wrapper eine Zeile vor die Antwort von `codex mcp list
-    /// --json`; das Parsen scheiterte, und gemeldet wurde „nicht
-    /// wiedergefunden" — obwohl der Eintrag korrekt dastand.
+    /// **This is not the same as {@link `Eintragsstand::Missing`}.** Mixing
+    /// them up caused a bug: a mise wrapper printed a line before the output
+    /// of `codex mcp list --json`, parsing failed, and "not found again" was
+    /// reported although the entry was correct.
     ///
-    /// „Die Antwort sagt nein" und „ich habe keine Antwort" sind zwei
-    /// verschiedene Auskünfte. Derselbe Denkfehler wie bei {@link Eintragsstand},
-    /// eine Ebene tiefer.
-    Ungeprueft(String),
+    /// "The answer says no" and "I have no answer" are two different results.
+    /// The same mistake as the one {@link Eintragsstand} exists for, one level
+    /// deeper.
+    Unverified(String),
 }
 
 impl Eintragsstand {
-    /// Ein ganzer Satz fuer die Zeile beim Schritt.
+    /// A whole sentence for the line at the step.
     pub fn wort(&self) -> String {
         match self {
-            Eintragsstand::Schon => "entry \"ai-brain\" was there already".to_string(),
-            Eintragsstand::Angelegt => "entry \"ai-brain\" added".to_string(),
-            Eintragsstand::Erneuert => {
+            Eintragsstand::AlreadyThere => "entry \"ai-brain\" was there already".to_string(),
+            Eintragsstand::Added => "entry \"ai-brain\" added".to_string(),
+            Eintragsstand::Renewed => {
                 "entry \"ai-brain\" renewed (it pointed elsewhere before)".to_string()
             }
-            Eintragsstand::Verschwunden => {
-                "written, but not found again — please check".to_string()
-            }
-            Eintragsstand::Ungeprueft(grund) => {
-                format!("entry \"ai-brain\" written, not read back ({grund})")
+            Eintragsstand::Missing => "written, but not found again — please check".to_string(),
+            Eintragsstand::Unverified(reason) => {
+                format!("entry \"ai-brain\" written, not read back ({reason})")
             }
         }
     }
 
-    /// Dasselbe in Kurzform, fuer eine Uebersichtszeile.
+    /// The same in short form, for a summary line.
     pub fn kurz(&self) -> String {
         match self {
-            Eintragsstand::Schon => "there already".to_string(),
-            Eintragsstand::Angelegt => "registered".to_string(),
-            Eintragsstand::Erneuert => "renewed".to_string(),
-            Eintragsstand::Verschwunden => "written, but not found again".to_string(),
-            Eintragsstand::Ungeprueft(_) => "registered (not read back)".to_string(),
+            Eintragsstand::AlreadyThere => "there already".to_string(),
+            Eintragsstand::Added => "registered".to_string(),
+            Eintragsstand::Renewed => "renewed".to_string(),
+            Eintragsstand::Missing => "written, but not found again".to_string(),
+            Eintragsstand::Unverified(_) => "registered (not read back)".to_string(),
         }
     }
 }
 
-/// Der eigene Programmpfad, so wie er in einen MCP-Eintrag kommt.
-fn eigener_pfad() -> Result<String, String> {
+/// This program's own path, as it goes into an MCP entry.
+fn own_path() -> Result<String, String> {
     std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .map_err(|e| format!("cannot find this program's own path: {e}"))
 }
 
-/// Zeigt der Eintrag „ai-brain" in dieser `mcpServers`-Datei genau auf uns?
+/// Does the "ai-brain" entry in this `mcpServers` file point exactly to us?
 ///
-/// `None` heisst „es gibt keinen" — das ist etwas anderes als „es gibt einen,
-/// der woanders hinzeigt", und nur mit beidem auseinander laesst sich
-/// „angelegt" von „erneuert" unterscheiden.
+/// `None` means "there is none". That differs from "there is one pointing
+/// elsewhere", and only with both apart can "added" be told from "renewed".
 ///
-/// Verglichen wird der **ganze** Pfad, nicht nur der Dateiname wie in
-/// {@link `ist_unser_programm}`: Die Frage ist hier nicht „gehoert der uns",
-/// sondern „muss ich schreiben". Ein Eintrag auf eine frueher installierte
-/// Fassung an einem anderen Ort gehoert uns und ist trotzdem falsch.
-fn mcp_json_zeigt_auf(pfad: &Path, unser: &str) -> Option<bool> {
-    let roh = fs::read_to_string(pfad).ok()?;
-    let wert: serde_json::Value = serde_json::from_str(&roh).ok()?;
-    let eintrag = wert.get("mcpServers")?.get("ai-brain")?;
+/// The **whole** path is compared, not just the file name as in
+/// {@link `is_our_program`}: the question here is not "is it ours" but "do I
+/// have to write". An entry pointing to an earlier install at another place is
+/// ours and still wrong.
+fn mcp_json_points_to(path: &Path, ours: &str) -> Option<bool> {
+    let raw = fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let entry = value.get("mcpServers")?.get("ai-brain")?;
 
-    Some(befehl_zeigt_auf(eintrag, unser))
+    Some(command_points_to(entry, ours))
 }
 
-/// Dieselbe Frage fuer einen einzelnen Eintrag, egal woher er kommt.
+/// The same question for a single entry, wherever it comes from.
 ///
-/// Die Argumente zaehlen mit: Ein Eintrag auf das richtige Programm ohne
-/// `mcp` startet keinen Server, sieht in der Datei aber richtig aus.
-fn befehl_zeigt_auf(eintrag: &serde_json::Value, unser: &str) -> bool {
-    let befehl = eintrag.get("command").and_then(|c| c.as_str());
+/// The arguments count too: an entry pointing to the right program without
+/// `mcp` starts no server, but looks right in the file.
+fn command_points_to(entry: &serde_json::Value, ours: &str) -> bool {
+    let command = entry.get("command").and_then(|c| c.as_str());
 
-    let args: Vec<&str> = eintrag
+    let args: Vec<&str> = entry
         .get("args")
         .and_then(|a| a.as_array())
         .map_or_default(|a| a.iter().filter_map(|w| w.as_str()).collect());
 
-    befehl == Some(unser) && args == ["mcp"]
+    command == Some(ours) && args == ["mcp"]
 }
 
-/// Steht unser Eintrag in Claude Codes Konfiguration schon genau so da?
+/// Is our entry in Claude Code's configuration already exactly right?
 ///
-/// Fuer die Wortwahl des Einrichtungsassistenten: Geschrieben wird dort
-/// weiterhin in jedem Fall (das Schreiben raeumt auch alte Schluessel weg),
-/// aber „eingetragen" und „unveraendert" sind zwei verschiedene Auskuenfte.
+/// For the setup wizard's wording: it writes in any case (writing also
+/// removes old keys), but "registered" and "unchanged" are two different
+/// results.
 pub fn claude_eintrag_genau() -> bool {
-    let Ok(pfad) = claude_config_path() else {
+    let Ok(path) = claude_config_path() else {
         return false;
     };
 
-    let Ok(unser) = eigener_pfad() else {
+    let Ok(ours) = own_path() else {
         return false;
     };
 
-    mcp_json_zeigt_auf(&pfad, &unser).unwrap_or(false)
+    mcp_json_points_to(&path, &ours).unwrap_or(false)
 }
 
 // ----------------------------------------------------------------- codex ----
 
-/// Traegt den MCP-Server in Codex ein — ueber dessen eigenes Werkzeug.
+/// Registers the MCP server in Codex, through Codex's own tool.
 ///
-/// Codex bringt `codex mcp add` mit und kennt sein TOML-Format selbst. Die
-/// `~/.codex/config.toml` von Hand zu schreiben waere die schlechtere Loesung:
-/// Sie enthaelt bereits `[features]` und `[projects."…"]`-Abschnitte, und ein
-/// selbstgebauter Schreiber muesste die alle heil lassen.
+/// Codex ships `codex mcp add` and knows its TOML format itself. Writing
+/// `~/.codex/config.toml` by hand would be worse: it already holds
+/// `[features]` and `[projects."…"]` sections, and a home-made writer would
+/// have to keep all of them intact.
 ///
-/// Fehlt Codex auf dem Rechner, ist das kein Fehler — dann gibt es nichts
-/// einzutragen.
+/// If Codex is not installed, that is not an error; there is nothing to
+/// register.
 pub fn write_codex_config() -> Result<Option<Eintragsstand>, String> {
     if which("codex").is_none() {
         return Ok(None);
     }
 
-    let pfad = eigener_pfad()?;
-    let vorher = codex_zeigt_auf(&pfad);
+    let path = own_path()?;
+    let before = codex_points_to(&path);
 
-    // Steht er schon genau so da, wird nicht geschrieben. Das ist
-    // nicht nur Hoeflichkeit gegenueber der Datei: `codex mcp remove` + `add`
-    // raeumt den Eintrag kurz weg, und ein Lauf, der nichts aendern soll,
-    // soll auch kein Fenster oeffnen, in dem er fehlt.
-    if matches!(vorher, Ok(Some(true))) {
-        return Ok(Some(Eintragsstand::Schon));
+    // If it is already exactly right, nothing is written. Not just courtesy
+    // to the file: `codex mcp remove` + `add` removes the entry briefly, and a
+    // run that should change nothing should not open a window where it is
+    // missing.
+    if matches!(before, Ok(Some(true))) {
+        return Ok(Some(Eintragsstand::AlreadyThere));
     }
 
-    // Ein vorhandener Eintrag laesst sich nicht ueberschreiben — erst weg,
-    // dann neu. Schlaegt das Entfernen fehl, war keiner da; das ist der
-    // Normalfall und kein Grund zur Sorge.
+    // An existing entry cannot be overwritten: remove first, then add. If
+    // removing fails, there was none; that is the normal case.
     let _ = std::process::Command::new("codex")
         .args(["mcp", "remove", "ai-brain"])
         .output();
 
-    let ergebnis = std::process::Command::new("codex")
-        .args(["mcp", "add", "ai-brain", "--", &pfad, "mcp"])
+    let result = std::process::Command::new("codex")
+        .args(["mcp", "add", "ai-brain", "--", &path, "mcp"])
         .output()
         .map_err(|e| format!("could not call codex: {e}"))?;
 
-    if !ergebnis.status.success() {
-        let fehler = String::from_utf8_lossy(&ergebnis.stderr);
+    if !result.status.success() {
+        let error = String::from_utf8_lossy(&result.stderr);
 
-        return Err(format!("codex mcp add failed: {}", fehler.trim()));
+        return Err(format!("codex mcp add failed: {}", error.trim()));
     }
 
-    Ok(Some(nachgelesen_wenn_moeglich(
-        vorher,
-        codex_zeigt_auf(&pfad),
-    )))
+    Ok(Some(read_back_if_possible(before, codex_points_to(&path))))
 }
 
-/// Zeigt Codex' Eintrag „ai-brain" genau auf uns? `None` = es gibt keinen.
+/// Does Codex's "ai-brain" entry point exactly to us? `None` = there is none.
 ///
-/// **Gefragt wird Codex selbst, nicht seine `config.toml`.** Das Format dort
-/// gehoert ihm (`[mcp_servers.ai-brain]`, dazu `[features]` und
-/// `[projects."…"]`), und `codex mcp list --json` ist die Auskunft, die er
-/// dafuer anbietet — sie liest nur und ist sofort da.
-fn codex_zeigt_auf(unser: &str) -> Result<Option<bool>, String> {
-    let aus = std::process::Command::new("codex")
+/// **Codex itself is asked, not its `config.toml`.** The format there is its
+/// own (`[mcp_servers.ai-brain]`, plus `[features]` and `[projects."…"]`), and
+/// `codex mcp list --json` is the query it offers for this: read-only and
+/// immediate.
+fn codex_points_to(ours: &str) -> Result<Option<bool>, String> {
+    let output = std::process::Command::new("codex")
         .args(["mcp", "list", "--json"])
         .output()
         .map_err(|e| format!("could not call codex: {e}"))?;
 
-    if !aus.status.success() {
+    if !output.status.success() {
         return Err("codex mcp list --json does not answer".to_string());
     }
 
-    // NICHT blind parsen: Auf Omarchy ist `codex` ein mise-Wrapper,
-    // und mise schreibt eine Zeile wie
-    // `mise ~/.config/mise/config.toml tools: codex@0.163.0` VOR die Antwort,
-    // auf die Standardausgabe. Gemessen auf einem Laptop.
-    let wert = crate::mcp_eintraege::json_ab_erster_klammer(&aus.stdout)
+    // Do NOT parse blindly: when `codex` is a mise wrapper, mise prints a line
+    // like `mise ~/.config/mise/config.toml tools: codex@0.163.0` to stdout
+    // BEFORE the answer.
+    let value = crate::mcp_eintraege::json_ab_erster_klammer(&output.stdout)
         .map_err(|e| format!("codex mcp list --json returned no JSON: {e}"))?;
 
-    let liste = wert
+    let list = value
         .as_array()
         .ok_or_else(|| "codex mcp list --json returned no list".to_string())?;
 
-    let Some(eintrag) = liste
+    let Some(entry) = list
         .iter()
         .find(|e| e.get("name").and_then(|n| n.as_str()) == Some("ai-brain"))
     else {
-        // Geantwortet, und „ai-brain" ist nicht dabei: eine Auskunft, kein
-        // Fehlschlag.
+        // Answered, and "ai-brain" is not there: a result, not a failure.
         return Ok(None);
     };
 
-    // Codex haengt den Befehl unter `transport` ein, nicht an die Wurzel.
-    let Some(transport) = eintrag.get("transport") else {
+    // Codex puts the command under `transport`, not at the root.
+    let Some(transport) = entry.get("transport") else {
         return Ok(Some(false));
     };
 
-    Ok(Some(befehl_zeigt_auf(transport, unser)))
+    Ok(Some(command_points_to(transport, ours)))
 }
 
-/// Aus Vorher und Nachher einen Stand machen — fuer jedes Werkzeug gleich.
+/// Turns before and after into a state, the same for every tool.
 ///
-/// Die Reihenfolge ist wichtig: Erst wird geprueft, ob es jetzt stimmt. Eine
-/// Zeile „angelegt" nach einem Schreibversuch, der nicht angekommen ist, ist
-/// genau der Fehler, um den es hier geht.
-fn nachgelesen(vorher: Option<bool>, nachher: Option<bool>) -> Eintragsstand {
-    if nachher != Some(true) {
-        return Eintragsstand::Verschwunden;
+/// The order matters: first check whether it is right now. An "added" line
+/// after a write that did not land is exactly the bug this is about.
+fn read_back(before: Option<bool>, after: Option<bool>) -> Eintragsstand {
+    if after != Some(true) {
+        return Eintragsstand::Missing;
     }
 
-    match vorher {
-        None => Eintragsstand::Angelegt,
-        _ => Eintragsstand::Erneuert,
+    match before {
+        None => Eintragsstand::Added,
+        _ => Eintragsstand::Renewed,
     }
 }
 
-/// Dasselbe fuer ein Werkzeug, dessen Auskunft auch ausfallen kann.
+/// The same for a tool whose query can also fail.
 ///
-/// Der Unterschied zu {@link nachgelesen} ist der ganze Punkt: Ein `Err`
-/// heisst „ich habe keine Antwort" und wird zu
-/// {@link `Eintragsstand::Ungeprueft`} — nicht zu „nicht wiedergefunden". Wer
-/// beides zusammenfasst, meldet einen Fehlbefund an einem Rechner, auf dem
-/// alles stimmt.
-fn nachgelesen_wenn_moeglich(
-    vorher: Result<Option<bool>, String>,
-    nachher: Result<Option<bool>, String>,
+/// The difference to {@link `read_back`} is the whole point: an `Err` means "I
+/// have no answer" and becomes {@link `Eintragsstand::Unverified`}, not "not
+/// found again". Merging both reports a false finding on a machine where
+/// everything is right.
+fn read_back_if_possible(
+    before: Result<Option<bool>, String>,
+    after: Result<Option<bool>, String>,
 ) -> Eintragsstand {
-    match nachher {
-        Ok(n) => nachgelesen(vorher_wert(&vorher), n),
-        Err(grund) => Eintragsstand::Ungeprueft(grund),
+    match after {
+        Ok(a) => read_back(before_value(&before), a),
+        Err(reason) => Eintragsstand::Unverified(reason),
     }
 }
 
-/// Der Vorher-Wert, soweit es einen gibt. Ohne Auskunft gilt „weiss nicht",
-/// und das fuehrt zu „angelegt" — die vorsichtigere der beiden Aussagen.
-fn vorher_wert(vorher: &Result<Option<bool>, String>) -> Option<bool> {
-    match vorher {
-        Ok(w) => *w,
+/// The before value, if there is one. Without an answer it counts as
+/// "don't know", which leads to "added", the more cautious of the two claims.
+fn before_value(before: &Result<Option<bool>, String>) -> Option<bool> {
+    match before {
+        Ok(v) => *v,
         Err(_) => None,
     }
 }
 
 // -------------------------------------------------------------------- pi ----
 
-/// Traegt den MCP-Server in `pi` ein — ueber dessen eigenes Werkzeug.
+/// Registers the MCP server in `pi`, through its own tool.
 ///
-/// Dieselbe Form wie bei Codex, und aus demselben Grund: `pi mcp add <name>
-/// -- <befehl> <args>` kennt sein eigenes Dateiformat
-/// (`~/.pi/agent/mcp.json`). Wer es von Hand schreibt, uebernimmt die Pflege
-/// eines Formats, das ihm nicht gehoert.
+/// Same shape as for Codex, for the same reason: `pi mcp add <name> --
+/// <command> <args>` knows its own file format (`~/.pi/agent/mcp.json`).
+/// Writing it by hand means maintaining a format that is not ours.
 ///
-/// Fehlt `pi`, ist das kein Fehler, sondern der Normalfall.
+/// If `pi` is missing, that is not an error but the normal case.
 pub fn write_pi_config() -> Result<Option<Eintragsstand>, String> {
     if which("pi").is_none() {
         return Ok(None);
     }
 
-    let pfad = eigener_pfad()?;
-    let datei = pi_mcp_pfad()?;
-    let vorher = mcp_json_zeigt_auf(&datei, &pfad);
+    let path = own_path()?;
+    let file = pi_mcp_path()?;
+    let before = mcp_json_points_to(&file, &path);
 
-    if vorher == Some(true) {
-        return Ok(Some(Eintragsstand::Schon));
+    if before == Some(true) {
+        return Ok(Some(Eintragsstand::AlreadyThere));
     }
 
-    // `add` ersetzt laut eigener Hilfe einen vorhandenen Eintrag („Add or
-    // replace a server in mcp.json"), ein `remove` davor ist also nicht
-    // nötig — anders als bei Codex.
-    let ergebnis = std::process::Command::new("pi")
-        .args(["mcp", "add", "ai-brain", "--", &pfad, "mcp"])
+    // According to its own help, `add` replaces an existing entry ("Add or
+    // replace a server in mcp.json"), so no `remove` is needed first, unlike
+    // with Codex.
+    let result = std::process::Command::new("pi")
+        .args(["mcp", "add", "ai-brain", "--", &path, "mcp"])
         .output()
         .map_err(|e| format!("could not call pi: {e}"))?;
 
-    if !ergebnis.status.success() {
-        let fehler = String::from_utf8_lossy(&ergebnis.stderr);
+    if !result.status.success() {
+        let error = String::from_utf8_lossy(&result.stderr);
 
-        return Err(format!("pi mcp add failed: {}", fehler.trim()));
+        return Err(format!("pi mcp add failed: {}", error.trim()));
     }
 
-    Ok(Some(nachgelesen(vorher, mcp_json_zeigt_auf(&datei, &pfad))))
+    Ok(Some(read_back(before, mcp_json_points_to(&file, &path))))
 }
 
-/// Wo `pi` seine MCP-Server fuehrt.
+/// Where `pi` keeps its MCP servers.
 ///
-/// Aus seiner eigenen Hilfe: „Reads ~/.pi/agent/mcp.json and, in trusted
-/// projects, .pi/mcp.json." Nur die globale Datei zaehlt hier — die
-/// projektlokale gehoert dem Projekt, und wir richten den Rechner ein.
+/// From its own help: "Reads ~/.pi/agent/mcp.json and, in trusted
+/// projects, .pi/mcp.json." Only the global file counts here: the project one
+/// belongs to the project, and we set up the machine.
 ///
-/// Gemessen am 27.10.2026 in einem Schein-HOME: Die Datei hat dieselbe Form
-/// wie `~/.claude.json` (`{"mcpServers": {"<name>": {"command", "args"}}}`),
-/// deshalb liest sie derselbe Helfer.
-fn pi_mcp_pfad() -> Result<PathBuf, String> {
+/// The file has the same shape as `~/.claude.json`
+/// (`{"mcpServers": {"<name>": {"command", "args"}}}`), so the same helper
+/// reads it.
+fn pi_mcp_path() -> Result<PathBuf, String> {
     Ok(heimat()?.join(".pi").join("agent").join("mcp.json"))
 }
 
-// ------------------------------------------------------------ imkr-Konten ----
+// ---------------------------------------------------------- imkr accounts ----
 
-/// Die MCP-Einträge in die imkr-Konten tragen — durch imkr selbst.
+/// Carries the MCP entries into the imkr accounts, through imkr itself.
 ///
-/// ## Warum NICHT in die Kontoverzeichnisse geschrieben wird
+/// ## Why we do NOT write into the account directories
 ///
-/// `imkr account` führt je Konto ein eigenes `.claude.json` (unter
-/// `~/.local/state/imkr/accounts/claude/<name>/`), weil die Identität des
-/// angemeldeten Kontos darin steht. Ein MCP-Eintrag in `~/.claude.json`
-/// erreicht diese Konten also nicht von selbst.
+/// `imkr account` keeps a separate `.claude.json` per account (under
+/// `~/.local/state/imkr/accounts/claude/<name>/`), because the identity of
+/// the signed-in account is stored in it. An MCP entry in `~/.claude.json`
+/// therefore does not reach these accounts by itself.
 ///
-/// Der naheliegende Weg wäre, in jedes Kontoverzeichnis zu schreiben. Das ist
-/// **falsch**, und zwar nachweisbar: `imkr account sync` ruft für jedes Konto
-/// `share_claude_json`, und das macht bei einer bestehenden Kontodatei
+/// The obvious way would be to write into every account directory. That is
+/// **wrong**, demonstrably: `imkr account sync` calls `share_claude_json` for
+/// every account, and for an existing account file that does
 ///
 /// ```text
 /// own.insert("mcpServers".into(), servers.clone());
 /// ```
 ///
-/// — es ERSETZT die ganze Struktur mit der aus `~/.claude.json`. Ein Eintrag,
-/// den nur das Konto kennt, ist beim nächsten `sync` weg. Still, und bei einem
-/// Konto, das vorher funktionierte.
+/// It REPLACES the whole structure with the one from `~/.claude.json`. An
+/// entry only the account knows is gone at the next `sync`. Silently, and on
+/// an account that worked before.
 ///
-/// Also eine Wahrheit (`~/.claude.json`) und ein Verteiler (`imkr account
-/// sync`). Wir sind nicht der zweite Schreiber.
+/// So: one source of truth (`~/.claude.json`) and one distributor
+/// (`imkr account sync`). We are not a second writer.
 ///
-/// Gilt auch, wenn dieses Programm selbst in einem imkr-Pane läuft: Dort steht
-/// `CLAUDE_CONFIG_DIR` auf das Konto des Panes, und genau diesen Pfad darf
-/// {@link `claude_config_path`} nicht nehmen. Sie tut es nicht — siehe dort.
+/// This also holds when this program itself runs in an imkr pane: there
+/// `CLAUDE_CONFIG_DIR` points to the pane's account, and
+/// {@link `claude_config_path`} must not take that path. It does not; see
+/// there.
 ///
-/// Fehlt imkr, gibt es keine Konten zu versorgen.
+/// Without imkr there are no accounts to supply.
 pub fn imkr_konten_versorgen() -> Result<Option<String>, String> {
     if which("imkr").is_none() {
         return Ok(None);
     }
 
-    let ergebnis = std::process::Command::new("imkr")
+    let result = std::process::Command::new("imkr")
         .args(["account", "sync"])
         .output()
         .map_err(|e| format!("could not call imkr: {e}"))?;
 
-    if !ergebnis.status.success() {
-        let fehler = String::from_utf8_lossy(&ergebnis.stderr);
+    if !result.status.success() {
+        let error = String::from_utf8_lossy(&result.stderr);
 
-        return Err(format!("imkr account sync failed: {}", fehler.trim()));
+        return Err(format!("imkr account sync failed: {}", error.trim()));
     }
 
     Ok(Some(
-        String::from_utf8_lossy(&ergebnis.stdout).trim().to_string(),
+        String::from_utf8_lossy(&result.stdout).trim().to_string(),
     ))
 }
 
-/// Läuft gerade ein Programm aus dem Bauverzeichnis?
+/// Is a program from the build directory running right now?
 ///
-/// ## Warum es diesen Riegel gibt — der Vorfall vom 27.10.2026
+/// ## Why this guard exists
 ///
-/// Beim Bauen des Einrichtungsassistenten habe ich ihn auf diesem Rechner mit
-/// echtem `HOME` laufen lassen, damit imkr seine Konten findet. Ergebnis:
-/// `~/.claude.json`, `~/.codex/config.toml` und alle drei imkr-Konten zeigten
-/// danach auf `target/debug/ai-brain-harness` statt auf das installierte
-/// Programm — und `~/.pi/agent/mcp.json` lag neu da, wo vorher keine Datei war.
+/// Running the setup wizard from the build directory with the real `HOME`
+/// rewrites `~/.claude.json`, `~/.codex/config.toml` and every imkr account
+/// to point to `target/debug/ai-brain-harness` instead of the installed
+/// program, and creates `~/.pi/agent/mcp.json` where there was none.
 ///
-/// Das ist nicht „Pech beim Testen". Es ist die eingebaute Folge davon, dass
-/// der MCP-Eintrag {@link `std::env::current_exe`} nimmt, und die ist richtig:
-/// Der Eintrag soll auf **dieses** Programm zeigen. Nur ist „dieses Programm"
-/// beim Entwickeln ein anderes als beim Benutzen.
+/// That is not bad luck while testing. It follows directly from the MCP entry
+/// taking {@link `std::env::current_exe`}, which is right: the entry should
+/// point to **this** program. Only, "this program" is a different one while
+/// developing than while using it.
 ///
-/// Der Schaden ist still: Die Datei sieht richtig aus, der Pfad existiert
-/// sogar — bis `cargo clean` läuft oder der Zweig wechselt. Dann ist AI Brain
-/// in Claude Code weg, und niemand verbindet das mit einem Testlauf von vor
-/// drei Tagen. Genau diese Form hatte schon der Befund vom 15.10.2026
-/// ({@link `EIGENE_NAMEN})`: ein Eintrag, der richtig aussieht und ins Leere
-/// zeigt.
+/// The damage is silent: the file looks right, the path even exists, until
+/// `cargo clean` runs or the branch changes. Then AI Brain is gone from
+/// Claude Code, and nobody connects that with a test run days earlier. The
+/// same shape as the stale entries {@link `OWN_NAMES`} exists for: an entry
+/// that looks right and points nowhere.
 ///
-/// Deshalb: Wer aus dem Bauverzeichnis schreibt, muss es ausdrücklich wollen.
+/// So writing from the build directory must be explicitly wanted.
 ///
-/// `AI_BRAIN_HARNESS_AUS_DEM_BAUM=1` hebt den Riegel auf — für den
-/// berechtigten Fall, nämlich einen Lauf in einem eigenen `HOME`, wo nichts
-/// Echtes getroffen wird.
-pub fn aus_dem_bauverzeichnis() -> Option<PathBuf> {
+/// `AI_BRAIN_HARNESS_AUS_DEM_BAUM=1` lifts the guard, for the legitimate case:
+/// a run in a separate `HOME` where nothing real is hit.
+pub fn running_from_build_dir() -> Option<PathBuf> {
     if std::env::var_os("AI_BRAIN_HARNESS_AUS_DEM_BAUM").is_some() {
         return None;
     }
 
-    let eigenes = std::env::current_exe().ok()?;
+    let own = std::env::current_exe().ok()?;
 
-    ist_bauverzeichnis(&eigenes).then_some(eigenes)
+    is_build_dir(&own).then_some(own)
 }
 
-/// Liegt dieser Pfad in `target/debug` oder `target/release`?
+/// Is this path inside `target/debug` or `target/release`?
 ///
-/// Rein, damit die Erkennung ohne einen echten Prozess prüfbar ist. Geprüft
-/// wird das ELTERNPAAR und nicht ein Pfadanfang: Ein fester Anfang gälte nur
-/// für dieses Arbeitsverzeichnis, und `CARGO_TARGET_DIR` kann überall liegen.
-fn ist_bauverzeichnis(pfad: &std::path::Path) -> bool {
-    let Some(eltern) = pfad.parent() else {
+/// Pure, so the detection can be tested without a real process. It checks the
+/// PARENT PAIR, not a path prefix: a fixed prefix would only hold for this
+/// working directory, and `CARGO_TARGET_DIR` can be anywhere.
+fn is_build_dir(path: &std::path::Path) -> bool {
+    let Some(parent) = path.parent() else {
         return false;
     };
 
-    let Some(name) = eltern.file_name() else {
+    let Some(name) = parent.file_name() else {
         return false;
     };
 
@@ -836,27 +803,26 @@ fn ist_bauverzeichnis(pfad: &std::path::Path) -> bool {
         return false;
     }
 
-    // Noch eine Ebene höher muss `target` stehen — sonst wäre jedes
-    // Verzeichnis namens „release" betroffen.
-    eltern
+    // One level higher must be `target`; otherwise every directory named
+    // "release" would match.
+    parent
         .parent()
         .and_then(|g| g.file_name())
         .is_some_and(|n| n.to_string_lossy() == "target")
 }
 
-/// Der Riegel als Fehler, mit dem Weg hinaus.
+/// The guard as an error, with the way out.
 pub fn riegel_bauverzeichnis() -> Result<(), String> {
-    let Some(eigenes) = aus_dem_bauverzeichnis() else {
+    let Some(own) = running_from_build_dir() else {
         return Ok(());
     };
 
-    // Zeilenweise zusammengesetzt und nicht als eine lange Zeichenkette mit
-    // Fortsetzungen: Die fressen zwar den Umbruch, aber die Einrueckung des
-    // Quelltextes landet im Text — beim ersten Versuch stand die Meldung mit
-    // neun Leerzeichen Einzug auf dem Schirm.
-    let zeilen = [
+    // Built line by line rather than as one long string with `\` line
+    // continuations: those eat the newline, but the source indentation still
+    // ends up in the text.
+    let lines = [
         "This program runs from the build directory:".to_string(),
-        format!("  {}", eigenes.display()),
+        format!("  {}", own.display()),
         String::new(),
         "An MCP entry would point to this path. It goes away with the next".to_string(),
         "`cargo clean` or branch switch — and then AI Brain is silently gone".to_string(),
@@ -869,91 +835,92 @@ pub fn riegel_bauverzeichnis() -> Result<(), String> {
         "  AI_BRAIN_HARNESS_AUS_DEM_BAUM=1 …".to_string(),
     ];
 
-    Err(zeilen.join("\n"))
+    Err(lines.join("\n"))
 }
 
-/// Je imkr-Konto: trägt sein `.claude.json` unseren Eintrag?
+/// Per imkr account: does its `.claude.json` carry our entry?
 ///
-/// `None` heisst **keine Auskunft** — kein imkr, oder eines vor v0.21.76, das
-/// `account ls --json` noch nicht kennt. Das ist etwas anderes als eine leere
-/// Liste („es gibt keine Konten"), und die Zusammenfassung muss es
-/// unterscheiden: Sonst behauptet sie „keine Konten", wo sie nur nicht
-/// nachgesehen hat. Dasselbe Muster wie bei der Freigabe-Auskunft.
+/// `None` means **no answer**: no imkr, or one older than v0.21.76 that does
+/// not know `account ls --json` yet. That differs from an empty list ("there
+/// are no accounts"), and the summary must tell them apart, or it claims "no
+/// accounts" where it simply did not look.
 ///
-/// **Geprüft wird das `.claude.json` DES KONTOS, nicht unser `~/.claude.json`.**
-/// Dass der Eintrag in der einen Wahrheit steht, hat `imkr account sync` noch
-/// nicht in die Konten getragen — und genau das will die Zeile beantworten.
+/// **The account's own `.claude.json` is checked, not our `~/.claude.json`.**
+/// The entry being in the source of truth does not mean `imkr account sync`
+/// has carried it into the accounts yet, and that is exactly what this
+/// answers.
 ///
-/// Der Pfad kommt aus imkrs eigener Auskunft (`claude_json`) und nicht aus
-/// einem nachgebauten Pfad: Wo imkr seine Konten ablegt, gehört imkr. Beim
-/// Standardkonto zeigt er auf `~/.claude.json` — dieselbe Datei, die wir
-/// schreiben, und das ist richtig so.
+/// The path comes from imkr's own output (`claude_json`), not from a
+/// reconstructed path: where imkr keeps its accounts is imkr's business. For
+/// the default account it points to `~/.claude.json`, the same file we write,
+/// and that is correct.
 ///
-/// @return (Kontoname, Eintrag vorhanden) je claude-Konto
+/// @return (account name, entry present) per claude account
 pub fn imkr_konten_stand() -> Option<Vec<(String, bool)>> {
     which("imkr")?;
 
-    let ausgabe = std::process::Command::new("imkr")
+    let output = std::process::Command::new("imkr")
         .args(["account", "ls", "--json"])
         .output()
         .ok()?;
 
-    if !ausgabe.status.success() {
+    if !output.status.success() {
         return None;
     }
 
-    let liste: Vec<serde_json::Value> = serde_json::from_slice(&ausgabe.stdout).ok()?;
+    let list: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).ok()?;
 
-    let mut stand = Vec::new();
+    let mut state = Vec::new();
 
-    for konto in liste {
-        // Nur claude: Codex führt kein `.claude.json`, und `claude_json` ist
-        // dort `null`.
-        if konto.get("tool").and_then(|t| t.as_str()) != Some("claude") {
+    for account in list {
+        // Only claude: Codex keeps no `.claude.json`, and `claude_json` is
+        // `null` there.
+        if account.get("tool").and_then(|t| t.as_str()) != Some("claude") {
             continue;
         }
 
-        let name = konto
+        let name = account
             .get("name")
             .and_then(|n| n.as_str())
             .unwrap_or("(no name)")
             .to_string();
 
-        let drin = konto
+        let present = account
             .get("claude_json")
             .and_then(|p| p.as_str())
-            .is_some_and(datei_hat_eintrag);
+            .is_some_and(file_has_entry);
 
-        stand.push((name, drin));
+        state.push((name, present));
     }
 
-    Some(stand)
+    Some(state)
 }
 
-/// Trägt diese `.claude.json` unseren MCP-Eintrag, und zeigt er auf uns?
-fn datei_hat_eintrag(pfad: &str) -> bool {
-    let Ok(roh) = fs::read_to_string(pfad) else {
+/// Does this `.claude.json` carry our MCP entry, and does it point to us?
+fn file_has_entry(path: &str) -> bool {
+    let Ok(raw) = fs::read_to_string(path) else {
         return false;
     };
 
-    let Ok(wert) = serde_json::from_str::<serde_json::Value>(&roh) else {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return false;
     };
 
-    wert.get("mcpServers")
+    value
+        .get("mcpServers")
         .and_then(|s| s.get("ai-brain"))
         .and_then(|e| e.get("command"))
         .and_then(|c| c.as_str())
-        .is_some_and(ist_unser_programm)
+        .is_some_and(is_our_program)
 }
 
-/// Liegt dieses Programm im PATH?
+/// Is this program on the PATH?
 fn which(name: &str) -> Option<PathBuf> {
-    let pfad = std::env::var_os("PATH")?;
+    let path = std::env::var_os("PATH")?;
 
-    std::env::split_paths(&pfad)
-        .map(|verzeichnis| verzeichnis.join(name))
-        .find(|kandidat| kandidat.is_file())
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
 }
 
 #[cfg(test)]
@@ -961,31 +928,31 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn ein_geheimnis_liegt_von_anfang_an_eng() {
+    fn a_secret_is_restricted_from_the_start() {
         use std::os::unix::fs::PermissionsExt;
 
-        let ordner = std::env::temp_dir().join(format!("harness-geheim-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&ordner);
-        fs::create_dir_all(&ordner).unwrap();
-        let datei = ordner.join("connection.json");
-        fs::write(&datei, "alt").unwrap();
-        fs::set_permissions(&datei, fs::Permissions::from_mode(0o644)).unwrap();
+        let dir = std::env::temp_dir().join(format!("harness-geheim-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("connection.json");
+        fs::write(&file, "alt").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
 
-        geheim_schreiben(&datei, b"neu").unwrap();
+        geheim_schreiben(&file, b"neu").unwrap();
 
-        let datei_rechte = fs::metadata(&datei).unwrap().permissions().mode() & 0o777;
-        let ordner_rechte = fs::metadata(&ordner).unwrap().permissions().mode() & 0o777;
-        let inhalt = fs::read_to_string(&datei).unwrap();
-        let _ = fs::remove_dir_all(&ordner);
+        let file_mode = fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        let dir_mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        let content = fs::read_to_string(&file).unwrap();
+        let _ = fs::remove_dir_all(&dir);
 
-        assert_eq!(datei_rechte, 0o600);
-        assert_eq!(ordner_rechte, 0o700);
-        assert_eq!(inhalt, "neu");
+        assert_eq!(file_mode, 0o600);
+        assert_eq!(dir_mode, 0o700);
+        assert_eq!(content, "neu");
     }
 
     #[test]
-    fn debug_zeigt_das_client_secret_nicht() {
-        let verbindung = Connection {
+    fn debug_hides_the_client_secret() {
+        let connection = Connection {
             base_url: "https://brain.example.com".into(),
             instance_name: "x".into(),
             device_name: "x".into(),
@@ -997,72 +964,68 @@ mod tests {
             owner: "x".into(),
         };
 
-        assert!(!format!("{verbindung:?}").contains("streng-geheim"));
+        assert!(!format!("{connection:?}").contains("streng-geheim"));
     }
     use super::*;
 
-    /// Der Riegel des Einrichtungsassistenten — an Pfaden, nicht am laufenden Prozess.
+    /// The setup wizard's guard, tested on paths, not on the running process.
     ///
-    /// Geprüft wird die Erkennung, nicht `current_exe`: Die hängt davon ab,
-    /// wie der Test selbst gebaut wurde, und ein Test, dessen Ergebnis vom
-    /// Bauort abhängt, prüft den Bauort.
+    /// It checks the detection, not `current_exe`: that depends on how the
+    /// test itself was built, and a test whose result depends on the build
+    /// location tests the build location.
     #[test]
-    fn das_bauverzeichnis_wird_an_target_erkannt() {
-        let faelle: [(&str, bool); 7] = [
+    fn the_build_dir_is_recognised_by_target() {
+        let cases: [(&str, bool); 7] = [
             ("/pfad/target/debug/ai-brain-harness", true),
             ("/pfad/target/release/ai-brain-harness", true),
-            // Abweichendes CARGO_TARGET_DIR: zählt das Elternpaar, nicht der
-            // Anfang des Pfades.
+            // Custom CARGO_TARGET_DIR: the parent pair counts, not the start
+            // of the path.
             ("/woanders/ganz/target/debug/ai-brain-harness", true),
             ("/home/x/.local/bin/ai-brain-harness", false),
             ("/usr/local/bin/ai-brain-harness", false),
-            // „release" allein genügt NICHT — sonst wäre jedes Verzeichnis
-            // mit diesem Namen betroffen.
+            // "release" alone is NOT enough, or every directory with that
+            // name would match.
             ("/opt/release/ai-brain-harness", false),
             ("/opt/debug/ai-brain-harness", false),
         ];
 
-        for (pfad, erwartet) in faelle {
-            assert_eq!(
-                ist_bauverzeichnis(std::path::Path::new(pfad)),
-                erwartet,
-                "{pfad}"
-            );
+        for (path, expected) in cases {
+            assert_eq!(is_build_dir(std::path::Path::new(path)), expected, "{path}");
         }
     }
 
-    /// Bewusst EIN Test statt mehrerer: Umgebungsvariablen gehören dem ganzen
-    /// Prozess, und Rust lässt Tests nebenläufig laufen. Getrennte Tests würden
-    /// sich gegenseitig die Variablen unter den Füßen wegziehen und je nach
-    /// Laune bestehen oder scheitern.
+    /// Deliberately ONE test instead of several: environment variables belong
+    /// to the whole process, and Rust runs tests concurrently. Separate tests
+    /// would pull the variables out from under each other and pass or fail at
+    /// random.
     #[test]
-    fn pfade_finden_auch_ohne_home() {
-        let sicherung: Vec<(&str, Option<std::ffi::OsString>)> =
+    fn paths_resolve_without_home() {
+        let saved: Vec<(&str, Option<std::ffi::OsString>)> =
             ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA"]
                 .iter()
                 .map(|k| (*k, std::env::var_os(k)))
                 .collect();
 
-        for (k, _) in &sicherung {
+        for (k, _) in &saved {
             std::env::remove_var(k);
         }
 
-        // Ohne jede Angabe darf nicht geraten werden.
+        // With nothing set there must be no guessing.
         assert!(
             heimat().is_err(),
             "without HOME and USERPROFILE there must be no result"
         );
 
-        // Der Windows-Fall: nur USERPROFILE gesetzt. Genau hier brach das
-        // Programm vorher ab, bevor es überhaupt etwas tun konnte.
+        // The Windows case: only USERPROFILE set. This is where the program
+        // used to abort before it could do anything.
         std::env::set_var("USERPROFILE", "/tmp/nutzer");
         assert_eq!(heimat().unwrap(), PathBuf::from("/tmp/nutzer"));
 
-        // HOME hat Vorrang, damit sich unter Unix nichts ändert.
+        // HOME takes precedence, so nothing changes on Unix.
         std::env::set_var("HOME", "/tmp/zuhause");
         assert_eq!(heimat().unwrap(), PathBuf::from("/tmp/zuhause"));
 
-        // XDG schlägt alles — das galt vorher schon und muss weiter gelten.
+        // XDG beats everything.
         std::env::set_var("XDG_CONFIG_HOME", "/tmp/xdg");
         assert_eq!(
             config_dir().unwrap(),
@@ -1075,83 +1038,83 @@ mod tests {
             PathBuf::from("/tmp/zuhause/.config/ai-brain-cli")
         );
 
-        // Die Übernahme vom alten Namen. Steht in DIESEM Test, nicht in
-        // einem eigenen — aus demselben Grund wie alles andere hier: der Umzug
-        // haengt an XDG_CONFIG_HOME, und zwei Tests wuerden sich die Variable
-        // gegenseitig wegziehen.
-        let spielwiese =
+        // Taking over from the old name. Lives in THIS test, not its own, for
+        // the same reason as everything else here: the move depends on
+        // XDG_CONFIG_HOME, and two tests would pull the variable from each
+        // other.
+        let sandbox =
             std::env::temp_dir().join(format!("ai-brain-cli-uebernahme-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&spielwiese);
-        std::env::set_var("XDG_CONFIG_HOME", &spielwiese);
+        let _ = fs::remove_dir_all(&sandbox);
+        std::env::set_var("XDG_CONFIG_HOME", &sandbox);
 
-        let alt = spielwiese.join("ai-brain-companion");
-        let neu = spielwiese.join("ai-brain-cli");
+        let old = sandbox.join("ai-brain-companion");
+        let new = sandbox.join("ai-brain-cli");
 
-        let alt_anlegen = || {
-            fs::create_dir_all(&alt).unwrap();
-            fs::write(alt.join("connection.json"), "{}").unwrap();
-            // Der Abgleichstand MUSS mitkommen — bleibt er zurueck, meldet
-            // `sync` danach jeden Eintrag als geaendert.
-            fs::write(alt.join("sync-state.json"), "ABGLEICH").unwrap();
+        let create_old = || {
+            fs::create_dir_all(&old).unwrap();
+            fs::write(old.join("connection.json"), "{}").unwrap();
+            // The sync state MUST come along; if it stays behind, `sync`
+            // reports every entry as changed afterwards.
+            fs::write(old.join("sync-state.json"), "ABGLEICH").unwrap();
         };
 
-        // Fall 1: Der Rechner hat nur die alte Ablage.
-        alt_anlegen();
+        // Case 1: the machine only has the old storage.
+        create_old();
         uebernimm_alte_ablage();
 
-        assert!(!alt.exists(), "the empty old folder must go away");
+        assert!(!old.exists(), "the empty old folder must go away");
         assert_eq!(
-            fs::read_to_string(neu.join("connection.json")).unwrap(),
+            fs::read_to_string(new.join("connection.json")).unwrap(),
             "{}"
         );
         assert_eq!(
-            fs::read_to_string(neu.join("sync-state.json")).unwrap(),
+            fs::read_to_string(new.join("sync-state.json")).unwrap(),
             "ABGLEICH",
             "the sync state must move along"
         );
 
-        // Fall 2 — der Fall, der fast durchgerutscht waere: `install.sh` legt
-        // die neue Ablage selbst an und schreibt `instanz` hinein, BEVOR dieses
-        // Programm das erste Mal laeuft. Eine Pruefung auf „Ordner existiert
-        // nicht" wuerde hier schweigen und die Zugangsdaten zurueck lassen.
-        let _ = fs::remove_dir_all(&neu);
-        fs::create_dir_all(&neu).unwrap();
-        fs::write(neu.join("instanz"), "https://neue-instanz.example").unwrap();
-        alt_anlegen();
-        fs::write(alt.join("instanz"), "https://alte-instanz.example").unwrap();
+        // Case 2, the easy one to miss: `install.sh` creates the new storage
+        // itself and writes `instanz` into it BEFORE this program first runs.
+        // A check for "folder does not exist" would stay silent here and
+        // leave the credentials behind.
+        let _ = fs::remove_dir_all(&new);
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("instanz"), "https://neue-instanz.example").unwrap();
+        create_old();
+        fs::write(old.join("instanz"), "https://alte-instanz.example").unwrap();
 
         uebernimm_alte_ablage();
 
         assert_eq!(
-            fs::read_to_string(neu.join("connection.json")).unwrap(),
+            fs::read_to_string(new.join("connection.json")).unwrap(),
             "{}",
             "the connection must come over despite the existing folder"
         );
         assert_eq!(
-            fs::read_to_string(neu.join("instanz")).unwrap(),
+            fs::read_to_string(new.join("instanz")).unwrap(),
             "https://neue-instanz.example",
             "the instance the installer wrote is newer and stays"
         );
         assert!(
-            alt.exists(),
+            old.exists(),
             "if something was left behind, the old folder stays too — no way to delete"
         );
 
-        // Fall 3: Ist die Verbindung schon drueben, wird nichts mehr angefasst.
-        let _ = fs::remove_dir_all(&alt);
-        alt_anlegen();
-        fs::write(alt.join("connection.json"), "FREMD").unwrap();
+        // Case 3: once the connection is over, nothing is touched anymore.
+        let _ = fs::remove_dir_all(&old);
+        create_old();
+        fs::write(old.join("connection.json"), "FREMD").unwrap();
         uebernimm_alte_ablage();
         assert_eq!(
-            fs::read_to_string(neu.join("connection.json")).unwrap(),
+            fs::read_to_string(new.join("connection.json")).unwrap(),
             "{}",
             "an existing connection must not be overwritten"
         );
 
-        let _ = fs::remove_dir_all(&spielwiese);
+        let _ = fs::remove_dir_all(&sandbox);
 
-        for (k, wert) in sicherung {
-            match wert {
+        for (k, value) in saved {
+            match value {
                 Some(v) => std::env::set_var(k, v),
                 None => std::env::remove_var(k),
             }
@@ -1160,212 +1123,208 @@ mod tests {
 }
 
 #[cfg(test)]
-mod umbenennung_tests {
+mod rename_tests {
     use super::*;
 
-    fn server(json: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+    fn servers(json: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         json.as_object().unwrap().clone()
     }
 
     #[test]
-    fn erkennt_alle_eigenen_namen_auch_mit_pfad_und_endung() {
-        assert!(ist_unser_programm("/home/x/.local/bin/ai-brain-harness"));
-        assert!(ist_unser_programm("/usr/local/bin/ai-brain-cli"));
-        assert!(ist_unser_programm("~/.local/bin/ai-brain-companion"));
-        // Windows: mit Endung.
-        assert!(ist_unser_programm("C:\\Programs\\ai-brain-cli.exe"));
-        // Ohne Pfad.
-        assert!(ist_unser_programm("ai-brain-harness"));
+    fn recognises_all_own_names_with_path_and_extension() {
+        assert!(is_our_program("/home/x/.local/bin/ai-brain-harness"));
+        assert!(is_our_program("/usr/local/bin/ai-brain-cli"));
+        assert!(is_our_program("~/.local/bin/ai-brain-companion"));
+        // Windows: with extension.
+        assert!(is_our_program("C:\\Programs\\ai-brain-cli.exe"));
+        // Without a path.
+        assert!(is_our_program("ai-brain-harness"));
     }
 
     #[test]
-    fn haelt_fremde_programme_fuer_fremd() {
-        assert!(!ist_unser_programm("/usr/bin/npx"));
-        assert!(!ist_unser_programm("/home/x/.hermes/hermes-agent"));
-        // Scharf: ein Name, der unseren ENTHAELT, ist noch nicht unserer.
-        assert!(!ist_unser_programm("/usr/bin/ai-brain-cli-wrapper"));
+    fn treats_foreign_programs_as_foreign() {
+        assert!(!is_our_program("/usr/bin/npx"));
+        assert!(!is_our_program("/home/x/.hermes/hermes-agent"));
+        // Strict: a name that CONTAINS ours is not ours.
+        assert!(!is_our_program("/usr/bin/ai-brain-cli-wrapper"));
     }
 
     #[test]
-    fn raeumt_eintraege_frueherer_fassungen_weg() {
-        let mut s = server(serde_json::json!({
+    fn removes_entries_of_earlier_versions() {
+        let mut s = servers(serde_json::json!({
             "ai-brain-companion": { "command": "/home/x/.local/bin/ai-brain-companion", "args": ["mcp"] },
             "ai-brain-cli": { "command": "/usr/local/bin/ai-brain-cli", "args": ["mcp"] },
         }));
 
-        let weg = alte_eintraege_raeumen(&mut s);
+        let removed = remove_old_entries(&mut s);
 
-        assert_eq!(weg.len(), 2);
+        assert_eq!(removed.len(), 2);
         assert!(s.is_empty());
     }
 
     #[test]
-    fn laesst_den_eigenen_schluessel_stehen() {
-        // Der wird beim Schreiben ohnehin ersetzt — ihn hier zu loeschen waere
-        // doppelt und wuerde faelschlich als „aufgeraeumt" gemeldet.
-        let mut s = server(serde_json::json!({
+    fn keeps_our_own_key() {
+        // It is replaced on write anyway; deleting it here would be redundant
+        // and would wrongly be reported as "cleaned up".
+        let mut s = servers(serde_json::json!({
             "ai-brain": { "command": "/alt/ai-brain-cli", "args": ["mcp"] },
         }));
 
-        assert!(alte_eintraege_raeumen(&mut s).is_empty());
+        assert_eq!(remove_old_entries(&mut s), Vec::<String>::new());
         assert_eq!(s.len(), 1);
     }
 
     #[test]
-    fn laesst_fremde_server_unangetastet() {
-        let mut s = server(serde_json::json!({
+    fn leaves_foreign_servers_alone() {
+        let mut s = servers(serde_json::json!({
             "hermes": { "command": "/home/x/.hermes/hermes-agent", "args": ["mcp"] },
             "playwright": { "command": "npx", "args": ["-y", "@playwright/mcp"] },
         }));
 
-        assert!(alte_eintraege_raeumen(&mut s).is_empty());
+        assert_eq!(remove_old_entries(&mut s), Vec::<String>::new());
         assert_eq!(s.len(), 2, "foreign servers belong to someone else");
     }
 
     #[test]
-    fn uebersteht_einen_eintrag_ohne_befehl() {
-        // Eine Konfiguration von Hand kann alles enthalten. Ein Eintrag ohne
-        // `command` darf nicht zum Absturz fuehren — und auch nicht geloescht
-        // werden, denn wir wissen nicht, wem er gehoert.
-        let mut s = server(serde_json::json!({
+    fn survives_an_entry_without_command() {
+        // A hand-written configuration can contain anything. An entry without
+        // `command` must not crash, and must not be deleted either, since we
+        // do not know whose it is.
+        let mut s = servers(serde_json::json!({
             "kaputt": { "args": ["mcp"] },
             "auch-kaputt": "not an object at all",
         }));
 
-        assert!(alte_eintraege_raeumen(&mut s).is_empty());
+        assert_eq!(remove_old_entries(&mut s), Vec::<String>::new());
         assert_eq!(s.len(), 2);
     }
 }
 
-/// Die Pruefungen um {@link Eintragsstand} — ohne echte Werkzeuge.
+/// Tests around {@link Eintragsstand}, without the real tools.
 ///
-/// Bewusst an den reinen Funktionen und einer Attrappen-Datei: Was geprueft
-/// werden muss, ist die ENTSCHEIDUNG („schon drin" gegen „angelegt"), nicht
-/// dass `codex` oder `pi` laufen. Ein Test, der die echten Werkzeuge aufruft,
-/// schreibt in die Konfiguration des Rechners, auf dem er laeuft — genau der
-/// Fehler aus dem Wiki-Artikel „Die Isolation fallen lassen, um besser zu
-/// messen".
+/// Deliberately on the pure functions and a dummy file: what needs testing is
+/// the DECISION ("already there" vs "added"), not that `codex` or `pi` run. A
+/// test that calls the real tools writes into the configuration of the
+/// machine it runs on.
 #[cfg(test)]
-mod eintraege {
+mod entries {
     use super::*;
 
     #[test]
-    fn nur_pfad_und_argumente_zusammen_zeigen_auf_uns() {
-        let unser = "/home/x/.local/bin/ai-brain-harness";
+    fn only_path_and_arguments_together_point_to_us() {
+        let ours = "/home/x/.local/bin/ai-brain-harness";
 
-        let richtig = serde_json::json!({"command": unser, "args": ["mcp"]});
-        assert!(befehl_zeigt_auf(&richtig, unser));
+        let right = serde_json::json!({"command": ours, "args": ["mcp"]});
+        assert!(command_points_to(&right, ours));
 
-        // Richtiges Programm, aber ohne `mcp`: startet keinen Server und
-        // sieht in der Datei trotzdem richtig aus.
-        let ohne = serde_json::json!({"command": unser, "args": []});
-        assert!(!befehl_zeigt_auf(&ohne, unser));
+        // Right program, but without `mcp`: starts no server and still looks
+        // right in the file.
+        let without = serde_json::json!({"command": ours, "args": []});
+        assert!(!command_points_to(&without, ours));
 
-        // Eine frueher installierte Fassung an einem anderen Ort gehoert uns
-        // und ist trotzdem falsch — deshalb der ganze Pfad, nicht der Name.
-        let woanders =
+        // An earlier install at another place is ours and still wrong, hence
+        // the whole path, not the name.
+        let elsewhere =
             serde_json::json!({"command": "/usr/local/bin/ai-brain-cli", "args": ["mcp"]});
-        assert!(!befehl_zeigt_auf(&woanders, unser));
+        assert!(!command_points_to(&elsewhere, ours));
 
-        let fremd = serde_json::json!({"command": "npx", "args": ["mcp"]});
-        assert!(!befehl_zeigt_auf(&fremd, unser));
+        let foreign = serde_json::json!({"command": "npx", "args": ["mcp"]});
+        assert!(!command_points_to(&foreign, ours));
     }
 
-    /// „Die Antwort sagt nein" ist nicht „ich habe keine Antwort".
+    /// "The answer says no" is not "I have no answer".
     ///
-    /// Auf einem Laptop schrieb der mise-Wrapper eine Zeile vor die
-    /// Antwort von `codex mcp list --json`. Das Parsen scheiterte, und
-    /// gemeldet wurde „geschrieben, aber nicht wiedergefunden" — an einem
-    /// Rechner, auf dem der Eintrag korrekt dastand. Das Parsen ist behoben;
-    /// dieser Test nagelt fest, dass ein Ausfall der Auskunft trotzdem nie
-    /// wieder als Fehlbefund herauskommt.
+    /// A mise wrapper printed a line before the output of
+    /// `codex mcp list --json`. Parsing failed, and "written, but not found
+    /// again" was reported on a machine where the entry was correct. The
+    /// parsing is fixed; this test pins down that a failed query never again
+    /// comes out as a false finding.
     #[test]
-    fn ohne_auskunft_wird_nichts_behauptet() {
+    fn no_answer_claims_nothing() {
         use Eintragsstand::*;
 
-        let stand = nachgelesen_wenn_moeglich(
+        let state = read_back_if_possible(
             Err("codex mcp list --json does not answer".to_string()),
             Err("codex mcp list --json does not answer".to_string()),
         );
 
-        assert!(matches!(stand, Ungeprueft(_)), "{stand:?}");
-        // Und die Zeile sagt es auch so.
-        assert!(stand.wort().contains("not read back"), "{}", stand.wort());
+        assert!(matches!(state, Unverified(_)), "{state:?}");
+        // And the line says so too.
+        assert!(state.wort().contains("not read back"), "{}", state.wort());
         assert!(
-            !stand.wort().contains("not found again"),
+            !state.wort().contains("not found again"),
             "{}",
-            stand.wort()
+            state.wort()
         );
 
-        // Keine Auskunft VORHER, aber eine danach: dann gilt die danach. Ohne
-        // Vorher-Wert ist „angelegt" die vorsichtigere der beiden Aussagen.
+        // No answer BEFORE, but one after: the one after counts. Without a
+        // before value, "added" is the more cautious of the two claims.
         assert_eq!(
-            nachgelesen_wenn_moeglich(Err("no answer".to_string()), Ok(Some(true))),
-            Angelegt
+            read_back_if_possible(Err("no answer".to_string()), Ok(Some(true))),
+            Added
         );
 
-        // Geantwortet und der Eintrag fehlt wirklich — DAS ist ein Befund.
-        assert_eq!(nachgelesen_wenn_moeglich(Ok(None), Ok(None)), Verschwunden);
+        // Answered and the entry is really missing: THAT is a finding.
+        assert_eq!(read_back_if_possible(Ok(None), Ok(None)), Missing);
         assert_eq!(
-            nachgelesen_wenn_moeglich(Ok(Some(false)), Ok(Some(true))),
-            Erneuert
+            read_back_if_possible(Ok(Some(false)), Ok(Some(true))),
+            Renewed
         );
     }
 
     #[test]
-    fn aus_vorher_und_nachher_wird_der_stand() {
+    fn before_and_after_make_the_state() {
         use Eintragsstand::*;
 
-        // Es gab keinen → angelegt.
-        assert_eq!(nachgelesen(None, Some(true)), Angelegt);
-        // Es gab einen, der woanders hinzeigte → erneuert.
-        assert_eq!(nachgelesen(Some(false), Some(true)), Erneuert);
-        // Geschrieben und nicht wiedergefunden ist kein Erfolg. Das ist der
-        // Der Kern: lieber „bitte nachsehen" als „angelegt".
-        assert_eq!(nachgelesen(None, None), Verschwunden);
-        assert_eq!(nachgelesen(Some(false), Some(false)), Verschwunden);
+        // There was none -> added.
+        assert_eq!(read_back(None, Some(true)), Added);
+        // There was one pointing elsewhere -> renewed.
+        assert_eq!(read_back(Some(false), Some(true)), Renewed);
+        // Written and not found again is no success. That is the core:
+        // rather "please check" than "added".
+        assert_eq!(read_back(None, None), Missing);
+        assert_eq!(read_back(Some(false), Some(false)), Missing);
     }
 
-    /// `None` und `Some(false)` sind zwei verschiedene Auskuenfte: „es gibt
-    /// keinen" gegen „es gibt einen, der woanders hinzeigt". Ohne diesen
-    /// Unterschied gaebe es kein „erneuert".
+    /// `None` and `Some(false)` are two different results: "there is none"
+    /// vs "there is one pointing elsewhere". Without that difference there
+    /// would be no "renewed".
     #[test]
-    fn eine_mcp_json_wird_dreifach_unterschieden() {
-        let unser = "/home/x/.local/bin/ai-brain-harness";
-        let ordner = std::env::temp_dir().join(format!(
+    fn an_mcp_json_is_told_apart_three_ways() {
+        let ours = "/home/x/.local/bin/ai-brain-harness";
+        let dir = std::env::temp_dir().join(format!(
             "ai-brain-harness-test-{}-{:?}",
             std::process::id(),
             std::thread::current().id()
         ));
 
-        fs::create_dir_all(&ordner).unwrap();
+        fs::create_dir_all(&dir).unwrap();
 
-        let datei = ordner.join("mcp.json");
+        let file = dir.join("mcp.json");
 
-        // Gar keine Datei.
-        assert_eq!(mcp_json_zeigt_auf(&datei, unser), None);
+        // No file at all.
+        assert_eq!(mcp_json_points_to(&file, ours), None);
 
-        // Datei ohne unseren Eintrag.
-        fs::write(&datei, r#"{"mcpServers":{"playwright":{"command":"npx"}}}"#).unwrap();
-        assert_eq!(mcp_json_zeigt_auf(&datei, unser), None);
+        // File without our entry.
+        fs::write(&file, r#"{"mcpServers":{"playwright":{"command":"npx"}}}"#).unwrap();
+        assert_eq!(mcp_json_points_to(&file, ours), None);
 
-        // Unser Eintrag, aber auf eine andere Fassung.
+        // Our entry, but for another version.
         fs::write(
-            &datei,
+            &file,
             r#"{"mcpServers":{"ai-brain":{"command":"/alt/ai-brain-cli","args":["mcp"]}}}"#,
         )
         .unwrap();
-        assert_eq!(mcp_json_zeigt_auf(&datei, unser), Some(false));
+        assert_eq!(mcp_json_points_to(&file, ours), Some(false));
 
-        // Genau so, wie wir ihn schreiben — das ist die Form, die `pi` am
-        // 27.10.2026 in einem Schein-HOME angelegt hat.
+        // Exactly as we write it; this is the shape `pi` creates.
         fs::write(
-            &datei,
-            format!(r#"{{"mcpServers":{{"ai-brain":{{"command":"{unser}","args":["mcp"]}}}}}}"#),
+            &file,
+            format!(r#"{{"mcpServers":{{"ai-brain":{{"command":"{ours}","args":["mcp"]}}}}}}"#),
         )
         .unwrap();
-        assert_eq!(mcp_json_zeigt_auf(&datei, unser), Some(true));
+        assert_eq!(mcp_json_points_to(&file, ours), Some(true));
 
-        let _ = fs::remove_dir_all(&ordner);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1,58 +1,58 @@
-//! Der eigene Sitzungsspeicher.
+//! The loop's own session store.
 //!
-//! **Wofuer.** Ein Lauf des eigenen Loops endet, wenn das Modell fertig ist.
-//! Ohne Ablage faengt der naechste bei null an — jede Nachfrage muesste den
-//! ganzen Zusammenhang neu mitbringen. `claude` loest das mit `--resume` und
-//! einer eigenen Ablage; dieser Loop braucht seine eigene, weil er die von
-//! `claude` nicht lesen darf und nicht lesen soll.
+//! **Why.** A run of the own loop ends when the model is done. Without a store
+//! the next run starts from zero, and every follow-up would have to bring the
+//! whole context again. `claude` solves this with `--resume` and its own
+//! store; this loop needs its own because it may not and should not read the
+//! one of `claude`.
 //!
-//! **Was hier NICHT passiert: Kuerzen.** Waechst eine Sitzung ueber das
-//! Kontextfenster, wird sie nicht heimlich beschnitten — der Riegel in
-//! `schleife::fahren` haelt davor an und sagt es. Stilles Kuerzen ist genau der
-//! Fehler, der bei Ollamas 4096-Marken-Deckel so teuer war: das Modell sieht
-//! die Haelfte und niemand erfaehrt davon.
+//! **What does NOT happen here: trimming.** When a session grows past the
+//! context window it is not cut down quietly: the guard in `schleife::run_loop`
+//! stops before that and says so. Silent trimming is exactly the failure that
+//! made Ollama's 4096-token cap so costly: the model sees half and nobody
+//! learns of it.
 
 use crate::anbieter::{Griff, Nachricht};
 
-fn jetzt() -> u64 {
+fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
 }
 
-fn ordner() -> Result<std::path::PathBuf, String> {
-    let pfad = crate::config::config_dir()?.join("sitzungen");
+fn sessions_dir() -> Result<std::path::PathBuf, String> {
+    let path = crate::config::config_dir()?.join("sitzungen");
 
-    std::fs::create_dir_all(&pfad).map_err(|e| format!("cannot create {}: {e}", pfad.display()))?;
+    std::fs::create_dir_all(&path).map_err(|e| format!("cannot create {}: {e}", path.display()))?;
 
-    Ok(pfad)
+    Ok(path)
 }
 
-/// Eine gespeicherte Sitzung.
+/// A stored session.
 pub struct Sitzung {
     pub kennung: String,
     pub anbieter: String,
-    pub angelegt: u64,
-    pub beruehrt: u64,
+    pub created: u64,
+    pub touched: u64,
     pub verlauf: Vec<Nachricht>,
 }
 
 impl Sitzung {
     pub fn neu(anbieter: &str) -> Self {
-        let jetzt = jetzt();
+        let now = now();
 
         Sitzung {
-            // Die Kennung ist der Zeitstempel. Kurz, sortierbar, und ohne
-            // Zufallsquelle — die braeuchte eine Abhaengigkeit fuer nichts.
-            kennung: format!("{jetzt}"),
+            // The id is the timestamp: short, sortable, and without a source
+            // of randomness, which would need a dependency for nothing.
+            kennung: format!("{now}"),
             anbieter: anbieter.to_string(),
-            angelegt: jetzt,
-            beruehrt: jetzt,
+            created: now,
+            touched: now,
             verlauf: Vec::new(),
         }
     }
 
-    /// Die erste Frage — als Titel in der Liste.
+    /// The first question, as the title in the list.
     pub fn titel(&self) -> String {
         self.verlauf
             .iter()
@@ -63,12 +63,12 @@ impl Sitzung {
             .map_or_else(
                 || "(no question)".to_string(),
                 |t| {
-                    let einzeilig = t.replace('\n', " ");
+                    let one_line = t.replace('\n', " ");
 
-                    if einzeilig.chars().count() <= 60 {
-                        einzeilig
+                    if one_line.chars().count() <= 60 {
+                        one_line
                     } else {
-                        einzeilig.chars().take(60).collect::<String>() + "…"
+                        one_line.chars().take(60).collect::<String>() + "…"
                     }
                 },
             )
@@ -82,7 +82,7 @@ impl Sitzung {
     }
 }
 
-fn nachricht_zu_json(n: &Nachricht) -> serde_json::Value {
+fn message_to_json(n: &Nachricht) -> serde_json::Value {
     match n {
         Nachricht::Nutzer(text) => serde_json::json!({ "rolle": "nutzer", "text": text }),
         Nachricht::Modell { text, griffe } => serde_json::json!({
@@ -106,20 +106,19 @@ fn nachricht_zu_json(n: &Nachricht) -> serde_json::Value {
     }
 }
 
-fn nachricht_aus_json(wert: &serde_json::Value) -> Option<Nachricht> {
-    match wert.get("rolle").and_then(|r| r.as_str())? {
-        "nutzer" => Some(Nachricht::Nutzer(wert.get("text")?.as_str()?.to_string())),
+fn message_from_json(value: &serde_json::Value) -> Option<Nachricht> {
+    match value.get("rolle").and_then(|r| r.as_str())? {
+        "nutzer" => Some(Nachricht::Nutzer(value.get("text")?.as_str()?.to_string())),
         "modell" => Some(Nachricht::Modell {
-            text: wert
+            text: value
                 .get("text")
                 .and_then(|t| t.as_str())
                 .map(str::to_string),
-            griffe: wert
+            griffe: value
                 .get("griffe")
                 .and_then(|g| g.as_array())
-                .map_or_default(|liste| {
-                    liste
-                        .iter()
+                .map_or_default(|list| {
+                    list.iter()
                         .filter_map(|g| {
                             Some(Griff {
                                 id: g.get("id")?.as_str()?.to_string(),
@@ -134,112 +133,111 @@ fn nachricht_aus_json(wert: &serde_json::Value) -> Option<Nachricht> {
                 }),
         }),
         "ergebnis" => Some(Nachricht::Ergebnis {
-            id: wert.get("id")?.as_str()?.to_string(),
-            inhalt: wert.get("inhalt")?.as_str()?.to_string(),
-            fehler: wert
+            id: value.get("id")?.as_str()?.to_string(),
+            inhalt: value.get("inhalt")?.as_str()?.to_string(),
+            fehler: value
                 .get("fehler")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
         }),
-        // Eine unbekannte Rolle wird **uebersprungen**, nicht geraten. Ein
-        // falsch wiederhergestellter Verlauf waere schlimmer als ein kuerzerer:
-        // er sieht vollstaendig aus.
+        // An unknown role is **skipped**, not guessed. A wrongly restored
+        // history would be worse than a shorter one: it looks complete.
         _ => None,
     }
 }
 
 pub fn sichern(sitzung: &Sitzung) -> Result<std::path::PathBuf, String> {
-    let pfad = ordner()?.join(format!("{}.json", sitzung.kennung));
+    let path = sessions_dir()?.join(format!("{}.json", sitzung.kennung));
 
-    let roh = serde_json::json!({
+    let raw = serde_json::json!({
         "kennung": sitzung.kennung,
         "anbieter": sitzung.anbieter,
-        "angelegt": sitzung.angelegt,
-        "beruehrt": jetzt(),
-        "verlauf": sitzung.verlauf.iter().map(nachricht_zu_json).collect::<Vec<_>>(),
+        "angelegt": sitzung.created,
+        "beruehrt": now(),
+        "verlauf": sitzung.verlauf.iter().map(message_to_json).collect::<Vec<_>>(),
     });
 
-    let text = serde_json::to_string_pretty(&roh)
+    let text = serde_json::to_string_pretty(&raw)
         .map_err(|e| format!("cannot serialize the session: {e}"))?;
 
-    std::fs::write(&pfad, format!("{text}\n"))
-        .map_err(|e| format!("cannot write {}: {e}", pfad.display()))?;
+    std::fs::write(&path, format!("{text}\n"))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
 
-    Ok(pfad)
+    Ok(path)
 }
 
 pub fn laden(kennung: &str) -> Result<Sitzung, String> {
-    // Keine Pfadtrenner in der Kennung: sonst zeigt `--fortsetzen ../../etwas`
-    // aus dem Ordner heraus.
+    // No path separators in the id: otherwise `--continue ../../something`
+    // points out of the folder.
     if kennung.contains('/') || kennung.contains('\\') || kennung.contains("..") {
         return Err(format!("'{kennung}' is not a session id."));
     }
 
-    let pfad = ordner()?.join(format!("{kennung}.json"));
+    let path = sessions_dir()?.join(format!("{kennung}.json"));
 
-    if !pfad.exists() {
+    if !path.exists() {
         return Err(format!(
             "There is no session '{kennung}'. See 'ai-brain-harness loop --sessions'."
         ));
     }
 
-    let text = std::fs::read_to_string(&pfad)
-        .map_err(|e| format!("cannot read {}: {e}", pfad.display()))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
-    let roh: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", pfad.display()))?;
+    let raw: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
 
     Ok(Sitzung {
         kennung: kennung.to_string(),
-        anbieter: roh
+        anbieter: raw
             .get("anbieter")
             .and_then(|a| a.as_str())
             .unwrap_or_default()
             .to_string(),
-        angelegt: roh
+        created: raw
             .get("angelegt")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0),
-        beruehrt: roh
+        touched: raw
             .get("beruehrt")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0),
-        verlauf: roh
+        verlauf: raw
             .get("verlauf")
             .and_then(|v| v.as_array())
-            .map_or_default(|liste| liste.iter().filter_map(nachricht_aus_json).collect()),
+            .map_or_default(|list| list.iter().filter_map(message_from_json).collect()),
     })
 }
 
-/// Alle Sitzungen, die neueste zuerst.
+/// All sessions, newest first.
 pub fn alle() -> Result<Vec<Sitzung>, String> {
-    let mut gefunden = Vec::new();
+    let mut found = Vec::new();
 
-    let eintraege =
-        std::fs::read_dir(ordner()?).map_err(|e| format!("cannot list the sessions: {e}"))?;
+    let entries =
+        std::fs::read_dir(sessions_dir()?).map_err(|e| format!("cannot list the sessions: {e}"))?;
 
-    for eintrag in eintraege.flatten() {
-        let pfad = eintrag.path();
+    for entry in entries.flatten() {
+        let path = entry.path();
 
-        if pfad.extension().and_then(|e| e.to_str()) != Some("json") {
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
             continue;
         }
 
-        let Some(kennung) = pfad.file_stem().and_then(|s| s.to_str()) else {
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
 
-        // Eine unlesbare Sitzung darf die Liste nicht zum Scheitern bringen —
-        // sonst macht eine kaputte Datei alle anderen unerreichbar.
-        if let Ok(sitzung) = laden(kennung) {
-            gefunden.push(sitzung);
+        // An unreadable session must not fail the list: otherwise one broken
+        // file makes all the others unreachable.
+        if let Ok(session) = laden(id) {
+            found.push(session);
         }
     }
 
-    // Neueste zuerst: absteigend, darum das Minus statt sort_by_key.
-    gefunden.sort_by_key(|s| std::cmp::Reverse(s.beruehrt));
+    // Newest first, so the key is reversed.
+    found.sort_by_key(|s| std::cmp::Reverse(s.touched));
 
-    Ok(gefunden)
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -247,15 +245,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn verlauf_uebersteht_den_umweg_ueber_json() {
-        let verlauf = [
-            Nachricht::Nutzer("Wie geht es dem Rechner?".to_string()),
+    fn history_survives_the_round_trip_through_json() {
+        let history = [
+            Nachricht::Nutzer("How is the machine doing?".to_string()),
             Nachricht::Modell {
-                text: Some("Ich sehe nach.".to_string()),
+                text: Some("Let me look.".to_string()),
                 griffe: vec![Griff {
                     id: "a".to_string(),
-                    name: "rechner-last".to_string(),
-                    argumente: serde_json::json!({ "pfad": "/" }),
+                    name: "machine-load".to_string(),
+                    argumente: serde_json::json!({ "path": "/" }),
                 }],
             },
             Nachricht::Ergebnis {
@@ -265,75 +263,72 @@ mod tests {
             },
         ];
 
-        let zurueck: Vec<Nachricht> = verlauf
+        let back: Vec<Nachricht> = history
             .iter()
-            .map(nachricht_zu_json)
-            .filter_map(|w| nachricht_aus_json(&w))
+            .map(message_to_json)
+            .filter_map(|w| message_from_json(&w))
             .collect();
 
-        assert_eq!(zurueck.len(), 3, "keine Nachricht darf verloren gehen");
+        assert_eq!(back.len(), 3, "no message may get lost");
 
-        match &zurueck[1] {
+        match &back[1] {
             Nachricht::Modell { text, griffe } => {
-                assert_eq!(text.as_deref(), Some("Ich sehe nach."));
-                assert_eq!(griffe[0].name, "rechner-last");
-                assert_eq!(griffe[0].argumente, serde_json::json!({ "pfad": "/" }));
+                assert_eq!(text.as_deref(), Some("Let me look."));
+                assert_eq!(griffe[0].name, "machine-load");
+                assert_eq!(griffe[0].argumente, serde_json::json!({ "path": "/" }));
             }
-            anders => panic!("falsche Rolle wiederhergestellt: {anders:?}"),
+            other => panic!("wrong role restored: {other:?}"),
         }
 
-        match &zurueck[2] {
+        match &back[2] {
             Nachricht::Ergebnis { id, inhalt, fehler } => {
                 assert_eq!(id, "a");
                 assert_eq!(inhalt, "up 21 days");
                 assert!(!fehler);
             }
-            anders => panic!("falsche Rolle wiederhergestellt: {anders:?}"),
+            other => panic!("wrong role restored: {other:?}"),
         }
     }
 
     #[test]
-    fn unbekannte_rolle_wird_uebersprungen_nicht_geraten() {
-        let roh = serde_json::json!({ "rolle": "zukunft", "text": "x" });
-        assert!(nachricht_aus_json(&roh).is_none());
+    fn unknown_role_is_skipped_not_guessed() {
+        let raw = serde_json::json!({ "rolle": "future", "text": "x" });
+        assert!(message_from_json(&raw).is_none());
     }
 
     #[test]
-    fn pfadtrenner_in_der_kennung_wird_abgelehnt() {
-        for boese in ["../../etc/passwd", "a/b", "..", "a\\b"] {
-            assert!(
-                laden(boese).is_err(),
-                "'{boese}' darf nicht als Kennung durchgehen"
-            );
+    fn path_separators_in_the_id_are_rejected() {
+        for evil in ["../../etc/passwd", "a/b", "..", "a\\b"] {
+            assert!(laden(evil).is_err(), "'{evil}' must not pass as an id");
         }
     }
 
     #[test]
-    fn titel_kommt_aus_der_ersten_frage() {
+    fn title_comes_from_the_first_question() {
         let mut s = Sitzung::neu("ollama");
         s.verlauf.push(Nachricht::Modell {
-            text: Some("egal".to_string()),
+            text: Some("whatever".to_string()),
             griffe: Vec::new(),
         });
         s.verlauf
-            .push(Nachricht::Nutzer("Wie viele Tasks sind offen?".to_string()));
+            .push(Nachricht::Nutzer("How many tasks are open?".to_string()));
 
-        assert_eq!(s.titel(), "Wie viele Tasks sind offen?");
+        assert_eq!(s.titel(), "How many tasks are open?");
     }
 
     #[test]
-    fn langer_titel_wird_auf_zeichen_geschnitten() {
+    fn long_title_is_cut_on_chars() {
         let mut s = Sitzung::neu("ollama");
         s.verlauf.push(Nachricht::Nutzer("ä".repeat(100)));
 
-        // Nach Bytes geschnitten geriete das in Panik.
+        // Cut on bytes, this would panic.
         assert_eq!(s.titel().chars().count(), 61);
     }
 
     #[test]
-    fn zuege_zaehlen_nur_nutzerfragen() {
+    fn turns_count_only_user_questions() {
         let mut s = Sitzung::neu("ollama");
-        s.verlauf.push(Nachricht::Nutzer("eins".to_string()));
+        s.verlauf.push(Nachricht::Nutzer("one".to_string()));
         s.verlauf.push(Nachricht::Modell {
             text: None,
             griffe: Vec::new(),
@@ -343,13 +338,13 @@ mod tests {
             inhalt: "x".to_string(),
             fehler: false,
         });
-        s.verlauf.push(Nachricht::Nutzer("zwei".to_string()));
+        s.verlauf.push(Nachricht::Nutzer("two".to_string()));
 
         assert_eq!(s.zuege(), 2);
     }
 
     #[test]
-    fn titel_ohne_frage_bleibt_lesbar() {
+    fn title_without_question_stays_readable() {
         assert_eq!(Sitzung::neu("x").titel(), "(no question)");
     }
 }

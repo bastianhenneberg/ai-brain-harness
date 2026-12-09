@@ -1,18 +1,18 @@
-//! `brain` — der Einstieg.
+//! `brain`: the entry point.
 //!
-//! **Ein Wort, und es geht auf.** Das ist der ganze Zweck. Technisch kann
-//! `chat` nichts, was `claude` nicht auch koennte — aber niemand soll wissen
-//! muessen, in welchem Verzeichnis er steht, welche Rechte gelten und wie das
-//! Projekt heisst. Der Befehl nimmt das ab und zeigt es.
+//! **One word, and it opens.** That is the whole purpose. Technically `chat`
+//! can do nothing `claude` could not do as well, but nobody should have to
+//! know which directory they are in, which rights apply and what the project
+//! is called. The command takes that off them and shows it.
 //!
-//! **Das Fenster gehoert weiterhin dem Werkzeug.** Wir mieten die Schleife
-//! (siehe `agent.rs`), also mieten wir auch die Eingabezeile. Was uns gehoert,
-//! ist alles davor: Projekt, Identitaet, Rechte, Register — und der Schirm,
-//! der zeigt, was man in der Hand hat.
+//! **The window still belongs to the tool.** We rent the loop (see
+//! `agent.rs`), so we rent the input line too. What is ours is everything
+//! before it: project, identity, rights, register, and the screen that shows
+//! what you are working with.
 //!
-//! Unterschied zu `agent`: Dort ist die Eingabe zu und die Ausgabe geht in ein
-//! Protokoll; hier erbt das Werkzeug das Terminal. Deshalb gibt es fuer ein
-//! Gespraech kein Protokoll bei uns — der Verlauf liegt beim Werkzeug.
+//! Difference to `agent`: there the input is closed and the output goes into a
+//! log; here the tool inherits the terminal. That is why we keep no log of a
+//! conversation: the history lives with the tool.
 
 use std::path::Path;
 use std::process::Command;
@@ -21,18 +21,17 @@ use crate::agent::{Modell, Rechte};
 use crate::config::{self, Connection};
 use crate::{freigabe, register};
 
-/// Den Projekt-Slug aus der naechsten CLAUDE.md lesen, die einen nennt.
+/// Read the project slug from the nearest CLAUDE.md that names one.
 ///
-/// **Dieselbe Regel wie das imkr-Plugin** (`plugins/ai-brain/start.sh`):
-/// Abschnitt `## AI Brain`, darin ein Slug in Grave-Zeichen. Zwei Programme,
-/// die dasselbe Verzeichnis verschieden beantworten, waeren schlimmer als
-/// keines von beiden.
+/// **Same rule as the imkr plugin** (`plugins/ai-brain/start.sh`): section
+/// `## AI Brain`, with a slug in backticks inside. Two programs that answer the
+/// same directory differently would be worse than neither.
 pub fn projekt_aus_claude_md(start: &Path) -> Option<String> {
     let mut dir = Some(start);
 
     while let Some(d) = dir {
         if let Ok(text) = std::fs::read_to_string(d.join("CLAUDE.md")) {
-            if let Some(slug) = slug_aus_text(&text) {
+            if let Some(slug) = slug_from_text(&text) {
                 return Some(slug);
             }
         }
@@ -43,35 +42,35 @@ pub fn projekt_aus_claude_md(start: &Path) -> Option<String> {
     None
 }
 
-/// Der Slug aus dem Abschnitt `## AI Brain`, sonst nichts.
+/// The slug from the `## AI Brain` section, nothing else.
 ///
-/// Bewusst nur dort: Ein Grave-Wort irgendwo sonst in einer CLAUDE.md ist ein
-/// Codebeispiel, kein Projektname.
-fn slug_aus_text(text: &str) -> Option<String> {
-    let mut im_abschnitt = false;
+/// Only there on purpose: a backtick word anywhere else in a CLAUDE.md is a
+/// code example, not a project name.
+fn slug_from_text(text: &str) -> Option<String> {
+    let mut in_section = false;
 
-    for zeile in text.lines() {
-        if zeile.starts_with("## ") {
-            im_abschnitt = zeile.trim_end().eq_ignore_ascii_case("## AI Brain");
+    for line in text.lines() {
+        if line.starts_with("## ") {
+            in_section = line.trim_end().eq_ignore_ascii_case("## AI Brain");
             continue;
         }
 
-        if !im_abschnitt {
+        if !in_section {
             continue;
         }
 
-        let klein = zeile.to_ascii_lowercase();
+        let lower = line.to_ascii_lowercase();
 
-        if !klein.contains("slug") {
+        if !lower.contains("slug") {
             continue;
         }
 
-        if let Some(rest) = zeile.split_once('`') {
-            if let Some((wort, _)) = rest.1.split_once('`') {
-                let wort = wort.trim();
+        if let Some(rest) = line.split_once('`') {
+            if let Some((word, _)) = rest.1.split_once('`') {
+                let word = word.trim();
 
-                if !wort.is_empty() {
-                    return Some(wort.to_string());
+                if !word.is_empty() {
+                    return Some(word.to_string());
                 }
             }
         }
@@ -80,49 +79,49 @@ fn slug_aus_text(text: &str) -> Option<String> {
     None
 }
 
-/// Was die Umgebung ueber Anbieter und Modell sagt.
+/// What the environment says about provider and model.
 ///
-/// Die CLI verwaltet das NICHT — imkr tut es ueber Konten
-/// (`imkr account add … --url … --model …`), und ein Kindprozess erbt die
-/// Variablen. Hier werden sie nur gelesen, um sie anzuzeigen: Wer nicht sieht,
-/// mit wem er spricht, kann es auch nicht pruefen.
-fn anbieter() -> Option<String> {
-    let modell = std::env::var("ANTHROPIC_MODEL")
+/// The CLI does NOT manage this: imkr does, through accounts
+/// (`imkr account add … --url … --model …`), and a child process inherits the
+/// variables. They are only read here to show them: whoever cannot see whom
+/// they are talking to cannot check it either.
+fn provider() -> Option<String> {
+    let model = std::env::var("ANTHROPIC_MODEL")
         .ok()
         .filter(|s| !s.is_empty());
-    let adresse = std::env::var("ANTHROPIC_BASE_URL")
+    let address = std::env::var("ANTHROPIC_BASE_URL")
         .ok()
         .filter(|s| !s.is_empty());
 
-    match (adresse, modell) {
-        (Some(a), Some(m)) => Some(format!("{m} via {}", kurz(&a))),
-        (Some(a), None) => Some(kurz(&a)),
+    match (address, model) {
+        (Some(a), Some(m)) => Some(format!("{m} via {}", host_only(&a))),
+        (Some(a), None) => Some(host_only(&a)),
         (None, Some(m)) => Some(m),
         (None, None) => None,
     }
 }
 
-/// Von einer Adresse bleibt der Rechnername — mehr passt nicht in eine Zeile.
-fn kurz(adresse: &str) -> String {
-    adresse
+/// Of an address only the host name stays: more does not fit on one line.
+fn host_only(address: &str) -> String {
+    address
         .trim_start_matches("https://")
         .trim_start_matches("http://")
         .split('/')
         .next()
-        .unwrap_or(adresse)
+        .unwrap_or(address)
         .to_string()
 }
 
-/// Wie viele Eintraege der Abgleich auf die Platte gelegt hat.
-fn skills_gezaehlt() -> usize {
-    let Ok(heimat) = std::env::var("HOME") else {
+/// How many entries the sync has put on disk.
+fn count_skills() -> usize {
+    let Ok(home) = std::env::var("HOME") else {
         return 0;
     };
 
     ["skills", "agents"]
         .iter()
-        .map(|was| {
-            std::fs::read_dir(Path::new(&heimat).join(".claude").join(was)).map_or(0, |d| {
+        .map(|kind| {
+            std::fs::read_dir(Path::new(&home).join(".claude").join(kind)).map_or(0, |d| {
                 d.filter_map(Result::ok)
                     .filter(|e| e.path().is_dir())
                     .count()
@@ -131,16 +130,16 @@ fn skills_gezaehlt() -> usize {
         .sum()
 }
 
-/// Der Name der Instanz, frisch statt aus der Ablage.
+/// The instance's name, fresh instead of from the stored connection.
 ///
-/// **Warum nicht einfach `connection.instance_name`?** Weil der beim Koppeln
-/// festgehalten wurde und seitdem veraltet sein kann: Auf diesem Rechner stand
-/// dort am 15.10.2026 noch „Laravel", waehrend die Instanz laengst „AI Brain"
-/// heisst. Ein Begruessungsschirm mit falschem Namen ist schlimmer als keiner.
+/// **Why not just `connection.instance_name`?** Because that was recorded at
+/// pairing and may be stale since: an instance renamed after pairing would
+/// still greet with its old name. A welcome screen with the wrong name is worse
+/// than none.
 ///
-/// Der Steckbrief braucht keine Anmeldung und ist eine kurze Anfrage. Scheitert
-/// sie — kein Netz, Instanz aus —, gilt der gemerkte Name: Dass der Name alt
-/// ist, darf das Gespraech nicht aufhalten.
+/// The profile needs no sign-in and is a short request. If it fails (no
+/// network, instance down), the stored name applies: a stale name must not hold
+/// up the conversation.
 pub fn instanzname(connection: &Connection) -> String {
     let url = format!(
         "{}/.well-known/ai-brain",
@@ -157,66 +156,65 @@ pub fn instanzname(connection: &Connection) -> String {
         .unwrap_or_else(|| connection.instance_name.clone())
 }
 
-fn schirm(
+fn welcome_screen(
     connection: &Connection,
-    modell: Modell,
-    projekt: Option<&str>,
-    verzeichnis: &Path,
-    rechte: Rechte,
-    lauf: &str,
+    model: Modell,
+    project: Option<&str>,
+    dir: &Path,
+    rights: Rechte,
+    run: &str,
 ) {
-    let breite = 64;
+    let width = 64;
 
     let name = instanzname(connection);
 
     println!();
     println!("  \x1b[1m{name}\x1b[0m · {}", connection.base_url);
-    println!("  {}", "─".repeat(breite));
+    println!("  {}", "─".repeat(width));
 
-    // Bewusst NICHT `connection.device_name`: Der stammt vom Koppeln und kann
-    // umbenannt worden sein — auf diesem Rechner stand dort „omarchy (linux
-    // x86_64)", waehrend die Instanz ihn „Agent-Host" nennt. Besitzer und
-    // Rechnername sind beide lokal ermittelbar und koennen nicht veralten.
+    // NOT `connection.device_name` on purpose: that comes from pairing and may
+    // have been renamed on the instance since. Owner and host name can both be
+    // read locally and cannot go stale.
     println!(
         "  Signed in  {} · {}",
         connection.owner,
         gethostname::gethostname().to_string_lossy()
     );
 
-    match projekt {
-        Some(p) => println!("  Project    {p}  ·  {}", verzeichnis.display()),
+    match project {
+        Some(p) => println!("  Project    {p}  ·  {}", dir.display()),
         None => println!(
             "  Project    —  ·  {}  \x1b[2m(no CLAUDE.md with a slug)\x1b[0m",
-            verzeichnis.display()
+            dir.display()
         ),
     }
 
-    let anbieterzeile = anbieter().map_or_else(
-        || format!("{}  ·  default account", modell.programm()),
-        |a| format!("{}  ·  {a}", modell.programm()),
+    let engine_line = provider().map_or_else(
+        || format!("{}  ·  default account", model.programm()),
+        |a| format!("{}  ·  {a}", model.programm()),
     );
 
-    println!("  Engine     {anbieterzeile}");
+    println!("  Engine     {engine_line}");
     println!(
         "  Rights     {}",
-        match rechte {
+        match rights {
             Rechte::Fragend => "asks before every action",
             Rechte::Schreibend => "may write",
             Rechte::Vollzugriff => "full access",
         }
     );
 
-    let skills = skills_gezaehlt();
+    let skills = count_skills();
 
     println!("  Loaded     tools of {name}  ·  {skills} entry(ies) from the repository");
-    println!("  Run        {lauf}");
-    println!("  {}", "─".repeat(breite));
+    println!("  Run        {run}");
+    println!("  {}", "─".repeat(width));
     println!();
 }
 
 /// `brain` / `ai-brain-harness chat [...]`
 pub fn starten(args: &[String]) -> Result<(), String> {
-    let wert = |name: &str| -> Option<String> {
+    let value = |name: &str| -> Option<String> {
         args.iter()
             .position(|a| a == name)
             .and_then(|i| args.get(i + 1))
@@ -224,110 +222,109 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             .cloned()
     };
 
-    let hat = |name: &str| args.iter().any(|a| a == name);
+    let has = |name: &str| args.iter().any(|a| a == name);
 
-    let modell = match wert("--modell").or_else(|| wert("--model")) {
+    let model = match value("--modell").or_else(|| value("--model")) {
         Some(w) => Modell::aus(&w)?,
         None => Modell::Claude,
     };
 
-    let verzeichnis = match wert("--verzeichnis").or_else(|| wert("--dir")) {
+    let dir = match value("--verzeichnis").or_else(|| value("--dir")) {
         Some(p) => freigabe::aufloesen(&p)?,
         None => std::env::current_dir()
             .map_err(|e| format!("cannot read the working directory: {e}"))?,
     };
 
-    let rechte = if hat("--vollzugriff") {
+    let rights = if has("--vollzugriff") {
         Rechte::Vollzugriff
-    } else if hat("--schreibend") {
+    } else if has("--schreibend") {
         Rechte::Schreibend
     } else {
         Rechte::Fragend
     };
 
-    if rechte != Rechte::Fragend && !freigabe::ist_frei(&verzeichnis) {
+    if rights != Rechte::Fragend && !freigabe::ist_frei(&dir) {
         return Err(format!(
             "{} is not granted — more rights apply only in granted directories.\n\
              Grant it:  ai-brain-harness grant add {}",
-            verzeichnis.display(),
-            verzeichnis.display()
+            dir.display(),
+            dir.display()
         ));
     }
 
-    let projekt = wert("--projekt")
-        .or_else(|| wert("--project"))
-        .or_else(|| projekt_aus_claude_md(&verzeichnis));
+    let project = value("--projekt")
+        .or_else(|| value("--project"))
+        .or_else(|| projekt_aus_claude_md(&dir));
 
     let connection = config::load()?;
 
-    // Ein Gespraech in einem imkr-Pane uebernimmt DESSEN Adresse, statt einen
-    // neuen Pane zu erzeugen — `brain` wird aus dem Pane heraus gerufen, nicht
-    // davor.
+    // A conversation in an imkr pane takes over THAT pane's address instead of
+    // creating a new pane: `brain` is called from inside the pane, not before
+    // it.
     let pane = std::env::var("IMKR_PANE").ok().filter(|p| !p.is_empty());
 
-    let lauf = register::anlegen(register::NeuerLauf {
-        modell: modell.programm().to_string(),
-        verzeichnis: verzeichnis.display().to_string(),
-        projekt: projekt.clone(),
+    let run = register::anlegen(register::NeuerLauf {
+        modell: model.programm().to_string(),
+        verzeichnis: dir.display().to_string(),
+        projekt: project.clone(),
         task: None,
         auftrag: Some("conversation".to_string()),
         pid: None,
         pane,
     })?;
 
-    schirm(
+    welcome_screen(
         &connection,
-        modell,
-        projekt.as_deref(),
-        &verzeichnis,
-        rechte,
-        &lauf.id,
+        model,
+        project.as_deref(),
+        &dir,
+        rights,
+        &run.id,
     );
 
-    // Ohne Terminal gibt es kein Gespraech. Ohne diese Pruefung faellt `claude`
-    // in seinen Druckmodus und meldet „Input must be provided either through
-    // stdin or as a prompt argument when using --print" — eine Fehlermeldung,
-    // die auf das falsche Problem zeigt.
+    // Without a terminal there is no conversation. Without this check `claude`
+    // falls into its print mode and reports "Input must be provided either
+    // through stdin or as a prompt argument when using --print", an error that
+    // points at the wrong problem.
     if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
-        register::abschliessen(&lauf.id, None, Some("no terminal".to_string()))?;
+        register::abschliessen(&run.id, None, Some("no terminal".to_string()))?;
 
         return Err(format!(
             "`chat` needs a terminal — here the input comes from a file or a pipe.\n\
              For an unattended run:  ai-brain-harness agent \"…\"{}",
-            projekt.map_or_default(|p| format!(" --project {p}"))
+            project.map_or_default(|p| format!(" --project {p}"))
         ));
     }
 
-    let mut befehl = Command::new(modell.programm());
-    befehl.current_dir(&verzeichnis);
-    befehl.args(modell.gespraech_args(rechte, hat("--weiter"))?);
+    let mut command = Command::new(model.programm());
+    command.current_dir(&dir);
+    command.args(model.gespraech_args(rights, has("--weiter"))?);
 
-    // Ein- und Ausgabe werden GEERBT. Das ist der ganze Unterschied zu einem
-    // Lauf: Dort ist die Eingabe zu und die Ausgabe geht in eine Datei, hier
-    // ist das Terminal die Oberflaeche.
-    let mut kind = befehl
+    // Input and output are INHERITED. That is the whole difference to a run:
+    // there the input is closed and the output goes into a file, here the
+    // terminal is the interface.
+    let mut child = command
         .spawn()
-        .map_err(|e| format!("could not start {}: {e}", modell.programm()))?;
+        .map_err(|e| format!("could not start {}: {e}", model.programm()))?;
 
-    register::pid_setzen(&lauf.id, kind.id())?;
+    register::pid_setzen(&run.id, child.id())?;
 
-    // **Warum hier gewartet wird statt `status()`.** Ein Lauf ohne imkr-Pane
-    // hat keinen anderen Aufseher als diesen Prozess. Ohne Lebenszeichen
-    // erklaert ihn das Register nach drei Minuten fuer verschwunden — ein
-    // Gespraech, an dem jemand gerade tippt, staende in `agents` als Fehler.
-    // Gefunden, als imkr `brain` in ein eigenes Fenster haengte.
+    // **Why this polls instead of calling `status()`.** A run without an imkr
+    // pane has no other supervisor than this process. Without a heartbeat the
+    // register declares it gone after three minutes, and a conversation someone
+    // is typing in would show up in `agents` as failed.
     let status = loop {
-        match kind.try_wait() {
+        match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                let _ = register::herzschlag(&lauf.id);
+                let _ = register::herzschlag(&run.id);
                 std::thread::sleep(std::time::Duration::from_secs(30));
             }
             Err(e) => return Err(format!("cannot watch the run: {e}")),
         }
     };
 
-    register::abschliessen(&lauf.id, status.code(), None)?;
+    register::abschliessen(&run.id, status.code(), None)?;
 
     println!();
     println!("  Conversation ended. Continue:  ai-brain-harness chat --continue");
@@ -337,34 +334,34 @@ pub fn starten(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{kurz, slug_aus_text};
+    use super::{host_only, slug_from_text};
 
     #[test]
-    fn slug_kommt_nur_aus_dem_ai_brain_abschnitt() {
-        let text = "# Projekt\n\n## Sonstiges\n\nProjekt-Slug: `falsch`\n\n\
-                    ## AI Brain\n\nProjekt-Slug: `richtig`\n";
+    fn slug_comes_only_from_the_ai_brain_section() {
+        let text = "# Project\n\n## Other\n\nProject slug: `wrong`\n\n\
+                    ## AI Brain\n\nProject slug: `right`\n";
 
-        assert_eq!(slug_aus_text(text).as_deref(), Some("richtig"));
+        assert_eq!(slug_from_text(text).as_deref(), Some("right"));
     }
 
     #[test]
-    fn ein_abschnitt_endet_an_der_naechsten_ueberschrift() {
-        // Ohne das Beenden liefe der Abschnitt bis zum Dateiende und ein
-        // Codebeispiel weiter unten wuerde zum Projektnamen.
-        let text = "## AI Brain\n\nkein Slug hier\n\n## Lint\n\nProjekt-Slug: `falsch`\n";
+    fn a_section_ends_at_the_next_heading() {
+        // Without ending it, the section would run to the end of the file and
+        // a code example further down would become the project name.
+        let text = "## AI Brain\n\nno slug here\n\n## Lint\n\nProject slug: `wrong`\n";
 
-        assert_eq!(slug_aus_text(text), None);
+        assert_eq!(slug_from_text(text), None);
     }
 
     #[test]
-    fn ohne_abschnitt_kein_slug() {
-        assert_eq!(slug_aus_text("# Nur ein Titel\n\n`irgendwas`\n"), None);
+    fn no_section_no_slug() {
+        assert_eq!(slug_from_text("# Just a title\n\n`anything`\n"), None);
     }
 
     #[test]
-    fn adresse_wird_auf_den_rechnernamen_gekuerzt() {
-        assert_eq!(kurz("https://openrouter.ai/api/v1"), "openrouter.ai");
-        assert_eq!(kurz("http://127.0.0.1:11434"), "127.0.0.1:11434");
-        assert_eq!(kurz("ollama.local"), "ollama.local");
+    fn address_is_cut_to_the_host_name() {
+        assert_eq!(host_only("https://openrouter.ai/api/v1"), "openrouter.ai");
+        assert_eq!(host_only("http://127.0.0.1:11434"), "127.0.0.1:11434");
+        assert_eq!(host_only("ollama.local"), "ollama.local");
     }
 }

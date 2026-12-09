@@ -1,26 +1,24 @@
-//! `agent` — einen Agentenlauf auf diesem Rechner starten.
+//! `agent` — start an agent run on this machine.
 //!
-//! **Die Schleife wird gemietet, nicht gebaut.** Dieses Programm ruft `claude`
-//! bzw. `codex` auf. Kein eigener Modellaufruf, kein eigener Werkzeug-Dispatch,
-//! keine eigene Kontextkürzung. Zwei Gründe:
+//! **The loop is rented, not built.** This program calls `claude` or `codex`.
+//! No model calls of its own, no tool dispatch of its own, no context trimming
+//! of its own. Two reasons:
 //!
-//! 1. Der Claude Agent SDK *ist* Claude Code als Bibliothek — eine eigene
-//!    Schleife brächte bei Claude nichts, was es nicht schon gibt.
-//! 2. Für Codex, Ollama und `OpenRouter` löst sie gar nichts. `NanoClaw` braucht
-//!    heute **zwei** Mechanismen (SDK für Claude, codex-CLI für Codex); mieten
-//!    ergibt **einen** für alle.
+//! 1. The Claude Agent SDK *is* Claude Code as a library — a loop of our own
+//!    would add nothing for Claude that does not already exist.
+//! 2. For Codex, Ollama and `OpenRouter` it solves nothing at all. `NanoClaw`
+//!    needs **two** mechanisms (SDK for Claude, codex CLI for Codex); renting
+//!    gives **one** for all.
 //!
-//! Was dieses Modul beiträgt, ist das, was dem gemieteten Agenten fehlt:
-//! Kontext aus AI Brain, eine geprüfte Umgebung, ein Eintrag im Lauf-Register
-//! und ein Protokoll.
+//! What this module adds is what the rented agent lacks: context from AI
+//! Brain, a checked environment, an entry in the run register and a log.
 //!
-//! **Rechte: bewusst keine Erweiterung.** Hier wird **kein**
-//! `--permission-mode` gesetzt. Der unbeaufsichtigte Vollzugriff ist das Ziel
-//! der Idee, aber er gehört hinter die Verzeichnis-Freigabe (`freigabe.rs`) — und ein
-//! Riegel, der nach dem Ding gebaut wird, das er sichern soll, hat nie
-//! existiert. Bis dahin läuft ein Lauf mit den Vorgaben des jeweiligen
-//! Werkzeugs.
+//! **Rights: deliberately not widened by default.** Elevated rights
+//! (`--permission-mode` and friends) are only set behind the directory grant
+//! (`freigabe.rs`) — a lock built after the thing it is meant to secure has
+//! never existed. Without a grant a run uses the defaults of the tool.
 
+use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -31,14 +29,13 @@ use crate::freigabe;
 use crate::mcp;
 use crate::register::{self, NeuerLauf};
 
-/// Sitzungsvariablen, die ein von hier gestarteter Agent **nicht** erben darf.
+/// Session variables an agent started from here must **not** inherit.
 ///
-/// Wird `claude` aus einer laufenden Claude-Code-Sitzung gestartet, hält es sich
-/// für ein Kind davon: „Transcript saving is off — inherited
-/// `CLAUDE_CODE_CHILD_SESSION` marker". Dieselbe Falle hat imkr bei seinem
-/// Server-Daemon getroffen (v0.9.6). Ein langlebiger Prozess, den ein Agent
-/// starten kann, darf dessen Sitzungsumgebung nicht weitergeben.
-const FREMDE_SITZUNGSVARIABLEN: &[&str] = &[
+/// If `claude` is started from inside a running Claude Code session, it takes
+/// itself for a child of it: "Transcript saving is off — inherited
+/// `CLAUDE_CODE_CHILD_SESSION` marker". A long-lived process that an agent can
+/// start must not pass that agent's session environment on.
+const INHERITED_SESSION_VARS: &[&str] = &[
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_CHILD_SESSION",
@@ -47,50 +44,47 @@ const FREMDE_SITZUNGSVARIABLEN: &[&str] = &[
     "CLAUDE_EFFORT",
 ];
 
-/// Wie oft ein Lebenszeichen ins Register geschrieben wird. Deutlich unter der
-/// Toleranz des Registers (180 s), damit ein einzelner verpasster Takt den Lauf
-/// nicht als verschwunden abstempelt.
-const HERZSCHLAG_TAKT: Duration = Duration::from_secs(30);
+/// How often a heartbeat is written to the register. Well below the
+/// register's tolerance (180 s), so a single missed beat does not mark the run
+/// as gone.
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 
-/// Wie lange ein Lauf höchstens dauert, wenn nichts anderes gesagt wird.
+/// The longest a run may take unless told otherwise.
 ///
-/// Eine Vorgabe und nicht „unbegrenzt": Ein unbeaufsichtigter Lauf, der hängt,
-/// hält sonst ewig seinen Herzschlag und sieht für jeden Leser gesund aus.
-/// Hermes hatte dafür `gateway_timeout: 1800`; eine Stunde ist für eine
-/// Coding-Aufgabe die grosszügigere Wahl. `--zeitgrenze 0` hebt sie auf.
-const ZEITGRENZE_VORGABE: Duration = Duration::from_secs(3600);
+/// A default rather than "unlimited": an unattended run that hangs would
+/// otherwise keep its heartbeat forever and look healthy to every reader.
+/// `--zeitgrenze 0` lifts it.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3600);
 
-/// Welche Unterhaltung der Lauf benutzt.
+/// Which conversation the run uses.
 ///
-/// Die grösste Lücke gegenüber Hermes war, dass unsere Läufe einmalig waren:
-/// `claude -p` beginnt jedes Mal von vorn, während Hermes Sitzungen über
-/// Monate hält. Die Schalter dafür gibt es in beiden Werkzeugen, wir reichten
-/// sie nur nicht durch.
+/// Both tools can continue an earlier conversation; without this every run
+/// would start from scratch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Sitzungswahl {
-    /// Frische Unterhaltung. `kennung` ist eine selbst erzeugte UUID, mit der
-    /// dieser Lauf später fortgesetzt werden kann — nur Claude nimmt eine
-    /// vorgegebene (`--session-id`); codex vergibt seine eigene.
-    Neu { kennung: Option<String> },
-    /// Die letzte Unterhaltung in diesem Verzeichnis (`claude -c`,
+pub enum SessionChoice {
+    /// A fresh conversation. `id` is a self-generated UUID with which this run
+    /// can be continued later — only Claude accepts a given one
+    /// (`--session-id`); codex assigns its own.
+    New { id: Option<String> },
+    /// The last conversation in this directory (`claude -c`,
     /// `codex exec resume --last`).
-    Letzte,
-    /// Eine bestimmte (`claude -r <id>`, `codex exec resume <id>`).
-    Bestimmte(String),
+    Last,
+    /// A specific one (`claude -r <id>`, `codex exec resume <id>`).
+    Specific(String),
 }
 
-/// Wie viel ein Lauf darf.
+/// How much a run may do.
 ///
-/// Die Stufen über `Fragend` brauchen eine Verzeichnis-Freigabe. Das
-/// ist die ganze Idee des Riegels: Gesichert wird nicht „ein Agent läuft", sondern
-/// „ein Agent fragt nicht mehr".
+/// The levels above `Fragend` need a directory grant. That is the whole idea
+/// of the lock: what is guarded is not "an agent runs" but "an agent stops
+/// asking".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rechte {
-    /// Vorgaben des Werkzeugs — es fragt, bevor es etwas tut.
+    /// The tool's defaults — it asks before it does anything.
     Fragend,
-    /// Darf Dateien im Arbeitsbereich schreiben, Shell bleibt gefragt.
+    /// May write files in the workspace; shell commands still ask.
     Schreibend,
-    /// Fragt nichts mehr. Der „God-Mode".
+    /// Asks nothing any more. "God mode".
     Vollzugriff,
 }
 
@@ -101,16 +95,16 @@ pub enum Modell {
 }
 
 impl Modell {
-    pub fn aus(wort: &str) -> Result<Self, String> {
-        match wort {
+    pub fn aus(word: &str) -> Result<Self, String> {
+        match word {
             "claude" => Ok(Modell::Claude),
             "codex" => Ok(Modell::Codex),
             "ollama" | "openrouter" => Err(format!(
-                "`{wort}` is not wired up yet. It runs through the codex CLI \
+                "`{word}` is not wired up yet. It runs through the codex CLI \
                  with its own base address — until that is built in here, use \
                  `--model codex` with an account set up for it."
             )),
-            sonst => Err(format!("Unknown model `{sonst}`. Possible: claude, codex.")),
+            other => Err(format!("Unknown model `{other}`. Possible: claude, codex.")),
         }
     }
 
@@ -121,28 +115,27 @@ impl Modell {
         }
     }
 
-    fn wort(&self) -> &'static str {
+    fn name(&self) -> &'static str {
         match self {
             Modell::Claude => "claude",
             Modell::Codex => "codex",
         }
     }
 
-    /// Die Rechte-Schalter, abgelesen an `--help` der Werkzeuge.
-    /// Die Befehlszeile fuer ein GESPRAECH — wie `befehl_interaktiv`, nur ohne
-    /// Auftragstext.
+    /// The command line for a CONVERSATION — like `interactive_args`, only
+    /// without an instruction.
     ///
-    /// Der Unterschied ist nur der fehlende Text: Ohne ihn startet das Werkzeug
-    /// in seinen Gespraechsmodus statt eine Aufgabe abzuarbeiten. Deshalb steht
-    /// das hier und nicht in `chat.rs` — die Regeln, welcher Schalter welche
-    /// Rechte bedeutet, gibt es genau einmal.
-    pub fn gespraech_args(&self, rechte: Rechte, weiter: bool) -> Result<Vec<String>, String> {
+    /// The missing text is the only difference: without it the tool starts in
+    /// its conversation mode instead of working through a task. That is why
+    /// this lives here and not in `chat.rs` — the rules for which flag means
+    /// which rights exist exactly once.
+    pub fn gespraech_args(&self, rights: Rechte, resume: bool) -> Result<Vec<String>, String> {
         let mut args = Vec::new();
 
-        match (self, weiter) {
+        match (self, resume) {
             (Modell::Claude, true) => args.push("-c".to_string()),
-            // `codex resume --last` ist ein eigener Unterbefehl und muss VOR
-            // den Schaltern stehen.
+            // `codex resume --last` is a subcommand of its own and must come
+            // BEFORE the flags.
             (Modell::Codex, true) => {
                 args.push("resume".to_string());
                 args.push("--last".to_string());
@@ -150,15 +143,16 @@ impl Modell {
             _ => {}
         }
 
-        // `in_resume` gilt nur fuer `codex exec resume`; das interaktive
-        // `codex resume` kennt die Schalter weiterhin.
-        args.extend(self.rechte_args(rechte, false)?);
+        // `in_resume` only applies to `codex exec resume`; the interactive
+        // `codex resume` still knows the flags.
+        args.extend(self.rights_args(rights, false)?);
 
         Ok(args)
     }
 
-    fn rechte_args(&self, rechte: Rechte, in_resume: bool) -> Result<Vec<String>, String> {
-        Ok(match (self, rechte) {
+    /// The rights flags, taken from the tools' `--help`.
+    fn rights_args(&self, rights: Rechte, in_resume: bool) -> Result<Vec<String>, String> {
+        Ok(match (self, rights) {
             (_, Rechte::Fragend) => Vec::new(),
             (Modell::Claude, Rechte::Schreibend) => {
                 vec!["--permission-mode".into(), "acceptEdits".into()]
@@ -166,10 +160,10 @@ impl Modell {
             (Modell::Claude, Rechte::Vollzugriff) => {
                 vec!["--permission-mode".into(), "bypassPermissions".into()]
             }
-            // `codex exec resume` kennt KEIN `-s/--sandbox` — nur den
-            // Vollzugriff-Schalter. Die Stufe stillschweigend fallen zu lassen
-            // wäre das Schlimmste: Der Lauf liefe dann mit anderen Rechten als
-            // verlangt, und niemand sähe es.
+            // `codex exec resume` has NO `-s/--sandbox` — only the full-access
+            // flag. Silently dropping the level would be the worst option: the
+            // run would have different rights than requested, and nobody would
+            // notice.
             (Modell::Codex, Rechte::Schreibend) if in_resume => {
                 return Err("`codex exec resume` has no `-s/--sandbox` — `--write` \
                             cannot be expressed when continuing with codex. Either \
@@ -184,34 +178,35 @@ impl Modell {
         })
     }
 
-    /// Der Aufruf für ein Pane: **interaktiv**, mit dem Vorlauf als Argument.
+    /// The command line for a pane: **interactive**, with the preamble as
+    /// argument.
     ///
-    /// Kein `-p`: Ein Pane ist zum Zusehen und Mitreden da. Mit `-p` wäre die
-    /// Antwort gedruckt und das Pane sofort wieder zu — dann hätte der Umweg
-    /// über imkr keinen Sinn. Beide Werkzeuge nehmen einen Start-Auftrag als
-    /// Argument (`claude [options] [prompt]`, `codex [OPTIONS] [PROMPT]`).
-    fn befehl_interaktiv(
+    /// No `-p`: a pane is there to watch and talk along. With `-p` the answer
+    /// would be printed and the pane closed right away — then going through
+    /// imkr would be pointless. Both tools take an initial instruction as
+    /// argument (`claude [options] [prompt]`, `codex [OPTIONS] [PROMPT]`).
+    fn interactive_args(
         &self,
-        auftrag: &str,
-        rechte: Rechte,
-        sitzung: &Sitzungswahl,
+        instruction: &str,
+        rights: Rechte,
+        session: &SessionChoice,
     ) -> Result<Vec<String>, String> {
         let mut args = Vec::new();
 
-        match (self, sitzung) {
-            (Modell::Claude, Sitzungswahl::Neu { kennung: Some(k) }) => {
+        match (self, session) {
+            (Modell::Claude, SessionChoice::New { id: Some(k) }) => {
                 args.push("--session-id".to_string());
                 args.push(k.clone());
             }
-            (Modell::Claude, Sitzungswahl::Letzte) => args.push("-c".to_string()),
-            (Modell::Claude, Sitzungswahl::Bestimmte(id)) => {
+            (Modell::Claude, SessionChoice::Last) => args.push("-c".to_string()),
+            (Modell::Claude, SessionChoice::Specific(id)) => {
                 args.push("-r".to_string());
                 args.push(id.clone());
             }
-            // Interaktives codex setzt die Sitzung über `codex resume`; das ist
-            // ein anderer Aufruf und hier bewusst nicht gebaut, statt einen
-            // Schalter zu erfinden.
-            (Modell::Codex, Sitzungswahl::Letzte | Sitzungswahl::Bestimmte(_)) => {
+            // Interactive codex continues a session via `codex resume`; that is
+            // a different invocation and deliberately not built here, rather
+            // than inventing a flag.
+            (Modell::Codex, SessionChoice::Last | SessionChoice::Specific(_)) => {
                 return Err(
                     "Continuing in a pane works only with `--model claude`; for codex \
                             the interactive way is `codex resume`, and it is not \
@@ -222,25 +217,25 @@ impl Modell {
             _ => {}
         }
 
-        args.extend(self.rechte_args(rechte, false)?);
-        args.push(auftrag.to_string());
+        args.extend(self.rights_args(rights, false)?);
+        args.push(instruction.to_string());
 
         Ok(args)
     }
 
-    /// Der Aufruf für einen unbeaufsichtigten Lauf.
+    /// The command line for an unattended run.
     ///
-    /// Die Schalter sind an `--help` abgelesen, nicht erfunden:
-    /// `claude -p [--session-id|-c|-r] [--permission-mode …]` und
+    /// The flags are taken from `--help`, not invented:
+    /// `claude -p [--session-id|-c|-r] [--permission-mode …]` and
     /// `codex exec [resume [id|--last]] [-s …]`.
     ///
-    /// Eine **Zug-Grenze gibt es nicht** — `claude` kennt kein `--max-turns`.
-    /// Deshalb setzt die CLI nur die Zeitgrenze, und zwar selbst.
-    fn befehl(
+    /// **There is no turn limit** — `claude` has no `--max-turns`. So the CLI
+    /// only enforces the timeout, and it does so itself.
+    fn run_args(
         &self,
-        auftrag: &str,
-        rechte: Rechte,
-        sitzung: &Sitzungswahl,
+        instruction: &str,
+        rights: Rechte,
+        session: &SessionChoice,
     ) -> Result<Vec<String>, String> {
         let mut args = Vec::new();
 
@@ -248,134 +243,134 @@ impl Modell {
             Modell::Claude => {
                 args.push("-p".to_string());
 
-                match sitzung {
-                    Sitzungswahl::Neu { kennung: Some(k) } => {
+                match session {
+                    SessionChoice::New { id: Some(k) } => {
                         args.push("--session-id".to_string());
                         args.push(k.clone());
                     }
-                    Sitzungswahl::Neu { kennung: None } => {}
-                    Sitzungswahl::Letzte => args.push("-c".to_string()),
-                    Sitzungswahl::Bestimmte(id) => {
+                    SessionChoice::New { id: None } => {}
+                    SessionChoice::Last => args.push("-c".to_string()),
+                    SessionChoice::Specific(id) => {
                         args.push("-r".to_string());
                         args.push(id.clone());
                     }
                 }
 
-                args.extend(self.rechte_args(rechte, false)?);
+                args.extend(self.rights_args(rights, false)?);
             }
             Modell::Codex => {
                 args.push("exec".to_string());
 
-                let fortsetzung = match sitzung {
-                    Sitzungswahl::Letzte => {
+                let resuming = match session {
+                    SessionChoice::Last => {
                         args.push("resume".to_string());
                         args.push("--last".to_string());
                         true
                     }
-                    Sitzungswahl::Bestimmte(id) => {
+                    SessionChoice::Specific(id) => {
                         args.push("resume".to_string());
                         args.push(id.clone());
                         true
                     }
-                    Sitzungswahl::Neu { .. } => false,
+                    SessionChoice::New { .. } => false,
                 };
 
-                args.extend(self.rechte_args(rechte, fortsetzung)?);
+                args.extend(self.rights_args(rights, resuming)?);
             }
         }
 
-        args.push(auftrag.to_string());
+        args.push(instruction.to_string());
 
         Ok(args)
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct Auftrag {
-    pub modell: Modell,
-    pub verzeichnis: PathBuf,
-    pub projekt: Option<String>,
+pub struct RunRequest {
+    pub model: Modell,
+    pub dir: PathBuf,
+    pub project: Option<String>,
     pub task: Option<u64>,
     pub text: Option<String>,
-    pub trocken: bool,
-    pub rechte: Rechte,
-    /// Lauf in einem imkr-Pane statt als beaufsichtigter Kindprozess.
+    pub dry_run: bool,
+    pub rights: Rechte,
+    /// Run in an imkr pane instead of as a supervised child process.
     pub in_imkr: bool,
-    pub sitzung: Sitzungswahl,
-    /// `None` heisst: keine Grenze. Vorgabe ist eine Stunde — ein
-    /// unbeaufsichtigter Lauf, der haengt, haelt sonst ewig seinen Herzschlag.
-    pub zeitgrenze: Option<Duration>,
-    /// Vorsatz fuer den Eintrag im Register, z. B. `[Taktgeber]`.
+    pub session: SessionChoice,
+    /// `None` means no limit. The default is one hour — an unattended run that
+    /// hangs would otherwise keep its heartbeat forever.
+    pub timeout: Option<Duration>,
+    /// Prefix for the register entry, e.g. `[Taktgeber]`.
     ///
-    /// **Wofuer.** Ein Lauf, den ein Taktgeber angeworfen hat, sieht im
-    /// Register sonst genauso aus wie einer, den ein Mensch gestartet hat.
-    /// Unbeaufsichtigte Laeufe muss man aber zaehlen koennen (Tagesgrenze) und
-    /// unterscheiden wollen, wenn einer schiefgeht.
-    pub marke: Option<String>,
+    /// **Why.** A run started by a scheduler would otherwise look exactly
+    /// like one a human started. Unattended runs must be countable (daily
+    /// limit) and distinguishable when one goes wrong.
+    pub label: Option<String>,
 }
 
-/// Zerlegt die Kommandozeile.
+/// Parses the command line.
 ///
-/// Eigene Funktion, damit sie ohne Netz und ohne Prozessstart prüfbar ist — die
-/// Zerlegung ist die Stelle, an der sich Flüchtigkeitsfehler einnisten.
-pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auftrag, String> {
-    let mut modell = Modell::Claude;
-    let mut verzeichnis = arbeitsverzeichnis;
-    let mut projekt = None;
+/// A function of its own so it can be tested without network and without
+/// starting a process — parsing is where careless mistakes settle in.
+pub fn parse_args(args: &[String], working_dir: PathBuf) -> Result<RunRequest, String> {
+    let mut model = Modell::Claude;
+    let mut dir = working_dir;
+    let mut project = None;
     let mut task = None;
-    let mut trocken = false;
-    let mut rechte = Rechte::Fragend;
+    let mut dry_run = false;
+    let mut rights = Rechte::Fragend;
     let mut in_imkr = false;
-    let mut sitzung = Sitzungswahl::Neu { kennung: None };
-    let mut zeitgrenze = Some(ZEITGRENZE_VORGABE);
-    let mut marke: Option<String> = None;
-    let mut freie = Vec::new();
+    let mut session = SessionChoice::New { id: None };
+    let mut timeout = Some(DEFAULT_TIMEOUT);
+    let mut label: Option<String> = None;
+    let mut free = Vec::new();
 
     let mut i = 0;
 
     while i < args.len() {
-        let wert = |i: usize, was: &str| -> Result<String, String> {
+        let value = |i: usize, flag: &str| -> Result<String, String> {
             args.get(i + 1)
                 .cloned()
-                .ok_or_else(|| format!("`{was}` needs a value."))
+                .ok_or_else(|| format!("`{flag}` needs a value."))
         };
 
         match args[i].as_str() {
             "--modell" | "--model" => {
-                modell = Modell::aus(&wert(i, "--modell")?)?;
+                model = Modell::aus(&value(i, "--modell")?)?;
                 i += 2;
             }
             "--marke" => {
-                marke = Some(wert(i, "--marke")?);
+                label = Some(value(i, "--marke")?);
                 i += 2;
             }
             "--dir" | "--verzeichnis" => {
-                verzeichnis = PathBuf::from(wert(i, "--dir")?);
+                dir = PathBuf::from(value(i, "--dir")?);
                 i += 2;
             }
             "--projekt" | "--project" => {
-                projekt = Some(wert(i, "--projekt")?);
+                project = Some(value(i, "--projekt")?);
                 i += 2;
             }
             "--task" | "--aufgabe" => {
-                let roh = wert(i, "--task")?;
-                let zahl = roh.trim_start_matches('#');
+                let raw = value(i, "--task")?;
+                let number = raw.trim_start_matches('#');
                 task = Some(
-                    zahl.parse::<u64>()
-                        .map_err(|_| format!("`{roh}` is not a task number."))?,
+                    number
+                        .parse::<u64>()
+                        .map_err(|_| format!("`{raw}` is not a task number."))?,
                 );
                 i += 2;
             }
             "--trocken" | "--dry-run" => {
-                trocken = true;
+                dry_run = true;
                 i += 1;
             }
             "--fortsetzen" | "--weiter" => {
-                sitzung = Sitzungswahl::Letzte;
+                session = SessionChoice::Last;
                 i += 1;
             }
             "--sitzung" | "--session" => {
-                sitzung = Sitzungswahl::Bestimmte(wert(i, "--sitzung")?);
+                session = SessionChoice::Specific(value(i, "--sitzung")?);
                 i += 2;
             }
             "--imkr" | "--pane" => {
@@ -383,36 +378,36 @@ pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auf
                 i += 1;
             }
             "--schreibend" => {
-                rechte = Rechte::Schreibend;
+                rights = Rechte::Schreibend;
                 i += 1;
             }
             "--vollzugriff" => {
-                rechte = Rechte::Vollzugriff;
+                rights = Rechte::Vollzugriff;
                 i += 1;
             }
             "--zeitgrenze" => {
-                let roh = wert(i, "--zeitgrenze")?;
-                let sekunden: u64 = roh
+                let raw = value(i, "--zeitgrenze")?;
+                let seconds: u64 = raw
                     .parse()
-                    .map_err(|_| format!("`{roh}` is not a number of seconds."))?;
-                zeitgrenze = if sekunden == 0 {
+                    .map_err(|_| format!("`{raw}` is not a number of seconds."))?;
+                timeout = if seconds == 0 {
                     None
                 } else {
-                    Some(Duration::from_secs(sekunden))
+                    Some(Duration::from_secs(seconds))
                 };
                 i += 2;
             }
-            sonst if sonst.starts_with("--") => {
-                return Err(format!("Unknown option `{sonst}`."));
+            other if other.starts_with("--") => {
+                return Err(format!("Unknown option `{other}`."));
             }
-            sonst => {
-                freie.push(sonst.to_string());
+            other => {
+                free.push(other.to_string());
                 i += 1;
             }
         }
     }
 
-    if projekt.is_none() && task.is_none() && freie.is_empty() {
+    if project.is_none() && task.is_none() && free.is_empty() {
         return Err(
             "Without an instruction, a project or a task there is nothing to do.\n\
                     Examples:\n  \
@@ -422,48 +417,45 @@ pub fn auftrag_lesen(args: &[String], arbeitsverzeichnis: PathBuf) -> Result<Auf
         );
     }
 
-    Ok(Auftrag {
-        modell,
-        verzeichnis,
-        projekt,
+    Ok(RunRequest {
+        model,
+        dir,
+        project,
         task,
-        text: if freie.is_empty() {
+        text: if free.is_empty() {
             None
         } else {
-            Some(freie.join(" "))
+            Some(free.join(" "))
         },
-        trocken,
-        rechte,
+        dry_run,
+        rights,
         in_imkr,
-        sitzung,
-        zeitgrenze,
-        marke,
+        session,
+        timeout,
+        label,
     })
 }
 
-/// Was dem Agenten vorab gesagt wird.
+/// What the agent is told up front.
 ///
-/// **Kurz halten, nicht alles hineinkopieren.** Der Agent hat den
-/// AI-Brain-MCP; er kann Projekte, Memories und Aufgaben selbst holen. Würden
-/// wir hier den ganzen Kontext einbetten, hätten wir eine zweite, veraltende
-/// Kopie — dieselbe Form wie eine Kurzfassung, die von ihrer Quelle abdriftet.
-/// Was hier hingehört, ist das, was der Agent **nicht** erfragen kann: welche
-/// Aufgabe gemeint ist, und dass die Hausregeln gelten.
-pub fn vorlauf(auftrag: &Auftrag, aufgabe: Option<&str>) -> String {
+/// **Keep it short, do not copy everything in.** The agent has the AI Brain
+/// MCP; it can fetch projects, memories and tasks itself. Embedding the whole
+/// context here would create a second copy that goes stale — the same shape as
+/// a summary drifting away from its source. What belongs here is what the
+/// agent **cannot** ask for: which task is meant, and that the house rules
+/// apply.
+pub fn preamble(request: &RunRequest, task: Option<&str>) -> String {
     let mut text = String::new();
 
     text.push_str(
         "You run as an AI Brain agent on this machine, started by `ai-brain-harness agent`.\n\n",
     );
 
-    if let Some(projekt) = &auftrag.projekt {
-        text.push_str(&format!("Project: {projekt}\n"));
+    if let Some(project) = &request.project {
+        let _ = writeln!(text, "Project: {project}");
     }
 
-    text.push_str(&format!(
-        "Working directory: {}\n\n",
-        auftrag.verzeichnis.display()
-    ));
+    let _ = write!(text, "Working directory: {}\n\n", request.dir.display());
 
     text.push_str(
         "Start with the `/brain` workflow (load context, timer, documentation). \
@@ -471,77 +463,74 @@ pub fn vorlauf(auftrag: &Auftrag, aufgabe: Option<&str>) -> String {
          project context, memories and tasks yourself instead of guessing.\n\n",
     );
 
-    if let Some(aufgabe) = aufgabe {
+    if let Some(task) = task {
         text.push_str("The task you are working on:\n\n");
-        text.push_str(aufgabe);
+        text.push_str(task);
         text.push_str("\n\n");
     }
 
-    if let Some(eigener) = &auftrag.text {
+    if let Some(own) = &request.text {
         text.push_str("Instruction:\n\n");
-        text.push_str(eigener);
+        text.push_str(own);
         text.push('\n');
     }
 
     text
 }
 
-/// Prüft, was fehlt — und sagt es, statt in einen Fehler zu laufen.
-fn umgebung_pruefen(auftrag: &Auftrag) -> Result<Vec<String>, String> {
-    let mut hinweise = Vec::new();
+/// Checks what is missing — and says so, instead of running into an error.
+fn check_environment(request: &RunRequest) -> Result<Vec<String>, String> {
+    let mut notes = Vec::new();
 
-    if !auftrag.verzeichnis.is_dir() {
-        return Err(format!(
-            "{} is not a directory.",
-            auftrag.verzeichnis.display()
-        ));
+    if !request.dir.is_dir() {
+        return Err(format!("{} is not a directory.", request.dir.display()));
     }
 
-    // Liegt das Werkzeug überhaupt im Pfad? `--version` statt `which`: Das gibt
-    // es unter Windows nicht, und ein Programm, das sich nicht starten lässt,
-    // ist genauso wenig brauchbar wie ein fehlendes.
-    let vorhanden = Command::new(auftrag.modell.programm())
+    // Is the tool on the path at all? `--version` instead of `which`: that
+    // does not exist on Windows, and a program that cannot be started is as
+    // useless as a missing one.
+    let available = Command::new(request.model.programm())
         .arg("--version")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok();
 
-    if !vorhanden {
+    if !available {
         return Err(format!(
             "`{}` cannot be run on this machine. A run needs the \
              tool itself — the CLI rents its loop, it does not replace it.",
-            auftrag.modell.programm()
+            request.model.programm()
         ));
     }
 
-    // `codex exec` verweigert ausserhalb eines Git-Verzeichnisses den Dienst:
-    // „Not inside a trusted directory and --skip-git-repo-check was not
-    // specified." — Exit 1, ohne etwas zu tun. Gefunden beim ersten echten
-    // Codex-Lauf am 14.10.2026 (in einem Repo läuft derselbe Auftrag durch).
+    // `codex exec` refuses to work outside a Git directory: "Not inside a
+    // trusted directory and --skip-git-repo-check was not specified." — exit
+    // 1 without doing anything (inside a repository the same instruction runs
+    // through).
     //
-    // Gemeldet, nicht umgangen: `--skip-git-repo-check` wäre ein Riegel, den
-    // wir für den Nutzer wegklicken — dieselbe Entscheidung wie bei der
-    // Vertrauensabfrage von Claude Code, und sie gehört ihm.
-    if auftrag.modell == Modell::Codex && !ist_git_verzeichnis(&auftrag.verzeichnis) {
-        hinweise.push(format!(
+    // Reported, not bypassed: `--skip-git-repo-check` would be a lock we click
+    // away for the user — the same decision as Claude Code's trust prompt, and
+    // it is theirs to make.
+    if request.model == Modell::Codex && !is_git_dir(&request.dir) {
+        notes.push(format!(
             "{} is not a Git directory — `codex exec` stops there with \"Not inside a \
              trusted directory\" without doing anything. Use a repository, or \
              `--model claude`.",
-            auftrag.verzeichnis.display()
+            request.dir.display()
         ));
     }
 
-    if auftrag.in_imkr && verzeichnis_vertraut(&auftrag.verzeichnis) != Some(true) {
-        hinweise.push(format!(
+    if request.in_imkr && dir_trusted(&request.dir) != Some(true) {
+        notes.push(format!(
             "{} is not marked as trusted in Claude Code yet — the pane \
              will ask for that first and do nothing until then. Confirm it there once, \
              then it runs.",
-            auftrag.verzeichnis.display()
+            request.dir.display()
         ));
     }
 
-    if auftrag.in_imkr && !crate::imkr::verfuegbar() {
+    if request.in_imkr && !crate::imkr::verfuegbar() {
         return Err(
             "`--imkr` needs imkr, which cannot be run here. Without the flag \
              the same instruction runs as a supervised run with a log."
@@ -549,90 +538,89 @@ fn umgebung_pruefen(auftrag: &Auftrag) -> Result<Vec<String>, String> {
         );
     }
 
-    // Ohne MCP-Eintrag läuft der Agent ohne AI-Brain-Werkzeuge. Das ist kein
-    // Abbruchgrund — aber er muss es wissen, sonst wundert er sich über einen
-    // Agenten, der seinen Kontext nicht findet.
-    if !mcp_eingetragen() {
-        hinweise.push(
+    // Without an MCP entry the agent runs without the AI Brain tools. That is
+    // no reason to abort — but the user must know, or they will wonder about
+    // an agent that cannot find its context.
+    if !mcp_configured() {
+        notes.push(
             "No MCP entry for AI Brain found — the agent then runs without \
              the AI Brain tools. `ai-brain-harness configure` adds it."
                 .to_string(),
         );
     }
 
-    Ok(hinweise)
+    Ok(notes)
 }
 
-/// Liegt das Verzeichnis in einem Git-Arbeitsbaum?
-fn ist_git_verzeichnis(verzeichnis: &Path) -> bool {
+/// Is the directory inside a Git work tree?
+fn is_git_dir(dir: &Path) -> bool {
     Command::new("git")
         .args(["rev-parse", "--is-inside-work-tree"])
-        .current_dir(verzeichnis)
+        .current_dir(dir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
 }
 
-/// Hat Claude Code dieses Verzeichnis schon als vertrauenswürdig vermerkt?
+/// Has Claude Code already marked this directory as trusted?
 ///
-/// Gefunden bei der ersten Pane-Probe: In einem unbekannten Verzeichnis fragt
-/// Claude Code zuerst „Is this a project you trust?". Im Druckmodus (`-p`)
-/// passiert das nicht, in einem Pane schon — und dort hängt der Lauf dann an
-/// einem Dialog, während imkr `done` meldet.
+/// In an unknown directory Claude Code first asks "Is this a project you
+/// trust?". In print mode (`-p`) that does not happen, in a pane it does — and
+/// there the run hangs on a dialog while imkr reports `done`.
 ///
-/// Wir **beantworten** die Frage ausdrücklich nicht. Eine
-/// Sicherheitsabfrage für jemand anderen wegzuklicken, indem man ihm ein Flag
-/// in die Konfiguration schreibt, ist keine Bequemlichkeit, sondern eine
-/// Entscheidung, die ihm gehört. Wir sagen nur Bescheid, dass sie kommt.
-fn verzeichnis_vertraut(verzeichnis: &Path) -> Option<bool> {
-    let pfad = config::claude_config_path().ok()?;
-    let roh = std::fs::read_to_string(pfad).ok()?;
-    let wert: serde_json::Value = serde_json::from_str(&roh).ok()?;
+/// We deliberately do **not** answer the question. Clicking away a security
+/// prompt for someone else by writing a flag into their configuration is not
+/// a convenience but a decision that belongs to them. We only warn that it is
+/// coming.
+fn dir_trusted(dir: &Path) -> Option<bool> {
+    let path = config::claude_config_path().ok()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
 
-    let eintrag = wert
+    let entry = value
         .get("projects")?
-        .get(verzeichnis.to_str()?)?
+        .get(dir.to_str()?)?
         .get("hasTrustDialogAccepted")?;
 
-    Some(eintrag.as_bool().unwrap_or(false))
+    Some(entry.as_bool().unwrap_or(false))
 }
 
-fn mcp_eingetragen() -> bool {
-    let Ok(pfad) = config::claude_config_path() else {
+fn mcp_configured() -> bool {
+    let Ok(path) = config::claude_config_path() else {
         return false;
     };
 
-    let Ok(roh) = std::fs::read_to_string(pfad) else {
+    let Ok(raw) = std::fs::read_to_string(path) else {
         return false;
     };
 
-    serde_json::from_str::<serde_json::Value>(&roh)
+    serde_json::from_str::<serde_json::Value>(&raw)
         .ok()
         .and_then(|w| w.pointer("/mcpServers/ai-brain").cloned())
         .is_some()
 }
 
-/// Eine wohlgeformte UUID, abgeleitet aus der Lauf-Kennung.
+/// A well-formed UUID derived from the run id.
 ///
-/// Claude nimmt eine **vorgegebene** Sitzungskennung (`--session-id <uuid>`).
-/// Das ist der saubere Weg: Wir kennen sie damit ohne die Ausgabe zu parsen —
-/// `--output-format json` hätte das Protokoll von lesbarem Text in JSON
-/// verwandelt, nur um eine Zeichenkette zu erfahren.
+/// Claude accepts a **given** session id (`--session-id <uuid>`). That is the
+/// clean way: we know it without parsing the output — `--output-format json`
+/// would have turned the log from readable text into JSON just to learn one
+/// string.
 ///
-/// Abgeleitet statt gewürfelt, weil die CLI bei fünf Abhängigkeiten bleibt
-/// (kein `uuid`, kein `rand`) — und weil die Zuordnung Lauf ↔ Sitzung damit
-/// nachvollziehbar ist. Die Lauf-Kennung ist bereits eindeutig (das Dateisystem
-/// hat sie beansprucht), also ist die Ableitung es auch.
-fn sitzungskennung(lauf_id: &str) -> String {
+/// Derived rather than random, because the CLI keeps its dependencies small
+/// (no `uuid`, no `rand`) — and because it makes the run ↔ session mapping
+/// traceable. The run id is already unique (the file system claimed it), so
+/// the derived value is too.
+fn session_id_for(run_id: &str) -> String {
     use sha2::{Digest, Sha256};
 
-    let digest = Sha256::digest(format!("ai-brain-harness-sitzung:{lauf_id}").as_bytes());
+    let digest = Sha256::digest(format!("ai-brain-harness-sitzung:{run_id}").as_bytes());
     let mut b = [0u8; 16];
     b.copy_from_slice(&digest[..16]);
 
-    // Fassung 4 und Variante 1 setzen, damit es eine gültige UUID ist und nicht
-    // nur so aussieht — `claude --session-id` verlangt eine echte.
+    // Set version 4 and variant 1, so it is a valid UUID and does not just
+    // look like one — `claude --session-id` requires a real one.
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
 
@@ -649,24 +637,24 @@ fn sitzungskennung(lauf_id: &str) -> String {
     )
 }
 
-/// Meldet ein Ereignis des Laufs an AI Brain — bestmöglich, nie blockierend.
+/// Reports an event of the run to AI Brain — best effort, never blocking.
 ///
-/// **Ein fehlgeschlagenes Protokoll darf den Lauf nicht verhindern.** Die
-/// Arbeit passiert auf diesem Rechner; ist AI Brain gerade nicht erreichbar,
-/// ist das ein Grund für eine Zeile auf stderr, nicht dafür, die Arbeit
-/// abzusagen. Umgekehrt wäre es die Sorte Abhängigkeit, die man später nicht
-/// mehr los wird.
+/// **A failed report must not prevent the run.** The work happens on this
+/// machine; if AI Brain is unreachable right now, that is a reason for a line
+/// on stderr, not for cancelling the work. The other way round would be the
+/// kind of dependency you never get rid of later.
 ///
-/// Person und Gerät muss hier niemand mitgeben: Die Person füllt AI Brain aus
-/// dem Token (`BelongsToActingUser`), den Gerätenamen aus dem OAuth-Client.
-fn melden(
+/// Nobody needs to pass person and device here: AI Brain fills in the person
+/// from the token (`BelongsToActingUser`) and the device name from the OAuth
+/// client.
+fn report(
     connection: Option<&Connection>,
-    aktion: &str,
-    projekt: Option<&str>,
+    action: &str,
+    project: Option<&str>,
     status: &str,
-    kontext: &str,
-    nutzlast: serde_json::Value,
-    dauer_ms: Option<u64>,
+    context: &str,
+    payload: serde_json::Value,
+    duration_ms: Option<u64>,
 ) {
     let Some(connection) = connection else {
         return;
@@ -681,29 +669,29 @@ fn melden(
         }
     };
 
-    let mut argumente = serde_json::json!({
+    let mut arguments = serde_json::json!({
         "agent": "ai-brain-harness",
-        "action": aktion,
+        "action": action,
         "status": status,
-        "context": kontext,
-        "input": nutzlast,
+        "context": context,
+        "input": payload,
     });
 
-    if let Some(projekt) = projekt {
-        argumente["project"] = serde_json::json!(projekt);
+    if let Some(project) = project {
+        arguments["project"] = serde_json::json!(project);
     }
 
-    if let Some(ms) = dauer_ms {
-        argumente["duration_ms"] = serde_json::json!(ms);
+    if let Some(ms) = duration_ms {
+        arguments["duration_ms"] = serde_json::json!(ms);
     }
 
-    if let Err(e) = mcp::call_tool_text(connection, &token, "log-agent-action-tool", argumente) {
+    if let Err(e) = mcp::call_tool_text(connection, &token, "log-agent-action-tool", arguments) {
         eprintln!("Note: run not reported to AI Brain ({e}).");
     }
 }
 
-/// Holt die Aufgabenbeschreibung aus AI Brain, wenn eine Nummer angegeben ist.
-fn aufgabe_holen(connection: &Connection, task: u64) -> Result<String, String> {
+/// Fetches the task description from AI Brain when a number is given.
+fn fetch_task(connection: &Connection, task: u64) -> Result<String, String> {
     let token = mcp::access_token(connection)?;
 
     mcp::call_tool_text(
@@ -715,26 +703,23 @@ fn aufgabe_holen(connection: &Connection, task: u64) -> Result<String, String> {
 }
 
 pub fn starten(args: &[String]) -> Result<(), String> {
-    let hier = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
-    let auftrag = auftrag_lesen(args, hier)?;
+    let here = std::env::current_dir().map_err(|e| format!("no working directory: {e}"))?;
+    let request = parse_args(args, here)?;
 
-    let hinweise = umgebung_pruefen(&auftrag)?;
+    let notes = check_environment(&request)?;
 
-    for hinweis in &hinweise {
-        eprintln!("Note: {hinweis}");
+    for note in &notes {
+        eprintln!("Note: {note}");
     }
 
-    rechte_pruefen(&auftrag)?;
+    check_rights(&request)?;
 
-    // Die Aufgabe kommt aus AI Brain — nur wenn eine Nummer dasteht. Ohne
-    // Verbindung ist das ein harter Fehler: Ein Lauf „an Aufgabe #N", der die
-    // Aufgabe nicht kennt, arbeitet an etwas Erfundenem.
-    // Die Verbindung einmal laden — für die Aufgabe UND fürs Melden. Ohne
-    // Verbindung läuft der Agent trotzdem: Die Arbeit ist lokal, und ein
-    // Rechner, der gerade nicht an AI Brain hängt, soll nicht stillstehen.
-    // Nur mit `--task` ist sie Pflicht, denn ein Lauf „an Aufgabe #N", der die
-    // Aufgabe nicht kennt, arbeitet an etwas Erfundenem.
-    let connection = match (config::load(), auftrag.task) {
+    // Load the connection once — for the task AND for reporting. Without a
+    // connection the agent still runs: the work is local, and a machine that
+    // is not connected to AI Brain right now should not stand still. Only with
+    // `--task` is it mandatory, because a run "on task N" that does not know
+    // the task works on something made up.
+    let connection = match (config::load(), request.task) {
         (Ok(c), _) => Some(c),
         (Err(e), Some(_)) => return Err(e),
         (Err(e), None) => {
@@ -744,26 +729,26 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         }
     };
 
-    let aufgabe = match (auftrag.task, connection.as_ref()) {
-        (Some(nummer), Some(c)) => Some(aufgabe_holen(c, nummer)?),
+    let task = match (request.task, connection.as_ref()) {
+        (Some(number), Some(c)) => Some(fetch_task(c, number)?),
         _ => None,
     };
 
-    let text = vorlauf(&auftrag, aufgabe.as_deref());
+    let text = preamble(&request, task.as_deref());
 
-    if auftrag.trocken {
+    if request.dry_run {
         println!(
             "Would start: {} {:?}",
-            auftrag.modell.programm(),
-            auftrag
-                .modell
-                .befehl("<preamble>", auftrag.rechte, &auftrag.sitzung)?
+            request.model.programm(),
+            request
+                .model
+                .run_args("<preamble>", request.rights, &request.session)?
         );
-        println!("Directory    : {}", auftrag.verzeichnis.display());
-        println!("Rights       : {}", rechte_wort(auftrag.rechte));
+        println!("Directory    : {}", request.dir.display());
+        println!("Rights       : {}", rights_label(request.rights));
         println!(
             "Way          : {}",
-            if auftrag.in_imkr {
+            if request.in_imkr {
                 "imkr pane (interactive, state from imkr)"
             } else {
                 "supervised (child process, log, heartbeat)"
@@ -771,8 +756,8 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         );
         println!(
             "Timeout      : {}",
-            auftrag
-                .zeitgrenze
+            request
+                .timeout
                 .map_or_else(|| "none".to_string(), |g| format!("{} s", g.as_secs()))
         );
         println!();
@@ -782,18 +767,18 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    let lauf = register::anlegen(NeuerLauf {
-        modell: auftrag.modell.wort().to_string(),
-        verzeichnis: auftrag.verzeichnis.display().to_string(),
-        projekt: auftrag.projekt.clone(),
-        task: auftrag.task,
-        // Der Vorsatz macht im Register sichtbar, dass ein Taktgeber den
-        // Lauf angeworfen hat — daran zaehlt auch die Tagesgrenze.
-        auftrag: match (&auftrag.marke, &auftrag.text, auftrag.task) {
+    let run = register::anlegen(NeuerLauf {
+        modell: request.model.name().to_string(),
+        verzeichnis: request.dir.display().to_string(),
+        projekt: request.project.clone(),
+        task: request.task,
+        // The prefix makes it visible in the register that a scheduler started
+        // the run — the daily limit counts by it as well.
+        auftrag: match (&request.label, &request.text, request.task) {
             (Some(m), Some(t), _) => Some(format!("{m} {t}")),
-            // Ein Auftrag aus AI Brain hat keinen freien Text — die Anweisung
-            // steht in der Aufgabe. Ohne deren Nummer sagt der Eintrag nur
-            // „[Taktgeber]" und niemand weiss hinterher, worum es ging.
+            // A job from AI Brain has no free text — the instruction is in the
+            // task. Without its number the entry would only say `[Taktgeber]`
+            // and nobody would know afterwards what it was about.
             (Some(m), None, Some(nr)) => Some(format!("{m} task #{nr}")),
             (Some(m), None, None) => Some(m.clone()),
             (None, t, _) => t.clone(),
@@ -802,186 +787,184 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         pane: None,
     })?;
 
-    melden(
+    report(
         connection.as_ref(),
         "agent_run_started",
-        auftrag.projekt.as_deref(),
+        request.project.as_deref(),
         "success",
-        &format!("Run {} ({})", lauf.id, auftrag.modell.wort()),
+        &format!("Run {} ({})", run.id, request.model.name()),
         serde_json::json!({
-            "lauf": lauf.id,
-            "modell": auftrag.modell.wort(),
-            "verzeichnis": auftrag.verzeichnis.display().to_string(),
-            "rechte": rechte_wort(auftrag.rechte),
-            "weg": if auftrag.in_imkr { "imkr-pane" } else { "beaufsichtigt" },
-            "task": auftrag.task,
+            "lauf": run.id,
+            "modell": request.model.name(),
+            "verzeichnis": request.dir.display().to_string(),
+            "rechte": rights_label(request.rights),
+            "weg": if request.in_imkr { "imkr-pane" } else { "beaufsichtigt" },
+            "task": request.task,
         }),
         None,
     );
 
-    // Der imkr-Weg endet hier: Das Pane gehört imkr, nicht uns. Es gibt
-    // nichts zu beaufsichtigen, kein Protokoll zu schreiben und keinen
-    // Herzschlag zu stempeln — den Zustand liefert imkr, und `logs` zeigt den
-    // Schirm statt einer Datei. Würden wir trotzdem hier warten, hielte die
-    // CLI ein Terminal fest, das niemand braucht.
-    if auftrag.in_imkr {
-        let args = auftrag
-            .modell
-            .befehl_interaktiv(&text, auftrag.rechte, &auftrag.sitzung)?;
+    // The imkr way ends here: the pane belongs to imkr, not to us. There is
+    // nothing to supervise, no log to write and no heartbeat to stamp — imkr
+    // provides the state, and `logs` shows the screen instead of a file. If we
+    // waited here anyway, the CLI would hold on to a terminal nobody needs.
+    if request.in_imkr {
+        let args = request
+            .model
+            .interactive_args(&text, request.rights, &request.session)?;
 
-        match crate::imkr::pane_starten(&auftrag.verzeichnis, auftrag.modell.programm(), &args) {
-            Ok(adresse) => {
-                let mut mit_pane = register::lesen(&lauf.id)?;
-                mit_pane.pane = Some(adresse.clone());
-                register::schreiben(&mit_pane)?;
+        match crate::imkr::pane_starten(&request.dir, request.model.programm(), &args) {
+            Ok(address) => {
+                let mut with_pane = register::lesen(&run.id)?;
+                with_pane.pane = Some(address.clone());
+                register::schreiben(&with_pane)?;
 
-                println!("Run {} is running in pane {adresse}.", lauf.id);
-                println!("  Directory : {}", auftrag.verzeichnis.display());
+                println!("Run {} is running in pane {address}.", run.id);
+                println!("  Directory : {}", request.dir.display());
                 println!();
-                println!("  imkr read {adresse}");
-                println!("  imkr msg {adresse} \"...\"");
+                println!("  imkr read {address}");
+                println!("  imkr msg {address} \"...\"");
                 println!("  ai-brain-harness agents");
 
                 return Ok(());
             }
             Err(e) => {
-                // Der Lauf ist schon angelegt — ohne diesen Abschluss bliebe er
-                // für immer auf „laeuft" stehen, obwohl nie etwas startete.
-                register::abschliessen(&lauf.id, None, Some(e.clone()))?;
+                // The run has already been created — without closing it here
+                // it would stay "running" forever although nothing started.
+                register::abschliessen(&run.id, None, Some(e.clone()))?;
 
                 return Err(e);
             }
         }
     }
 
-    // Jetzt steht die Lauf-Kennung, also auch die abgeleitete Sitzungskennung.
-    // Nur Claude nimmt eine vorgegebene; codex vergibt seine eigene, dort
-    // bleibt `Neu` ohne Kennung.
-    let sitzung = match (&auftrag.sitzung, &auftrag.modell) {
-        (Sitzungswahl::Neu { .. }, Modell::Claude) => Sitzungswahl::Neu {
-            kennung: Some(sitzungskennung(&lauf.id)),
+    // Now the run id is fixed, and so is the derived session id. Only Claude
+    // accepts a given one; codex assigns its own, so `New` stays without an
+    // id there.
+    let session = match (&request.session, &request.model) {
+        (SessionChoice::New { .. }, Modell::Claude) => SessionChoice::New {
+            id: Some(session_id_for(&run.id)),
         },
-        (sonst, _) => sonst.clone(),
+        (other, _) => other.clone(),
     };
 
-    if let Sitzungswahl::Neu { kennung: Some(k) } = &sitzung {
-        let mut mit = register::lesen(&lauf.id)?;
-        mit.sitzung = Some(k.clone());
-        register::schreiben(&mit)?;
-    } else if let Sitzungswahl::Bestimmte(id) = &sitzung {
-        let mut mit = register::lesen(&lauf.id)?;
-        mit.sitzung = Some(id.clone());
-        register::schreiben(&mit)?;
+    if let SessionChoice::New { id: Some(k) } = &session {
+        let mut entry = register::lesen(&run.id)?;
+        entry.sitzung = Some(k.clone());
+        register::schreiben(&entry)?;
+    } else if let SessionChoice::Specific(id) = &session {
+        let mut entry = register::lesen(&run.id)?;
+        entry.sitzung = Some(id.clone());
+        register::schreiben(&entry)?;
     }
 
-    let protokoll = register::protokoll_pfad(&lauf.id)?;
-    let datei = std::fs::File::create(&protokoll)
-        .map_err(|e| format!("cannot create {}: {e}", protokoll.display()))?;
-    let fehler_datei = datei
+    let log = register::protokoll_pfad(&run.id)?;
+    let file =
+        std::fs::File::create(&log).map_err(|e| format!("cannot create {}: {e}", log.display()))?;
+    let err_file = file
         .try_clone()
         .map_err(|e| format!("cannot share the log file: {e}"))?;
 
-    let mut befehl = Command::new(auftrag.modell.programm());
-    befehl
-        .args(auftrag.modell.befehl(&text, auftrag.rechte, &sitzung)?)
-        .current_dir(&auftrag.verzeichnis)
+    let mut command = Command::new(request.model.programm());
+    command
+        .args(request.model.run_args(&text, request.rights, &session)?)
+        .current_dir(&request.dir)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(datei))
-        .stderr(Stdio::from(fehler_datei));
+        .stdout(Stdio::from(file))
+        .stderr(Stdio::from(err_file));
 
-    for name in FREMDE_SITZUNGSVARIABLEN {
-        befehl.env_remove(name);
+    for name in INHERITED_SESSION_VARS {
+        command.env_remove(name);
     }
 
-    let mut kind = befehl
+    let mut child = command
         .spawn()
-        .map_err(|e| format!("could not start {}: {e}", auftrag.modell.programm()))?;
+        .map_err(|e| format!("could not start {}: {e}", request.model.programm()))?;
 
-    // Prozessnummer nachtragen, damit `stop` ihn erreicht.
-    let mut mit_pid = register::lesen(&lauf.id)?;
-    mit_pid.pid = Some(kind.id());
-    register::schreiben(&mit_pid)?;
+    // Record the process id so `stop` can reach it.
+    let mut with_pid = register::lesen(&run.id)?;
+    with_pid.pid = Some(child.id());
+    register::schreiben(&with_pid)?;
 
-    println!("Run {} started ({}).", lauf.id, auftrag.modell.wort());
-    println!("  Directory : {}", auftrag.verzeichnis.display());
-    println!("  Log       : {}", protokoll.display());
+    println!("Run {} started ({}).", run.id, request.model.name());
+    println!("  Directory : {}", request.dir.display());
+    println!("  Log       : {}", log.display());
     println!();
     println!("  ai-brain-harness agents");
-    println!("  ai-brain-harness logs {}", lauf.id);
+    println!("  ai-brain-harness logs {}", run.id);
 
-    // Abfrage-Schleife im Hauptfaden: Lebenszeichen schreiben, Zeitgrenze
-    // durchsetzen, Ende erkennen. In Sekundenscheiben, damit das Ende nicht bis
-    // zum Ablauf eines Taktes wartet — bei 30 s Takt wären das bis zu 30 s
-    // Verzögerung zwischen „fertig" und der Meldung.
-    let beginn = std::time::Instant::now();
-    let mut seit_stempel = Duration::ZERO;
-    let mut abgebrochen = None;
+    // Polling loop on the main thread: write heartbeats, enforce the timeout,
+    // detect the end. In one-second slices so the end is not delayed until a
+    // beat is due — with a 30 s interval that would be up to 30 s between
+    // "done" and the report.
+    let start = std::time::Instant::now();
+    let mut since_beat = Duration::ZERO;
+    let mut aborted = None;
 
-    let ausgang = loop {
-        match kind.try_wait() {
+    let outcome = loop {
+        match child.try_wait() {
             Ok(Some(status)) => break Ok(status),
             Err(e) => break Err(e),
             Ok(None) => {}
         }
 
         std::thread::sleep(Duration::from_secs(1));
-        seit_stempel += Duration::from_secs(1);
+        since_beat += Duration::from_secs(1);
 
-        match naechste_tat(beginn.elapsed(), seit_stempel, auftrag.zeitgrenze) {
-            Tat::Warten => {}
-            Tat::Stempeln => {
-                seit_stempel = Duration::ZERO;
-                let _ = register::herzschlag(&lauf.id);
+        match next_action(start.elapsed(), since_beat, request.timeout) {
+            Action::Wait => {}
+            Action::Heartbeat => {
+                since_beat = Duration::ZERO;
+                let _ = register::herzschlag(&run.id);
             }
-            Tat::Abbrechen => {
-                let grenze = auftrag.zeitgrenze.map_or(0, |g| g.as_secs());
-                eprintln!("\nTimeout of {grenze} s reached — the run is stopped.");
+            Action::Abort => {
+                let limit = request.timeout.map_or(0, |g| g.as_secs());
+                eprintln!("\nTimeout of {limit} s reached — the run is stopped.");
 
-                // Erst freundlich, dann hart: Ein Agent soll seine Sitzung noch
-                // schliessen können. Wartet man danach nicht, bleibt ein
-                // Zombie, und `agents` zeigte einen Lauf, den es nicht gibt.
-                let _ = kind.kill();
-                abgebrochen = Some(format!("Timeout of {grenze} s reached"));
+                // Kill, then wait: without waiting a zombie remains, and
+                // `agents` would show a run that does not exist.
+                let _ = child.kill();
+                aborted = Some(format!("Timeout of {limit} s reached"));
 
-                break kind.wait();
+                break child.wait();
             }
         }
     };
 
-    match ausgang {
+    match outcome {
         Ok(status) => {
             let code = status.code();
-            register::abschliessen(&lauf.id, code, abgebrochen.clone())?;
+            register::abschliessen(&run.id, code, aborted.clone())?;
 
-            melden(
+            report(
                 connection.as_ref(),
                 "agent_run_finished",
-                auftrag.projekt.as_deref(),
-                if code == Some(0) && abgebrochen.is_none() {
+                request.project.as_deref(),
+                if code == Some(0) && aborted.is_none() {
                     "success"
                 } else {
                     "error"
                 },
-                &format!("Run {} finished", lauf.id),
+                &format!("Run {} finished", run.id),
                 serde_json::json!({
-                    "lauf": lauf.id,
+                    "lauf": run.id,
                     "exit_code": code,
-                    "grund": abgebrochen,
-                    "task": auftrag.task,
+                    "grund": aborted,
+                    "task": request.task,
                 }),
-                Some(beginn.elapsed().as_millis() as u64),
+                Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)),
             );
 
-            let mut raus = std::io::stdout();
+            let mut out = std::io::stdout();
             let _ = writeln!(
-                raus,
+                out,
                 "\nRun {} finished{}.",
-                lauf.id,
+                run.id,
                 code.map_or_default(|c| format!(" (code {c})"))
             );
 
-            if let Some(grund) = abgebrochen {
-                return Err(format!("{grund}. Log: ai-brain-harness logs {}", lauf.id));
+            if let Some(reason) = aborted {
+                return Err(format!("{reason}. Log: ai-brain-harness logs {}", run.id));
             }
 
             if code == Some(0) {
@@ -990,42 +973,42 @@ pub fn starten(args: &[String]) -> Result<(), String> {
                 Err(format!(
                     "The run ended with code {}. Log: ai-brain-harness logs {}",
                     code.map_or_else(|| "?".into(), |c| c.to_string()),
-                    lauf.id
+                    run.id
                 ))
             }
         }
         Err(e) => {
-            register::abschliessen(&lauf.id, None, Some(format!("{e}")))?;
+            register::abschliessen(&run.id, None, Some(format!("{e}")))?;
 
             Err(format!("could not wait for the run: {e}"))
         }
     }
 }
 
-fn rechte_wort(rechte: Rechte) -> &'static str {
-    match rechte {
+fn rights_label(rights: Rechte) -> &'static str {
+    match rights {
         Rechte::Fragend => "asking (the tool's defaults)",
         Rechte::Schreibend => "write",
         Rechte::Vollzugriff => "FULL ACCESS — asks nothing any more",
     }
 }
 
-/// Der Riegel: Alles über `Fragend` braucht eine Verzeichnis-Freigabe.
+/// The lock: everything above `Fragend` needs a directory grant.
 ///
-/// Steht hier und nicht erst im Werkzeugaufruf, damit kein Lauf angelegt wird,
-/// den es nicht geben darf — und damit die Meldung sagt, was zu tun ist, statt
-/// nur „nicht erlaubt".
-fn rechte_pruefen(auftrag: &Auftrag) -> Result<(), String> {
-    if auftrag.rechte == Rechte::Fragend {
+/// Checked here and not only at the tool call, so no run is created that must
+/// not exist — and so the message says what to do instead of just "not
+/// allowed".
+fn check_rights(request: &RunRequest) -> Result<(), String> {
+    if request.rights == Rechte::Fragend {
         return Ok(());
     }
 
-    // Aufgelöst vergleichen, nicht als Zeichenkette: `--dir ~/frei/../geheim`
-    // sieht sonst aus wie ein freigegebener Pfad.
-    let verzeichnis = std::fs::canonicalize(&auftrag.verzeichnis)
-        .map_err(|e| format!("cannot resolve {}: {e}", auftrag.verzeichnis.display()))?;
+    // Compare resolved paths, not strings: `--dir ~/granted/../secret` would
+    // otherwise look like a granted path.
+    let dir = std::fs::canonicalize(&request.dir)
+        .map_err(|e| format!("cannot resolve {}: {e}", request.dir.display()))?;
 
-    if freigabe::ist_frei(&verzeichnis) {
+    if freigabe::ist_frei(&dir) {
         return Ok(());
     }
 
@@ -1035,48 +1018,43 @@ fn rechte_pruefen(auftrag: &Auftrag) -> Result<(), String> {
          no grant. Only when it stops asking does the directory count:\n\n  \
          ai-brain-harness grant add {}\n\n\
          What is granted:  ai-brain-harness grant",
-        verzeichnis.display(),
-        if auftrag.rechte == Rechte::Vollzugriff {
+        dir.display(),
+        if request.rights == Rechte::Vollzugriff {
             "--full-access"
         } else {
             "--write"
         },
-        verzeichnis.display()
+        dir.display()
     ))
 }
 
-/// Was der Aufseher in diesem Augenblick tun soll.
+/// What the supervisor should do at this moment.
 ///
-/// Reine Funktion über Zeiten — damit die **Regeln** prüfbar sind, ohne Fäden,
-/// ohne Schlafen und ohne Ablage. Vorher stand hier eine Schleife mit
-/// eingespeister Tat; die Zeitgrenze braucht ohnehin eine Abfrage-Schleife im
-/// Hauptfaden (`try_wait`), und ein zweiter Faden daneben wäre dann nur noch
-/// eine weitere Stelle, an der etwas schiefgehen kann.
+/// A pure function over times — so the **rules** are testable without
+/// threads, sleeping or storage. The timeout needs a polling loop on the main
+/// thread anyway (`try_wait`), and a second thread next to it would just be
+/// one more place for things to go wrong.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Tat {
-    Warten,
-    Stempeln,
-    Abbrechen,
+pub enum Action {
+    Wait,
+    Heartbeat,
+    Abort,
 }
 
-pub fn naechste_tat(
-    verstrichen: Duration,
-    seit_stempel: Duration,
-    grenze: Option<Duration>,
-) -> Tat {
-    // Die Grenze schlägt den Stempel: Ist die Zeit um, wird nicht erst noch ein
-    // Lebenszeichen für einen Lauf geschrieben, der gleich abgebrochen wird.
-    // Andernfalls stünde im Register ein frisches Lebenszeichen neben dem
-    // Abbruch — und wer das liest, hält den Lauf für gesund.
-    if grenze.is_some_and(|g| verstrichen >= g) {
-        return Tat::Abbrechen;
+pub fn next_action(elapsed: Duration, since_beat: Duration, limit: Option<Duration>) -> Action {
+    // The limit beats the heartbeat: once time is up, no heartbeat is written
+    // for a run that is about to be aborted. Otherwise the register would show
+    // a fresh heartbeat next to the abort — and whoever reads it would think
+    // the run is healthy.
+    if limit.is_some_and(|g| elapsed >= g) {
+        return Action::Abort;
     }
 
-    if seit_stempel >= HERZSCHLAG_TAKT {
-        return Tat::Stempeln;
+    if since_beat >= HEARTBEAT_INTERVAL {
+        return Action::Heartbeat;
     }
 
-    Tat::Warten
+    Action::Wait
 }
 
 #[cfg(test)]
@@ -1084,26 +1062,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auftrag_lesen_versteht_die_kommandozeile() {
-        let hier = PathBuf::from("/tmp");
+    fn parse_args_understands_the_command_line() {
+        let here = PathBuf::from("/tmp");
 
-        // Vorgabe ist claude und das Arbeitsverzeichnis.
-        let a = auftrag_lesen(&["Mach etwas".to_string()], hier.clone()).unwrap();
-        assert_eq!(a.modell, Modell::Claude);
-        assert_eq!(a.verzeichnis, hier);
+        // The default is claude and the working directory.
+        let a = parse_args(&["Mach etwas".to_string()], here.clone()).unwrap();
+        assert_eq!(a.model, Modell::Claude);
+        assert_eq!(a.dir, here);
         assert_eq!(a.text.as_deref(), Some("Mach etwas"));
 
-        // Mehrere freie Wörter werden ein Auftrag — damit Anführungszeichen
-        // nicht zur Pflicht werden.
-        let a = auftrag_lesen(
+        // Several free words become one instruction — so quotes are not
+        // mandatory.
+        let a = parse_args(
             &["Mach".to_string(), "etwas".to_string(), "Gutes".to_string()],
-            hier.clone(),
+            here.clone(),
         )
         .unwrap();
         assert_eq!(a.text.as_deref(), Some("Mach etwas Gutes"));
 
-        // Optionen in beliebiger Reihenfolge, Raute vor der Nummer erlaubt.
-        let a = auftrag_lesen(
+        // Options in any order, a hash before the number is allowed.
+        let a = parse_args(
             &[
                 "--task".to_string(),
                 "#7666".to_string(),
@@ -1114,39 +1092,38 @@ mod tests {
                 "--projekt".to_string(),
                 "ai-brain".to_string(),
             ],
-            hier.clone(),
+            here.clone(),
         )
         .unwrap();
         assert_eq!(a.task, Some(7666));
-        assert_eq!(a.modell, Modell::Codex);
-        assert_eq!(a.verzeichnis, PathBuf::from("/tmp/x"));
-        assert_eq!(a.projekt.as_deref(), Some("ai-brain"));
+        assert_eq!(a.model, Modell::Codex);
+        assert_eq!(a.dir, PathBuf::from("/tmp/x"));
+        assert_eq!(a.project.as_deref(), Some("ai-brain"));
 
-        // Fehlende Angaben und Unsinn werden gemeldet, nicht verschluckt.
-        assert!(auftrag_lesen(&[], hier.clone()).is_err());
-        assert!(auftrag_lesen(&["--modell".to_string()], hier.clone()).is_err());
-        assert!(auftrag_lesen(&["--modell".to_string(), "gpt".to_string()], hier.clone()).is_err());
-        assert!(auftrag_lesen(&["--task".to_string(), "bald".to_string()], hier.clone()).is_err());
-        assert!(auftrag_lesen(&["--quatsch".to_string()], hier.clone()).is_err());
+        // Missing values and nonsense are reported, not swallowed.
+        assert!(parse_args(&[], here.clone()).is_err());
+        assert!(parse_args(&["--modell".to_string()], here.clone()).is_err());
+        assert!(parse_args(&["--modell".to_string(), "gpt".to_string()], here.clone()).is_err());
+        assert!(parse_args(&["--task".to_string(), "bald".to_string()], here.clone()).is_err());
+        assert!(parse_args(&["--quatsch".to_string()], here.clone()).is_err());
 
-        // Ollama nennt den Weg, statt nur „unbekannt" zu sagen.
-        let fehler = auftrag_lesen(
+        // Ollama names the way, instead of just saying "unknown".
+        let error = parse_args(
             &["--modell".to_string(), "ollama".to_string()],
-            hier.clone(),
+            here.clone(),
         )
         .unwrap_err();
         assert!(
-            fehler.contains("codex"),
-            "der Hinweis muss den Umweg nennen: {fehler}"
+            error.contains("codex"),
+            "the note must name the detour: {error}"
         );
     }
 
     #[test]
-    fn die_marke_wird_aus_der_befehlszeile_gelesen() {
-        // Ein Lauf, den ein Taktgeber angeworfen hat, sieht im Register sonst
-        // genauso aus wie einer, den ein Mensch gestartet hat — und die
-        // Tagesgrenze zaehlt daran.
-        let a = auftrag_lesen(
+    fn label_is_read_from_the_command_line() {
+        // A run started by a scheduler would otherwise look exactly like one a
+        // human started in the register — and the daily limit counts by it.
+        let a = parse_args(
             &[
                 "--marke".to_string(),
                 "[Taktgeber]".to_string(),
@@ -1156,191 +1133,191 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(a.marke.as_deref(), Some("[Taktgeber]"));
-        // Und die Marke landet NICHT im Auftragstext.
+        assert_eq!(a.label.as_deref(), Some("[Taktgeber]"));
+        // And the label does NOT end up in the instruction text.
         assert_eq!(a.text.as_deref(), Some("etwas tun"));
     }
 
     #[test]
-    fn ohne_marke_bleibt_sie_leer() {
-        let a = auftrag_lesen(&["etwas tun".to_string()], PathBuf::from("/tmp")).unwrap();
+    fn without_label_it_stays_empty() {
+        let a = parse_args(&["etwas tun".to_string()], PathBuf::from("/tmp")).unwrap();
 
-        assert!(a.marke.is_none());
+        assert!(a.label.is_none());
     }
 
     #[test]
-    fn vorlauf_nennt_die_aufgabe_und_bettet_keinen_kontext_ein() {
-        let auftrag = Auftrag {
-            modell: Modell::Claude,
-            verzeichnis: PathBuf::from("/tmp/projekt"),
-            projekt: Some("ai-brain".to_string()),
+    fn preamble_names_the_task_and_embeds_no_context() {
+        let request = RunRequest {
+            model: Modell::Claude,
+            dir: PathBuf::from("/tmp/projekt"),
+            project: Some("ai-brain".to_string()),
             task: Some(7666),
             text: Some("Register verdrahten".to_string()),
-            trocken: false,
-            rechte: Rechte::Fragend,
+            dry_run: false,
+            rights: Rechte::Fragend,
             in_imkr: false,
-            sitzung: Sitzungswahl::Neu { kennung: None },
-            zeitgrenze: Some(ZEITGRENZE_VORGABE),
-            marke: None,
+            session: SessionChoice::New { id: None },
+            timeout: Some(DEFAULT_TIMEOUT),
+            label: None,
         };
 
-        let text = vorlauf(&auftrag, Some("# Task #7666\nLauf-Register anbinden"));
+        let text = preamble(&request, Some("# Task #7666\nLauf-Register anbinden"));
 
         assert!(text.contains("ai-brain"));
         assert!(text.contains("/tmp/projekt"));
-        assert!(text.contains("/brain"), "die Hausregeln müssen drinstehen");
+        assert!(text.contains("/brain"), "the house rules must be in it");
         assert!(
             text.contains("Lauf-Register anbinden"),
-            "die Aufgabe gehört hinein"
+            "the task belongs in it"
         );
         assert!(text.contains("Register verdrahten"));
 
-        // Der Vorlauf bleibt klein: Er sagt, WO der Agent nachsieht, statt den
-        // Kontext einzubetten — eine eingebettete Kopie veraltet.
+        // The preamble stays small: it says WHERE the agent looks instead of
+        // embedding the context — an embedded copy goes stale.
         assert!(
             text.len() < 1200,
-            "der Vorlauf soll kurz bleiben, ist aber {} Zeichen",
+            "the preamble should stay short, but is {} characters",
             text.len()
         );
     }
 
     #[test]
-    fn naechste_tat_haelt_die_regeln() {
+    fn next_action_keeps_the_rules() {
         let s = Duration::from_secs;
 
-        // Normalbetrieb: nichts tun, bis der Takt voll ist.
-        assert_eq!(naechste_tat(s(5), s(5), Some(s(3600))), Tat::Warten);
-        assert_eq!(naechste_tat(s(29), s(29), Some(s(3600))), Tat::Warten);
-        assert_eq!(naechste_tat(s(30), s(30), Some(s(3600))), Tat::Stempeln);
-        assert_eq!(naechste_tat(s(600), s(45), Some(s(3600))), Tat::Stempeln);
+        // Normal operation: do nothing until the interval is full.
+        assert_eq!(next_action(s(5), s(5), Some(s(3600))), Action::Wait);
+        assert_eq!(next_action(s(29), s(29), Some(s(3600))), Action::Wait);
+        assert_eq!(next_action(s(30), s(30), Some(s(3600))), Action::Heartbeat);
+        assert_eq!(next_action(s(600), s(45), Some(s(3600))), Action::Heartbeat);
 
-        // Ohne Grenze wird nie abgebrochen, egal wie lange es dauert.
-        assert_eq!(naechste_tat(s(999_999), s(1), None), Tat::Warten);
-        assert_eq!(naechste_tat(s(999_999), s(60), None), Tat::Stempeln);
+        // Without a limit nothing is ever aborted, however long it takes.
+        assert_eq!(next_action(s(999_999), s(1), None), Action::Wait);
+        assert_eq!(next_action(s(999_999), s(60), None), Action::Heartbeat);
 
-        // Die Grenze greift genau beim Erreichen, nicht erst danach.
-        assert_eq!(naechste_tat(s(60), s(1), Some(s(60))), Tat::Abbrechen);
-        assert_eq!(naechste_tat(s(59), s(1), Some(s(60))), Tat::Warten);
+        // The limit applies exactly when reached, not later.
+        assert_eq!(next_action(s(60), s(1), Some(s(60))), Action::Abort);
+        assert_eq!(next_action(s(59), s(1), Some(s(60))), Action::Wait);
 
-        // Und sie schlägt den Stempel. Sonst stünde im Register ein frisches
-        // Lebenszeichen neben dem Abbruch, und der Lauf sähe gesund aus.
-        assert_eq!(naechste_tat(s(60), s(300), Some(s(60))), Tat::Abbrechen);
+        // And it beats the heartbeat. Otherwise the register would show a
+        // fresh heartbeat next to the abort, and the run would look healthy.
+        assert_eq!(next_action(s(60), s(300), Some(s(60))), Action::Abort);
     }
 
     #[test]
-    fn rechte_setzen_die_abgelesenen_schalter() {
-        // Gegen `--help` der Werkzeuge abgeglichen, nicht aus dem Gedächtnis.
-        let neu = Sitzungswahl::Neu { kennung: None };
+    fn rights_set_the_documented_flags() {
+        // Checked against the tools' `--help`, not from memory.
+        let new = SessionChoice::New { id: None };
         let claude = Modell::Claude;
         assert_eq!(
-            claude.befehl("hi", Rechte::Fragend, &neu).unwrap(),
+            claude.run_args("hi", Rechte::Fragend, &new).unwrap(),
             vec!["-p", "hi"]
         );
         assert_eq!(
-            claude.befehl("hi", Rechte::Schreibend, &neu).unwrap(),
+            claude.run_args("hi", Rechte::Schreibend, &new).unwrap(),
             vec!["-p", "--permission-mode", "acceptEdits", "hi"]
         );
         assert_eq!(
-            claude.befehl("hi", Rechte::Vollzugriff, &neu).unwrap(),
+            claude.run_args("hi", Rechte::Vollzugriff, &new).unwrap(),
             vec!["-p", "--permission-mode", "bypassPermissions", "hi"]
         );
 
         let codex = Modell::Codex;
         assert_eq!(
-            codex.befehl("hi", Rechte::Fragend, &neu).unwrap(),
+            codex.run_args("hi", Rechte::Fragend, &new).unwrap(),
             vec!["exec", "hi"]
         );
         assert_eq!(
-            codex.befehl("hi", Rechte::Schreibend, &neu).unwrap(),
+            codex.run_args("hi", Rechte::Schreibend, &new).unwrap(),
             vec!["exec", "-s", "workspace-write", "hi"]
         );
         assert_eq!(
-            codex.befehl("hi", Rechte::Vollzugriff, &neu).unwrap(),
+            codex.run_args("hi", Rechte::Vollzugriff, &new).unwrap(),
             vec!["exec", "--dangerously-bypass-approvals-and-sandbox", "hi"]
         );
 
-        // Der Auftrag steht IMMER am Ende — stünde er vor einem Schalter,
-        // nähme das Werkzeug ihn als Wert dieses Schalters.
-        for rechte in [Rechte::Fragend, Rechte::Schreibend, Rechte::Vollzugriff] {
-            for modell in [Modell::Claude, Modell::Codex] {
-                let args = modell.befehl("DER-AUFTRAG", rechte, &neu).unwrap();
+        // The instruction is ALWAYS last — if it came before a flag, the tool
+        // would take it as that flag's value.
+        for rights in [Rechte::Fragend, Rechte::Schreibend, Rechte::Vollzugriff] {
+            for model in [Modell::Claude, Modell::Codex] {
+                let args = model.run_args("DER-AUFTRAG", rights, &new).unwrap();
                 assert_eq!(args.last().unwrap(), "DER-AUFTRAG");
             }
         }
     }
 
     #[test]
-    fn imkr_weg_ist_interaktiv_und_optional() {
-        // Vorgabe ist der beaufsichtigte Weg.
-        let a = auftrag_lesen(&["x".to_string()], PathBuf::from("/tmp")).unwrap();
+    fn imkr_way_is_interactive_and_optional() {
+        // The default is the supervised way.
+        let a = parse_args(&["x".to_string()], PathBuf::from("/tmp")).unwrap();
         assert!(!a.in_imkr);
 
-        let a = auftrag_lesen(
+        let a = parse_args(
             &["--imkr".to_string(), "x".to_string()],
             PathBuf::from("/tmp"),
         )
         .unwrap();
         assert!(a.in_imkr);
 
-        // Der Pane-Aufruf darf KEIN -p tragen: Mit -p waere die Antwort
-        // gedruckt und das Pane sofort wieder zu — dann hat der Umweg über
-        // imkr keinen Sinn.
-        for modell in [Modell::Claude, Modell::Codex] {
-            let args = modell
-                .befehl_interaktiv(
+        // The pane invocation must NOT carry -p: with -p the answer would be
+        // printed and the pane closed right away — then the detour through
+        // imkr is pointless.
+        for model in [Modell::Claude, Modell::Codex] {
+            let args = model
+                .interactive_args(
                     "AUFTRAG",
                     Rechte::Vollzugriff,
-                    &Sitzungswahl::Neu { kennung: None },
+                    &SessionChoice::New { id: None },
                 )
                 .unwrap();
 
             assert!(
                 !args.contains(&"-p".to_string()),
-                "interaktiv darf nicht -p setzen: {args:?}"
+                "interactive must not set -p: {args:?}"
             );
             assert!(
                 !args.contains(&"exec".to_string()),
-                "interaktiv darf nicht `exec` setzen: {args:?}"
+                "interactive must not set `exec`: {args:?}"
             );
             assert_eq!(args.last().unwrap(), "AUFTRAG");
         }
 
-        // Die Rechte gelten auf beiden Wegen gleich.
-        let neu = Sitzungswahl::Neu { kennung: None };
+        // Rights apply the same on both ways.
+        let new = SessionChoice::New { id: None };
         assert_eq!(
             Modell::Claude
-                .befehl_interaktiv("x", Rechte::Vollzugriff, &neu)
+                .interactive_args("x", Rechte::Vollzugriff, &new)
                 .unwrap(),
             vec!["--permission-mode", "bypassPermissions", "x"]
         );
         assert_eq!(
             Modell::Codex
-                .befehl_interaktiv("x", Rechte::Schreibend, &neu)
+                .interactive_args("x", Rechte::Schreibend, &new)
                 .unwrap(),
             vec!["-s", "workspace-write", "x"]
         );
         assert_eq!(
             Modell::Claude
-                .befehl_interaktiv("x", Rechte::Fragend, &neu)
+                .interactive_args("x", Rechte::Fragend, &new)
                 .unwrap(),
             vec!["x"]
         );
     }
 
     #[test]
-    fn fortsetzen_setzt_die_abgelesenen_schalter() {
-        // Abgeglichen an `--help`, und am echten Werkzeug nachgewiesen: eine
-        // selbst erzeugte UUID an `claude -p --session-id` übergeben, danach
-        // mit `-r` fortgesetzt — das Modell erinnerte sich.
-        let letzte = Sitzungswahl::Letzte;
-        let bestimmte = Sitzungswahl::Bestimmte("abc-123".to_string());
-        let mit_kennung = Sitzungswahl::Neu {
-            kennung: Some("7f3a9c21-4e5b-4a7d-8c91-2b6e4f1a0d33".to_string()),
+    fn resume_sets_the_documented_flags() {
+        // Checked against `--help` and verified with the real tool: a
+        // self-generated UUID passed to `claude -p --session-id`, then
+        // continued with `-r` — the model remembered.
+        let last = SessionChoice::Last;
+        let specific = SessionChoice::Specific("abc-123".to_string());
+        let with_id = SessionChoice::New {
+            id: Some("7f3a9c21-4e5b-4a7d-8c91-2b6e4f1a0d33".to_string()),
         };
 
         assert_eq!(
             Modell::Claude
-                .befehl("w", Rechte::Fragend, &mit_kennung)
+                .run_args("w", Rechte::Fragend, &with_id)
                 .unwrap(),
             vec![
                 "-p",
@@ -1351,31 +1328,31 @@ mod tests {
         );
         assert_eq!(
             Modell::Claude
-                .befehl("w", Rechte::Fragend, &letzte)
+                .run_args("w", Rechte::Fragend, &last)
                 .unwrap(),
             vec!["-p", "-c", "w"]
         );
         assert_eq!(
             Modell::Claude
-                .befehl("w", Rechte::Fragend, &bestimmte)
+                .run_args("w", Rechte::Fragend, &specific)
                 .unwrap(),
             vec!["-p", "-r", "abc-123", "w"]
         );
 
-        // codex nimmt KEINE vorgegebene Kennung — `Neu` bleibt dort nackt.
+        // codex does NOT take a given id — `New` stays bare there.
         assert_eq!(
             Modell::Codex
-                .befehl("w", Rechte::Fragend, &mit_kennung)
+                .run_args("w", Rechte::Fragend, &with_id)
                 .unwrap(),
             vec!["exec", "w"]
         );
         assert_eq!(
-            Modell::Codex.befehl("w", Rechte::Fragend, &letzte).unwrap(),
+            Modell::Codex.run_args("w", Rechte::Fragend, &last).unwrap(),
             vec!["exec", "resume", "--last", "w"]
         );
         assert_eq!(
             Modell::Codex
-                .befehl("w", Rechte::Vollzugriff, &bestimmte)
+                .run_args("w", Rechte::Vollzugriff, &specific)
                 .unwrap(),
             vec![
                 "exec",
@@ -1386,121 +1363,118 @@ mod tests {
             ]
         );
 
-        // Und die Kombination, die NICHT geht: `codex exec resume` kennt kein
-        // `-s/--sandbox`. Stillschweigend fallen lassen wäre das Schlimmste —
-        // der Lauf liefe mit anderen Rechten als verlangt, und niemand sähe es.
-        let fehler = Modell::Codex
-            .befehl("w", Rechte::Schreibend, &letzte)
+        // And the combination that does NOT work: `codex exec resume` has no
+        // `-s/--sandbox`. Silently dropping it would be the worst option — the
+        // run would have different rights than requested, and nobody would
+        // notice.
+        let error = Modell::Codex
+            .run_args("w", Rechte::Schreibend, &last)
             .unwrap_err();
-        assert!(fehler.contains("resume"), "{fehler}");
-        assert!(fehler.contains("full-access"), "{fehler}");
+        assert!(error.contains("resume"), "{error}");
+        assert!(error.contains("full-access"), "{error}");
 
-        // Ohne Fortsetzung geht `--schreibend` bei codex sehr wohl.
+        // Without resuming, `--schreibend` works fine with codex.
         assert!(Modell::Codex
-            .befehl(
-                "w",
-                Rechte::Schreibend,
-                &Sitzungswahl::Neu { kennung: None }
-            )
+            .run_args("w", Rechte::Schreibend, &SessionChoice::New { id: None })
             .is_ok());
     }
 
     #[test]
-    fn sitzungskennung_ist_eine_gueltige_uuid_und_stabil() {
-        let a = sitzungskennung("1760440000-999");
-        let b = sitzungskennung("1760440000-999");
-        let c = sitzungskennung("1760440000-998");
+    fn session_id_is_a_valid_and_stable_uuid() {
+        let a = session_id_for("1760440000-999");
+        let b = session_id_for("1760440000-999");
+        let c = session_id_for("1760440000-998");
 
-        assert_eq!(a, b, "dieselbe Lauf-Kennung muss dieselbe Sitzung ergeben");
-        assert_ne!(a, c, "verschiedene Läufe brauchen verschiedene Sitzungen");
+        assert_eq!(a, b, "the same run id must yield the same session");
+        assert_ne!(a, c, "different runs need different sessions");
 
-        // `claude --session-id` verlangt eine ECHTE UUID — Form, Fassung 4 und
-        // Variante müssen stimmen, nicht nur so aussehen.
-        let teile: Vec<&str> = a.split('-').collect();
+        // `claude --session-id` requires a REAL UUID — shape, version 4 and
+        // variant must be right, not just look right.
+        let parts: Vec<&str> = a.split('-').collect();
         assert_eq!(
-            teile.iter().map(|t| t.len()).collect::<Vec<_>>(),
+            parts.iter().map(|t| t.len()).collect::<Vec<_>>(),
             vec![8, 4, 4, 4, 12],
             "{a}"
         );
         assert!(a.chars().all(|c| c.is_ascii_hexdigit() || c == '-'), "{a}");
-        assert_eq!(teile[2].chars().next().unwrap(), '4', "Fassung 4: {a}");
+        assert_eq!(parts[2].chars().next().unwrap(), '4', "version 4: {a}");
         assert!(
-            matches!(teile[3].chars().next().unwrap(), '8' | '9' | 'a' | 'b'),
-            "Variante 1: {a}"
+            matches!(parts[3].chars().next().unwrap(), '8' | '9' | 'a' | 'b'),
+            "variant 1: {a}"
         );
     }
 
     #[test]
-    fn vorgaben_sind_vorsichtig() {
-        let a = auftrag_lesen(&["etwas".to_string()], PathBuf::from("/tmp")).unwrap();
+    fn defaults_are_cautious() {
+        let a = parse_args(&["etwas".to_string()], PathBuf::from("/tmp")).unwrap();
 
         assert_eq!(
-            a.rechte,
+            a.rights,
             Rechte::Fragend,
-            "ohne Schalter darf ein Lauf nicht mehr duerfen als fragen"
+            "without flags a run must not be allowed more than asking"
         );
         assert_eq!(
-            a.zeitgrenze,
-            Some(ZEITGRENZE_VORGABE),
-            "ohne Angabe muss eine Grenze gelten — ein haengender Lauf haelt sonst ewig seinen Herzschlag"
+            a.timeout,
+            Some(DEFAULT_TIMEOUT),
+            "without a value a limit must apply — a hanging run would otherwise keep its heartbeat forever"
         );
 
-        // Und die Schalter wirken.
-        let a = auftrag_lesen(
+        // And the flags take effect.
+        let a = parse_args(
             &["--vollzugriff".to_string(), "x".to_string()],
             PathBuf::from("/tmp"),
         )
         .unwrap();
-        assert_eq!(a.rechte, Rechte::Vollzugriff);
+        assert_eq!(a.rights, Rechte::Vollzugriff);
 
-        let a = auftrag_lesen(
+        let a = parse_args(
             &["--zeitgrenze".to_string(), "0".to_string(), "x".to_string()],
             PathBuf::from("/tmp"),
         )
         .unwrap();
-        assert_eq!(a.zeitgrenze, None, "0 hebt die Grenze auf");
+        assert_eq!(a.timeout, None, "0 lifts the limit");
 
-        // Vorgabe ist eine frische Unterhaltung, nicht die letzte — sonst
-        // hängte ein Lauf unbemerkt an einem fremden Gespräch.
-        let a = auftrag_lesen(&["x".to_string()], PathBuf::from("/tmp")).unwrap();
-        assert_eq!(a.sitzung, Sitzungswahl::Neu { kennung: None });
+        // The default is a fresh conversation, not the last one — otherwise a
+        // run would silently attach to someone else's conversation.
+        let a = parse_args(&["x".to_string()], PathBuf::from("/tmp")).unwrap();
+        assert_eq!(a.session, SessionChoice::New { id: None });
 
-        let a = auftrag_lesen(
+        let a = parse_args(
             &["--fortsetzen".to_string(), "x".to_string()],
             PathBuf::from("/tmp"),
         )
         .unwrap();
-        assert_eq!(a.sitzung, Sitzungswahl::Letzte);
+        assert_eq!(a.session, SessionChoice::Last);
 
-        let a = auftrag_lesen(
+        let a = parse_args(
             &["--sitzung".to_string(), "abc".to_string(), "x".to_string()],
             PathBuf::from("/tmp"),
         )
         .unwrap();
-        assert_eq!(a.sitzung, Sitzungswahl::Bestimmte("abc".to_string()));
+        assert_eq!(a.session, SessionChoice::Specific("abc".to_string()));
 
-        assert!(auftrag_lesen(&["--sitzung".to_string()], PathBuf::from("/tmp")).is_err());
+        assert!(parse_args(&["--sitzung".to_string()], PathBuf::from("/tmp")).is_err());
 
-        assert!(auftrag_lesen(
+        assert!(parse_args(
             &["--zeitgrenze".to_string(), "bald".to_string()],
             PathBuf::from("/tmp")
         )
         .is_err());
     }
 
-    /// Der Fall, der schon zweimal zugeschlagen hat: Ein Agent startet einen
-    /// Prozess, und der erbt seine Sitzungsvariablen.
+    /// The case that has already bitten twice: an agent starts a process, and
+    /// that process inherits its session variables.
     #[test]
-    fn fremde_sitzungsvariablen_sind_vollstaendig() {
-        for pflicht in [
+    fn inherited_session_vars_are_complete() {
+        for required in [
             "CLAUDECODE",
             "CLAUDE_CODE_SESSION_ID",
             "CLAUDE_CODE_CHILD_SESSION",
             "CLAUDE_PID",
         ] {
             assert!(
-                FREMDE_SITZUNGSVARIABLEN.contains(&pflicht),
-                "{pflicht} muss entfernt werden, sonst haelt sich der Agent fuer ein Kind"
+                INHERITED_SESSION_VARS.contains(&required),
+                "{required} must be removed, or the agent takes itself for a child"
             );
         }
     }

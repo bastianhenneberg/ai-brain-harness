@@ -1,37 +1,36 @@
-//! Die Eingabemaske des Harness.
+//! The harness chat screen.
 //!
-//! **Was hier anders ist als in `chat.rs`.** `chat` gibt das Terminal an das
-//! Werkzeug ab — danach gehoert die Eingabezeile `claude`, und alles, was wir
-//! zeigen, steht davor. Die Maske behaelt das Terminal: sie fragt, sie stellt
-//! dar, sie fuehrt Buch. Der Motor wird pro Zug gerufen und gibt das Terminal
-//! nie zu sehen.
+//! **How this differs from `chat.rs`.** `chat` hands the terminal over to the
+//! tool — after that the input line belongs to `claude`, and everything we
+//! show comes before it. The chat screen keeps the terminal: it asks, it
+//! renders, it keeps the books. The engine is called once per turn and never
+//! sees the terminal.
 //!
-//! **Warum das trotzdem einen fremden Motor benutzt.** Eine eigene
-//! Agentenschleife braucht einen eigenen Modellzugang, und der ist eine
-//! Kostenentscheidung, die nicht beim Bauen fallen darf. Die Trennung sitzt
-//! deshalb in `motor_args()`: Oberflaeche, Werkzeuge, Verlauf und Buchfuehrung
-//! gehoeren uns, das Rechnen ist eingekauft. Wird spaeter ein Schluessel
-//! freigegeben, tauscht man diese eine Funktion.
+//! **Why it still uses an external engine.** An agent loop of our own needs
+//! its own model access, and that is a cost decision that must not be made
+//! while building. The split therefore sits in `engine_args()`: interface,
+//! tools, history and bookkeeping are ours, the compute is bought in. If a key
+//! is granted later, this one function is what gets swapped.
 //!
-//! ## Zwei Werkzeugserver in derselben Hand
+//! ## Two tool servers in one hand
 //!
-//! Die Maske haengt beide an:
+//! The chat screen attaches both:
 //!
-//! - `ai-brain` — der Durchgriff auf die Instanz (Aufgaben, Gedaechtnis,
-//!   Server, Rechte-Fenster). Das ist `ai-brain-harness mcp`.
-//! - `rechner` — dieser Rechner (Dienste, Platten, Bildschirm, Tastatur).
-//!   Das ist `ai-brain-harness rechner-mcp`, siehe `rechner.rs`.
+//! - `ai-brain` — access to the instance (tasks, memory, servers, privilege
+//!   windows). This is `ai-brain-harness mcp`.
+//! - `rechner` — this machine (services, disks, screen, keyboard). This is
+//!   `ai-brain-harness rechner-mcp`, see `rechner.rs`.
 //!
-//! Damit hat ein Gespraech beides zugleich, und genau das war der Zweck:
-//! Hermes konnte den Rechner, aber nicht unsere Daten; die Werkzeuge von AI
-//! Brain konnten unsere Daten, aber nicht den Rechner.
+//! So one conversation has both at once, which was the whole point: other
+//! tools could reach the machine but not our data; the AI Brain tools could
+//! reach our data but not the machine.
 //!
-//! ## Der Verlauf liegt beim Motor, die Spur bei uns
+//! ## The engine keeps the history, we keep the trail
 //!
-//! Jeder Zug laeuft als eigener Prozess. Zusammengehalten wird das Gespraech
-//! von der Sitzungskennung, die der Motor im ersten Zug nennt und die jeder
-//! weitere per `--resume` wieder aufgreift. Faellt die Maske aus, ist das
-//! Gespraech nicht verloren — die Kennung steht im Register.
+//! Every turn runs as its own process. The conversation is held together by
+//! the session id the engine reports in the first turn and every later turn
+//! picks up again via `--resume`. If the chat screen dies, the conversation
+//! is not lost — the id is in the register.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -43,72 +42,72 @@ use crate::anzeige::{self, Anzeige};
 use crate::config::{self, Connection};
 use crate::{aufgaben, auftrag, chat, erinnerungen, freigabe, konto, register};
 
-/// Was die Maske aus einem Zug des Motors herausliest.
-struct Zug {
-    sitzung: Option<String>,
-    kosten: Option<f64>,
-    abgebrochen: bool,
-    /// Der Name des Werkzeugs, dessen Argumente gerade stroemen.
-    offenes_werkzeug: Option<String>,
-    /// Die Argumente, Stueck fuer Stueck, wie sie ankommen.
-    offene_argumente: String,
-    /// Wie viele Werkzeuge in diesem Zug gegriffen wurden.
-    griffe: usize,
-    /// Der letzte Griff, wie er gedruckt wurde — damit sich pruefen laesst,
-    /// was auf dem Bildschirm stand, und nicht nur, dass gedruckt wurde.
-    letzter_griff: Option<(String, String)>,
+/// What the chat screen reads out of one engine turn.
+struct Turn {
+    session: Option<String>,
+    cost: Option<f64>,
+    aborted: bool,
+    /// Name of the tool whose arguments are currently streaming in.
+    open_tool: Option<String>,
+    /// The arguments, piece by piece, as they arrive.
+    open_args: String,
+    /// How many tool calls this turn made.
+    tool_calls: usize,
+    /// The last tool call as it was printed — so a test can check what was on
+    /// screen, not merely that something was printed.
+    last_call: Option<(String, String)>,
 }
 
-impl Zug {
-    fn neu() -> Self {
+impl Turn {
+    fn new() -> Self {
         Self {
-            sitzung: None,
-            kosten: None,
-            abgebrochen: false,
-            offenes_werkzeug: None,
-            offene_argumente: String::new(),
-            griffe: 0,
-            letzter_griff: None,
+            session: None,
+            cost: None,
+            aborted: false,
+            open_tool: None,
+            open_args: String::new(),
+            tool_calls: 0,
+            last_call: None,
         }
     }
 }
 
-/// `brain` — die Maske.
+/// `brain` — the chat screen.
 pub fn starten(args: &[String]) -> Result<(), String> {
-    let hat = |name: &str| args.iter().any(|a| a == name);
+    let has = |name: &str| args.iter().any(|a| a == name);
 
-    let wert = |name: &str| -> Option<String> {
+    let value = |name: &str| -> Option<String> {
         args.iter()
             .position(|a| a == name)
             .and_then(|i| args.get(i + 1))
-            .filter(|w| !w.starts_with("--"))
+            .filter(|v| !v.starts_with("--"))
             .cloned()
     };
 
-    let verzeichnis = match wert("--verzeichnis").or_else(|| wert("--dir")) {
+    let dir = match value("--verzeichnis").or_else(|| value("--dir")) {
         Some(p) => freigabe::aufloesen(&p)?,
         None => std::env::current_dir()
             .map_err(|e| format!("cannot read the working directory: {e}"))?,
     };
 
-    let mut rechte = if hat("--steuernd") || hat("--vollzugriff") {
+    let mut rights = if has("--steuernd") || has("--vollzugriff") {
         Rechte::Vollzugriff
     } else {
         Rechte::Fragend
     };
 
-    if rechte != Rechte::Fragend && !freigabe::ist_frei(&verzeichnis) {
+    if rights != Rechte::Fragend && !freigabe::ist_frei(&dir) {
         return Err(format!(
             "{} is not granted — control rights apply only in granted directories.\n\
              Grant it:  ai-brain-harness grant add {}",
-            verzeichnis.display(),
-            verzeichnis.display()
+            dir.display(),
+            dir.display()
         ));
     }
 
-    let projekt = wert("--projekt")
-        .or_else(|| wert("--project"))
-        .or_else(|| chat::projekt_aus_claude_md(&verzeichnis));
+    let project = value("--projekt")
+        .or_else(|| value("--project"))
+        .or_else(|| chat::projekt_aus_claude_md(&dir));
 
     let connection = config::load()?;
 
@@ -120,47 +119,47 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         );
     }
 
-    let lauf = register::anlegen(register::NeuerLauf {
+    let run = register::anlegen(register::NeuerLauf {
         modell: "harness".to_string(),
-        verzeichnis: verzeichnis.display().to_string(),
-        projekt: projekt.clone(),
+        verzeichnis: dir.display().to_string(),
+        projekt: project.clone(),
         task: None,
         auftrag: Some("chat screen".to_string()),
         pid: Some(std::process::id()),
         pane: std::env::var("IMKR_PANE").ok().filter(|p| !p.is_empty()),
     })?;
 
-    // Die Umgebung des gewaehlten Kontos. Leer heisst: das, was die Sitzung
-    // ohnehin mitbringt. Steht VOR dem Schirm, weil der sie anzeigt.
-    let mut umgebung: BTreeMap<String, String> = BTreeMap::new();
+    // The environment of the chosen account. Empty means: whatever the session
+    // already brings. Set up BEFORE the banner, because the banner shows it.
+    let mut env: BTreeMap<String, String> = BTreeMap::new();
 
-    // Die Rueckfallkette: imkr → dieser Rechner → AI Brain. AI Brain wird nur
-    // gefragt, wenn die ersten zwei nichts hergeben — ein Token zu holen
-    // bewegt eine Vollmacht ueber das Netz und hinterlaesst einen Eintrag im
-    // Pruefprotokoll. Wer angemeldet ist, braucht das nicht.
-    let (quelle, kettenhinweis) = konto::kette(&mut umgebung);
+    // The fallback chain: imkr → this machine → AI Brain. AI Brain is only
+    // asked when the first two yield nothing — fetching a token moves a
+    // credential over the network and leaves an entry in the audit log.
+    // Someone who is signed in does not need that.
+    let (source, chain_label) = konto::kette(&mut env);
 
-    schirm(
+    banner(
         &connection,
-        projekt.as_deref(),
-        &verzeichnis,
-        rechte,
-        &lauf.id,
-        Kontolage {
-            umgebung: &umgebung,
-            quelle,
-            label: if quelle == konto::Quelle::AiBrain {
-                kettenhinweis.as_deref()
+        project.as_deref(),
+        &dir,
+        rights,
+        &run.id,
+        AccountState {
+            env: &env,
+            source,
+            label: if source == konto::Quelle::AiBrain {
+                chain_label.as_deref()
             } else {
                 None
             },
         },
     );
 
-    // Ein geholtes Token gehoert gesagt: es verbraucht das Kontingent eines
-    // gemeinsamen Kontos, nicht das eigene.
-    if quelle == konto::Quelle::AiBrain {
-        if let Some(label) = &kettenhinweis {
+    // A fetched token must be mentioned: it uses up the quota of a shared
+    // account, not one's own.
+    if source == konto::Quelle::AiBrain {
+        if let Some(label) = &chain_label {
             println!(
                 "  \x1b[2mNo local account found — token fetched from AI Brain ({label}).\x1b[0m"
             );
@@ -168,22 +167,22 @@ pub fn starten(args: &[String]) -> Result<(), String> {
         }
     }
 
-    // Das Gedaechtnis gleicht sich beim Aufgehen ab, nicht auf Zuruf. Ein
-    // Abgleich, den man anstossen muss, laeuft irgendwann nicht mehr — und
-    // dann merkt der Harness sich Dinge, die woanders schon anders stehen.
-    abgleich_beim_start(projekt.as_deref());
+    // Memory syncs on startup, not on request. A sync that has to be
+    // triggered eventually stops happening — and then the harness remembers
+    // things that have long changed elsewhere.
+    sync_on_start(project.as_deref());
 
-    let mut sitzung: Option<String> = None;
+    let mut session: Option<String> = None;
     let stdin = std::io::stdin();
 
     loop {
         print!("\n\x1b[1;36m▸\x1b[0m ");
         let _ = std::io::stdout().flush();
 
-        let mut eingabe = String::new();
+        let mut input = String::new();
 
-        match stdin.lock().read_line(&mut eingabe) {
-            // Ctrl-D: dasselbe wie `/ende`.
+        match stdin.lock().read_line(&mut input) {
+            // Ctrl-D: same as `/ende`.
             Ok(0) => break,
             Ok(_) => {}
             Err(e) => {
@@ -192,112 +191,113 @@ pub fn starten(args: &[String]) -> Result<(), String> {
             }
         }
 
-        let text = eingabe.trim();
+        let text = input.trim();
 
         if text.is_empty() {
             continue;
         }
 
         if text.starts_with('/') {
-            match befehl(
+            match command(
                 text,
-                &mut rechte,
-                &mut sitzung,
-                &mut umgebung,
-                &verzeichnis,
-                projekt.as_deref(),
+                &mut rights,
+                &mut session,
+                &mut env,
+                &dir,
+                project.as_deref(),
             ) {
-                Weiter::Ja => continue,
-                Weiter::Schluss => break,
+                Next::Continue => continue,
+                Next::Quit => break,
             }
         }
 
-        // **Vor dem Zug, nicht danach.** Ohne Anmeldung reicht der Motor eine
-        // eigene Meldung durch, die nach einem Programmfehler klingt. Der
-        // Mensch davor braucht einen Satz, der sagt, was zu tun ist.
-        if !konto::angemeldet(&umgebung) {
+        // **Before the turn, not after.** Without a login the engine passes
+        // through its own message, which reads like a program error. The
+        // person in front of it needs a sentence that says what to do.
+        if !konto::angemeldet(&env) {
             eprintln!();
-            for zeile in konto::anmeldehinweis(&umgebung).lines() {
-                eprintln!("  {zeile}");
+            for line in konto::anmeldehinweis(&env).lines() {
+                eprintln!("  {line}");
             }
 
             continue;
         }
 
-        let _ = register::herzschlag(&lauf.id);
+        let _ = register::herzschlag(&run.id);
 
-        match zug_fahren(text, &verzeichnis, rechte, sitzung.as_deref(), &umgebung) {
-            Ok(zug) => {
-                if let Some(neu) = zug.sitzung {
-                    sitzung = Some(neu);
+        match run_turn(text, &dir, rights, session.as_deref(), &env) {
+            Ok(turn) => {
+                if let Some(new) = turn.session {
+                    session = Some(new);
                 }
 
-                if zug.abgebrochen {
+                if turn.aborted {
                     println!("\n  \x1b[2mTurn aborted.\x1b[0m");
-                } else if let Some(kosten) = zug.kosten {
-                    println!("\n  \x1b[2m{kosten:.4} $\x1b[0m");
+                } else if let Some(cost) = turn.cost {
+                    println!("\n  \x1b[2m{cost:.4} $\x1b[0m");
                 }
             }
             Err(e) => eprintln!("\n  \x1b[31m{e}\x1b[0m"),
         }
     }
 
-    register::abschliessen(&lauf.id, Some(0), None)?;
+    register::abschliessen(&run.id, Some(0), None)?;
 
     println!("\n  See you.");
 
     Ok(())
 }
 
-enum Weiter {
-    Ja,
-    Schluss,
+enum Next {
+    Continue,
+    Quit,
 }
 
-/// Die Befehle der Maske — alles, was ohne Modell geht, geht ohne Modell.
+/// The chat screen's commands — whatever works without a model runs without
+/// a model.
 ///
-/// **Warum ueberhaupt eigene Befehle.** Ein Blick auf die offenen Aufgaben oder
-/// die fehlgeschlagenen Dienste ist eine Nachfrage, keine Denkaufgabe. Wer sie
-/// durch ein Modell schickt, zahlt dafuer und wartet darauf.
-fn befehl(
-    zeile: &str,
-    rechte: &mut Rechte,
-    sitzung: &mut Option<String>,
-    umgebung: &mut BTreeMap<String, String>,
-    verzeichnis: &Path,
-    projekt: Option<&str>,
-) -> Weiter {
-    let mut teile = zeile.splitn(2, char::is_whitespace);
-    let name = teile.next().unwrap_or("");
-    let rest = teile.next().unwrap_or("").trim();
+/// **Why own commands at all.** A look at the open tasks or the failed
+/// services is a lookup, not a thinking task. Sending it through a model
+/// costs money and waiting time.
+fn command(
+    line: &str,
+    rights: &mut Rechte,
+    session: &mut Option<String>,
+    env: &mut BTreeMap<String, String>,
+    dir: &Path,
+    project: Option<&str>,
+) -> Next {
+    let mut parts = line.splitn(2, char::is_whitespace);
+    let name = parts.next().unwrap_or("");
+    let rest = parts.next().unwrap_or("").trim();
 
-    let projekt_args = || -> Vec<String> {
-        projekt.map_or_default(|p| vec!["--projekt".to_string(), p.to_string()])
+    let project_args = || -> Vec<String> {
+        project.map_or_default(|p| vec!["--projekt".to_string(), p.to_string()])
     };
 
     match name {
-        "/ende" | "/quit" | "/exit" => return Weiter::Schluss,
+        "/ende" | "/quit" | "/exit" => return Next::Quit,
 
-        "/hilfe" | "/help" | "/?" => hilfe(),
+        "/hilfe" | "/help" | "/?" => help(),
 
         "/neu" => {
-            *sitzung = None;
+            *session = None;
             println!("  New conversation — the history of the last one stays with the engine.");
         }
 
-        "/aufgaben" => melden(aufgaben::anzeigen(&projekt_args())),
+        "/aufgaben" => report(aufgaben::anzeigen(&project_args())),
 
-        "/auftraege" => melden(auftrag::anzeigen(&[])),
+        "/auftraege" => report(auftrag::anzeigen(&[])),
 
         "/daueraufgaben" => match crate::dauerauftrag::fuer_maske() {
             Ok(t) => println!("{t}"),
             Err(e) => eprintln!("  {e}"),
         },
 
-        "/erinnerungen" => melden(erinnerungen::abgleichen(&[])),
+        "/erinnerungen" => report(erinnerungen::abgleichen(&[])),
 
         "/dienste" => {
-            // Direkt in die Werkzeugschicht, ohne Motor und ohne MCP.
+            // Straight into the tool layer, without the engine and without MCP.
             let args = if rest.is_empty() {
                 serde_json::json!({})
             } else {
@@ -311,8 +311,8 @@ fn befehl(
         }
 
         "/rechner" => {
-            for werkzeug in ["rechner-last", "rechner-datentraeger"] {
-                match crate::rechner::fuer_maske(werkzeug, &serde_json::json!({})) {
+            for tool in ["rechner-last", "rechner-datentraeger"] {
+                match crate::rechner::fuer_maske(tool, &serde_json::json!({})) {
                     Ok(t) => println!("{t}\n"),
                     Err(e) => eprintln!("  {e}"),
                 }
@@ -321,29 +321,28 @@ fn befehl(
 
         "/konto" => match rest {
             "" => {
-                println!("  Now:    {}", konto::aktuelles(umgebung));
-                println!("  Model:  {}", konto::modell(umgebung));
+                println!("  Now:    {}", konto::aktuelles(env));
+                println!("  Model:  {}", konto::modell(env));
 
-                if !konto::angemeldet(umgebung) {
+                if !konto::angemeldet(env) {
                     println!();
-                    for zeile in konto::anmeldehinweis(umgebung).lines() {
-                        println!("  {zeile}");
+                    for line in konto::anmeldehinweis(env).lines() {
+                        println!("  {line}");
                     }
                 }
 
-                // **Zwei Quellen, beide gekennzeichnet.** Wer imkr benutzt,
-                // hat seine Konten dort; wer nicht, hat sie in AI Brain.
-                // Beides kommt vor, und eine Maske, die nur eine Quelle
-                // kennt, laesst auf dem jeweils anderen Rechner nichts
-                // anbieten.
-                let mut etwas_gefunden = false;
+                // **Two sources, both labelled.** imkr users keep their
+                // accounts there; everyone else keeps them in AI Brain. Both
+                // happen, and a chat screen that knows only one source has
+                // nothing to offer on the other kind of machine.
+                let mut found_any = false;
 
-                if let Some(liste) = konto::liste() {
-                    etwas_gefunden = true;
+                if let Some(list) = konto::liste() {
+                    found_any = true;
                     println!();
                     println!("  \x1b[2mOn this machine (imkr)\x1b[0m");
-                    for z in liste.lines() {
-                        println!("  {z}");
+                    for l in list.lines() {
+                        println!("  {l}");
                     }
                 } else {
                     println!();
@@ -351,19 +350,19 @@ fn befehl(
                 }
 
                 match konto::aus_ai_brain() {
-                    Ok(konten) if !konten.is_empty() => {
-                        etwas_gefunden = true;
+                    Ok(accounts) if !accounts.is_empty() => {
+                        found_any = true;
                         println!();
                         println!("  \x1b[2mIn AI Brain\x1b[0m");
-                        for k in &konten {
-                            println!("{}", k.zeile());
+                        for a in &accounts {
+                            println!("{}", a.zeile());
                         }
                     }
                     Ok(_) => {
                         println!();
                         println!("  \x1b[2mIn AI Brain: no model account set up\x1b[0m");
                     }
-                    // Ein Fehler hier darf die imkr-Liste nicht verschlucken.
+                    // An error here must not swallow the imkr list.
                     Err(e) => {
                         println!();
                         println!("  \x1b[2mIn AI Brain: cannot be queried — {e}\x1b[0m");
@@ -372,21 +371,23 @@ fn befehl(
 
                 println!();
 
-                if etwas_gefunden {
-                    println!("  Switch:  /konto <name>   \x1b[2m(imkr accounts, e.g. claude:team)\x1b[0m");
+                if found_any {
+                    println!(
+                        "  Switch:  /konto <name>   \x1b[2m(imkr accounts, e.g. claude:team)\x1b[0m"
+                    );
                 } else {
                     println!("  No account to choose. The run uses what the machine has.");
                 }
             }
             name => match konto::wechseln(name) {
-                Ok(neu) => {
-                    umgebung.extend(neu);
-                    // Das Gespraech gehoert dem Konto, mit dem es begann.
-                    // Ein Wechsel beginnt deshalb ein neues.
-                    *sitzung = None;
+                Ok(new) => {
+                    env.extend(new);
+                    // A conversation belongs to the account it started with,
+                    // so switching starts a new one.
+                    *session = None;
                     println!(
                         "  Account: {}  \x1b[2m(new conversation)\x1b[0m",
-                        konto::aktuelles(umgebung)
+                        konto::aktuelles(env)
                     );
                 }
                 Err(e) => eprintln!("  {e}"),
@@ -394,41 +395,41 @@ fn befehl(
         },
 
         "/rechte" => match rest {
-            "" => println!("  {}", rechte_lesbar(*rechte)),
+            "" => println!("  {}", rights_label(*rights)),
             "steuernd" => {
-                if freigabe::ist_frei(verzeichnis) {
-                    *rechte = Rechte::Vollzugriff;
-                    println!("  Rights: {}", rechte_lesbar(*rechte));
+                if freigabe::ist_frei(dir) {
+                    *rights = Rechte::Vollzugriff;
+                    println!("  Rights: {}", rights_label(*rights));
                 } else {
                     eprintln!(
                         "  {} is not granted.\n  Grant it:  ai-brain-harness grant add {}",
-                        verzeichnis.display(),
-                        verzeichnis.display()
+                        dir.display(),
+                        dir.display()
                     );
                 }
             }
             "lesend" => {
-                *rechte = Rechte::Fragend;
-                println!("  Rights: {}", rechte_lesbar(*rechte));
+                *rights = Rechte::Fragend;
+                println!("  Rights: {}", rights_label(*rights));
             }
-            sonst => eprintln!(
-                "  I do not know `/rechte {sonst}`. Allowed: lesend (read), steuernd (control)."
+            other => eprintln!(
+                "  I do not know `/rechte {other}`. Allowed: lesend (read), steuernd (control)."
             ),
         },
 
-        sonst => eprintln!("  I do not know `{sonst}`. `/help` shows what there is."),
+        other => eprintln!("  I do not know `{other}`. `/help` shows what there is."),
     }
 
-    Weiter::Ja
+    Next::Continue
 }
 
-fn melden(ergebnis: Result<(), String>) {
-    if let Err(e) = ergebnis {
+fn report(result: Result<(), String>) {
+    if let Err(e) = result {
         eprintln!("  {e}");
     }
 }
 
-fn hilfe() {
+fn help() {
     println!(
         "
   Just start typing — everything without `/` goes to the engine.
@@ -449,110 +450,109 @@ fn hilfe() {
     );
 }
 
-fn rechte_lesbar(rechte: Rechte) -> &'static str {
-    match rechte {
+fn rights_label(rights: Rechte) -> &'static str {
+    match rights {
         Rechte::Fragend => "read — look, but do not touch",
         Rechte::Schreibend => "write",
         Rechte::Vollzugriff => "control — services, commands, keyboard",
     }
 }
 
-/// Einen Zug fahren: Frage hin, Antwort laufend heraus.
-fn zug_fahren(
+/// Run one turn: question in, answer streamed out.
+fn run_turn(
     text: &str,
-    verzeichnis: &Path,
-    rechte: Rechte,
-    sitzung: Option<&str>,
-    umgebung: &BTreeMap<String, String>,
-) -> Result<Zug, String> {
-    let eigen = eigener_pfad()?;
+    dir: &Path,
+    rights: Rechte,
+    session: Option<&str>,
+    env: &BTreeMap<String, String>,
+) -> Result<Turn, String> {
+    let own = own_path()?;
 
-    let mut befehl = Command::new("claude");
-    befehl.current_dir(verzeichnis);
-    befehl.args(motor_args(&eigen, rechte, sitzung));
+    let mut cmd = Command::new("claude");
+    cmd.current_dir(dir);
+    cmd.args(engine_args(&own, rights, session));
 
-    // Das gewaehlte Konto. Wirkt ab DIESEM Zug — ein Wechsel mitten im
-    // Gespraech gilt nicht rueckwirkend, der Verlauf gehoert dem Konto, mit
-    // dem er begonnen hat.
-    for (k, v) in umgebung {
-        befehl.env(k, v);
+    // The chosen account. Takes effect from THIS turn on — a switch mid
+    // conversation is not retroactive; the history belongs to the account it
+    // started with.
+    for (k, v) in env {
+        cmd.env(k, v);
     }
 
-    // Die Rechte gehen ueber die Umgebung an den Werkzeugserver — ein Modell
-    // kann sie dort nicht anfassen. Siehe `rechner::Hoheit`.
-    befehl.env(
+    // Rights reach the tool server through the environment — a model cannot
+    // touch them there. See `rechner::Hoheit`.
+    cmd.env(
         "AI_BRAIN_RECHNER_RECHTE",
-        if rechte == Rechte::Fragend {
+        if rights == Rechte::Fragend {
             "lesend"
         } else {
             "steuernd"
         },
     );
 
-    // **Die Frage geht ueber stdin, nicht als Argument.** `--allowedTools` und
-    // `--mcp-config` nehmen mehrere Werte; ein nachgestelltes Argument wird von
-    // ihnen aufgesammelt, und der Motor meldet dann „Input must be provided
-    // either through stdin or as a prompt argument" — eine Meldung, die auf
-    // eine fehlende Eingabe zeigt, obwohl die Eingabe nur im falschen Schalter
-    // gelandet ist. Gemessen am 15.10.2026.
-    befehl.stdin(Stdio::piped());
-    befehl.stdout(Stdio::piped());
-    befehl.stderr(Stdio::piped());
+    // **The question goes over stdin, not as an argument.** `--allowedTools`
+    // and `--mcp-config` take multiple values; a trailing argument gets
+    // swallowed by them, and the engine then says "Input must be provided
+    // either through stdin or as a prompt argument" — a message pointing at
+    // missing input, when the input merely landed in the wrong flag.
+    cmd.stdin(Stdio::piped());
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
 
-    let mut kind = befehl
+    let mut child = cmd
         .spawn()
         .map_err(|e| format!("could not start the engine: {e}"))?;
 
-    // Die Pipe wird geschlossen, sobald sie aus dem Gueltigkeitsbereich faellt
-    // — ohne das wartet der Motor auf weitere Eingabe und der Zug endet nie.
+    // The pipe is closed as soon as it goes out of scope — without that the
+    // engine waits for more input and the turn never ends.
     {
-        let mut hinein = kind
+        let mut pipe_in = child
             .stdin
             .take()
             .ok_or_else(|| "The engine does not take input.".to_string())?;
 
-        hinein
+        pipe_in
             .write_all(text.as_bytes())
             .map_err(|e| format!("could not hand over the question: {e}"))?;
     }
 
-    let Some(aus) = kind.stdout.take() else {
+    let Some(out) = child.stdout.take() else {
         return Err("The engine gives no output.".to_string());
     };
 
-    let mut zug = Zug::neu();
+    let mut turn = Turn::new();
 
-    // Der malende Faden. Er ist der einzige Weg zu einer Zahl, die sich
-    // bewegt, waehrend ein Werkzeug arbeitet und vom Motor nichts kommt.
-    let anzeige = Anzeige::neu();
-    let maler = Anzeige::takten(&anzeige);
+    // The painting thread. It is the only way to get a number that moves
+    // while a tool works and nothing comes from the engine.
+    let display = Anzeige::neu();
+    let painter = Anzeige::takten(&display);
 
-    anzeige.taetigkeit(Some("thinking".to_string()));
+    display.taetigkeit(Some("thinking".to_string()));
 
-    for zeile in BufReader::new(aus).lines() {
-        let Ok(zeile) = zeile else { break };
+    for line in BufReader::new(out).lines() {
+        let Ok(line) = line else { break };
 
-        let Ok(e) = serde_json::from_str::<serde_json::Value>(&zeile) else {
+        let Ok(e) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
 
-        darstellen(&e, &mut zug, &anzeige);
+        render_event(&e, &mut turn, &display);
     }
 
-    let status = kind
+    let status = child
         .wait()
         .map_err(|e| format!("cannot watch the turn: {e}"))?;
 
-    anzeige.beenden();
-    let _ = maler.join();
-    anzeige.absatz();
+    display.beenden();
+    let _ = painter.join();
+    display.absatz();
 
-    if !status.success() && zug.sitzung.is_none() && zug.kosten.is_none() {
-        let mut meldung = String::new();
+    if !status.success() && turn.session.is_none() && turn.cost.is_none() {
+        let mut message = String::new();
 
-        if let Some(mut err) = kind.stderr.take() {
+        if let Some(mut err) = child.stderr.take() {
             use std::io::Read;
-            let _ = err.read_to_string(&mut meldung);
+            let _ = err.read_to_string(&mut message);
         }
 
         return Err(format!(
@@ -560,67 +560,67 @@ fn zug_fahren(
             status
                 .code()
                 .map_or_else(|| "a signal".into(), |c| c.to_string()),
-            if meldung.trim().is_empty() {
+            if message.trim().is_empty() {
                 String::new()
             } else {
-                format!(":\n{}", meldung.trim())
+                format!(":\n{}", message.trim())
             }
         ));
     }
 
-    Ok(zug)
+    Ok(turn)
 }
 
-/// Ein Ereignis des Motors in Bildschirmausgabe verwandeln.
+/// Turn one engine event into screen output.
 ///
-/// Die Formen stammen aus einer Messung an `claude -p --output-format
-/// stream-json --include-partial-messages`, nicht aus der Dokumentation.
+/// The shapes come from observing `claude -p --output-format stream-json
+/// --include-partial-messages`, not from the documentation.
 ///
-/// **Der Werkzeugname kommt aus dem BLOCKANFANG, nicht aus der fertigen
-/// Nachricht.** Das ist der Unterschied zwischen „ich sehe, was er tut" und
-/// „ich sehe hinterher, was er getan hat": `content_block_start` nennt das
-/// Werkzeug, bevor es laeuft, und `input_json_delta` liefert die Argumente
-/// dazu. Die fertige Nachricht kommt erst, wenn der Griff schon vorbei ist.
-fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
-    let art = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
+/// **The tool name comes from the BLOCK START, not from the finished
+/// message.** That is the difference between "I see what it is doing" and
+/// "I see afterwards what it did": `content_block_start` names the tool
+/// before it runs, and `input_json_delta` delivers its arguments. The
+/// finished message only arrives once the call is already over.
+fn render_event(e: &serde_json::Value, turn: &mut Turn, display: &Anzeige) {
+    let kind = e.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
-    match art {
+    match kind {
         "system" => match e.get("subtype").and_then(|s| s.as_str()) {
             Some("init") => {
                 if let Some(id) = e.get("session_id").and_then(|s| s.as_str()) {
-                    zug.sitzung = Some(id.to_string());
+                    turn.session = Some(id.to_string());
                 }
             }
-            // Der Motor denkt. Ohne diese Zeile sieht die Wartezeit vor dem
-            // ersten Zeichen aus wie ein Haenger.
+            // The engine is thinking. Without this line the wait before the
+            // first character looks like a hang.
             Some("status") => {
                 if e.get("status").and_then(|s| s.as_str()) == Some("requesting") {
-                    anzeige.taetigkeit(Some("thinking".to_string()));
+                    display.taetigkeit(Some("thinking".to_string()));
                 }
             }
-            // Ein abgelehnter Werkzeuggriff gehoert gesagt, nicht verschluckt:
-            // sonst steht am Ende „ich konnte es nicht" ohne Grund.
+            // A denied tool call must be shown, not swallowed: otherwise the
+            // turn ends with "I could not do it" and no reason.
             Some("permission_denied") => {
-                let werkzeug = e
+                let tool = e
                     .get("tool_name")
                     .and_then(|t| t.as_str())
                     .unwrap_or("a tool");
 
-                anzeige.zeile(&format!(
+                display.zeile(&format!(
                     "  \x1b[33m⊘ {} denied\x1b[0m \x1b[2m(this run's rights)\x1b[0m",
-                    anzeige::werkzeugname(werkzeug)
+                    anzeige::werkzeugname(tool)
                 ));
             }
             _ => {}
         },
 
         "stream_event" => {
-            let ereignis = e.get("event").unwrap_or(&serde_json::Value::Null);
-            let typ = ereignis.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            let event = e.get("event").unwrap_or(&serde_json::Value::Null);
+            let event_type = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
 
-            match typ {
+            match event_type {
                 "content_block_start" => {
-                    let block = ereignis
+                    let block = event
                         .get("content_block")
                         .unwrap_or(&serde_json::Value::Null);
 
@@ -629,31 +629,31 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
                             block.get("name").and_then(|n| n.as_str()).unwrap_or("?"),
                         );
 
-                        zug.offenes_werkzeug = Some(name.clone());
-                        zug.offene_argumente.clear();
-                        anzeige.taetigkeit(Some(format!("{name} …")));
+                        turn.open_tool = Some(name.clone());
+                        turn.open_args.clear();
+                        display.taetigkeit(Some(format!("{name} …")));
                     }
                 }
 
                 "content_block_delta" => {
-                    let delta = ereignis.get("delta").unwrap_or(&serde_json::Value::Null);
+                    let delta = event.get("delta").unwrap_or(&serde_json::Value::Null);
 
                     match delta.get("type").and_then(|t| t.as_str()) {
                         Some("text_delta") => {
-                            if let Some(stueck) = delta.get("text").and_then(|t| t.as_str()) {
-                                anzeige.taetigkeit(None);
-                                anzeige.text(stueck);
+                            if let Some(piece) = delta.get("text").and_then(|t| t.as_str()) {
+                                display.taetigkeit(None);
+                                display.text(piece);
                             }
                         }
-                        // Die Argumente stroemen als JSON-Bruchstuecke ein.
+                        // Arguments stream in as JSON fragments.
                         Some("input_json_delta") => {
-                            if let Some(stueck) = delta.get("partial_json").and_then(|t| t.as_str())
+                            if let Some(piece) = delta.get("partial_json").and_then(|t| t.as_str())
                             {
-                                zug.offene_argumente.push_str(stueck);
+                                turn.open_args.push_str(piece);
 
-                                if let Some(name) = &zug.offenes_werkzeug {
-                                    let args = anzeige::argumente_kurz(&zug.offene_argumente, 60);
-                                    anzeige.taetigkeit(Some(if args.is_empty() {
+                                if let Some(name) = &turn.open_tool {
+                                    let args = anzeige::argumente_kurz(&turn.open_args, 60);
+                                    display.taetigkeit(Some(if args.is_empty() {
                                         format!("{name} …")
                                     } else {
                                         format!("{name}  {args}")
@@ -665,15 +665,15 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
                     }
                 }
 
-                // Die Argumente sind vollstaendig: Griff zeigen und ab jetzt
-                // die Laufzeit zaehlen — das ist die Zeit, in der sonst
-                // nichts passiert.
+                // The arguments are complete: show the call and start counting
+                // its run time from here — that is the stretch where nothing
+                // else happens.
                 "content_block_stop" => {
-                    if let Some(name) = zug.offenes_werkzeug.take() {
-                        let args = anzeige::argumente_kurz(&zug.offene_argumente, 72);
-                        zug.griffe += 1;
+                    if let Some(name) = turn.open_tool.take() {
+                        let args = anzeige::argumente_kurz(&turn.open_args, 72);
+                        turn.tool_calls += 1;
 
-                        anzeige.zeile(&format!(
+                        display.zeile(&format!(
                             "  \x1b[2m⚒ {name}\x1b[0m{}",
                             if args.is_empty() {
                                 String::new()
@@ -682,9 +682,9 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
                             }
                         ));
 
-                        anzeige.taetigkeit(Some(format!("{name} working")));
-                        zug.letzter_griff = Some((name, args));
-                        zug.offene_argumente.clear();
+                        display.taetigkeit(Some(format!("{name} working")));
+                        turn.last_call = Some((name, args));
+                        turn.open_args.clear();
                     }
                 }
 
@@ -692,32 +692,32 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
             }
         }
 
-        // Das Ergebnis eines Werkzeugs ist da — ab hier denkt der Motor wieder.
+        // A tool result has arrived — from here on the engine thinks again.
         "user" => {
-            let leer = Vec::new();
-            let bloecke = e
+            let empty = Vec::new();
+            let blocks = e
                 .get("message")
                 .and_then(|m| m.get("content"))
                 .and_then(|c| c.as_array())
-                .unwrap_or(&leer);
+                .unwrap_or(&empty);
 
-            if bloecke
+            if blocks
                 .iter()
                 .any(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
             {
-                anzeige.taetigkeit(Some("thinking".to_string()));
+                display.taetigkeit(Some("thinking".to_string()));
             }
         }
 
         "result" => {
             if let Some(id) = e.get("session_id").and_then(|s| s.as_str()) {
-                zug.sitzung = Some(id.to_string());
+                turn.session = Some(id.to_string());
             }
 
-            zug.kosten = e.get("total_cost_usd").and_then(serde_json::Value::as_f64);
+            turn.cost = e.get("total_cost_usd").and_then(serde_json::Value::as_f64);
 
             if e.get("subtype").and_then(|s| s.as_str()) != Some("success") {
-                zug.abgebrochen = true;
+                turn.aborted = true;
             }
         }
 
@@ -725,18 +725,18 @@ fn darstellen(e: &serde_json::Value, zug: &mut Zug, anzeige: &Anzeige) {
     }
 }
 
-/// Die Schalter fuer einen Zug.
+/// The flags for one turn.
 ///
-/// **`--strict-mcp-config` ist kein Beiwerk.** Ohne ihn erbt der Motor die
-/// Werkzeugserver aus der Nutzerkonfiguration — dann haengen an einem Zug der
-/// Maske fremde Server, die niemand hier angehaengt hat.
-fn motor_args(eigen: &Path, rechte: Rechte, sitzung: Option<&str>) -> Vec<String> {
-    let eigen = eigen.display().to_string();
+/// **`--strict-mcp-config` is not decoration.** Without it the engine inherits
+/// the tool servers from the user configuration — and a chat screen turn then
+/// carries foreign servers nobody here attached.
+fn engine_args(own: &Path, rights: Rechte, session: Option<&str>) -> Vec<String> {
+    let own = own.display().to_string();
 
-    let server = serde_json::json!({
+    let servers = serde_json::json!({
         "mcpServers": {
-            "ai-brain": { "command": eigen, "args": ["mcp"] },
-            "rechner": { "command": eigen, "args": ["rechner-mcp"] },
+            "ai-brain": { "command": own, "args": ["mcp"] },
+            "rechner": { "command": own, "args": ["rechner-mcp"] },
         }
     });
 
@@ -748,14 +748,13 @@ fn motor_args(eigen: &Path, rechte: Rechte, sitzung: Option<&str>) -> Vec<String
         "--verbose".into(),
         "--strict-mcp-config".into(),
         "--mcp-config".into(),
-        server.to_string(),
+        servers.to_string(),
     ];
 
-    match rechte {
-        // Lesend: nur Werkzeuge, die nachsehen. Die aendernden des
-        // Rechner-Servers sind ohnehin nicht in dessen Liste (siehe
-        // `rechner::liste`) — die Aufzaehlung hier riegelt zusaetzlich die
-        // Werkzeuge des Motors selbst ab.
+    match rights {
+        // Read-only: only tools that look. The changing tools of the machine
+        // server are not in its list anyway (see `rechner::liste`) — the list
+        // here additionally locks down the engine's own tools.
         Rechte::Fragend => {
             args.push("--permission-mode".into());
             args.push("dontAsk".into());
@@ -768,7 +767,7 @@ fn motor_args(eigen: &Path, rechte: Rechte, sitzung: Option<&str>) -> Vec<String
         }
     }
 
-    if let Some(id) = sitzung {
+    if let Some(id) = session {
         args.push("--resume".into());
         args.push(id.to_string());
     }
@@ -776,20 +775,20 @@ fn motor_args(eigen: &Path, rechte: Rechte, sitzung: Option<&str>) -> Vec<String
     args
 }
 
-/// Der eigene Pfad — die Werkzeugserver sind dieses Programm.
-fn eigener_pfad() -> Result<PathBuf, String> {
+/// This program's own path — the tool servers are this program.
+fn own_path() -> Result<PathBuf, String> {
     std::env::current_exe().map_err(|e| format!("cannot find this program's own path: {e}"))
 }
 
-/// Beim Aufgehen abgleichen, und zwar still.
+/// Sync on startup, quietly.
 ///
-/// Scheitert der Abgleich, ist das kein Grund, die Maske nicht aufzumachen —
-/// aber es gehoert gesagt. Ein stiller Fehlschlag waere genau der Fehler, der
-/// Hermes' Waechter wirkungslos gemacht hat.
-fn abgleich_beim_start(projekt: Option<&str>) {
+/// A failed sync is no reason not to open the chat screen — but it must be
+/// said. A silent failure is exactly the kind of bug that makes a watchdog
+/// useless.
+fn sync_on_start(project: Option<&str>) {
     let mut args: Vec<String> = Vec::new();
 
-    if let Some(p) = projekt {
+    if let Some(p) = project {
         args.push("--projekt".into());
         args.push(p.into());
     }
@@ -801,104 +800,103 @@ fn abgleich_beim_start(projekt: Option<&str>) {
     }
 }
 
-/// Welches Konto arbeitet, woher es kommt, und wie es heisst.
+/// Which account works, where it comes from, and what it is called.
 ///
-/// Die drei gehoeren zusammen: die Umgebung traegt das Token, die Quelle sagt,
-/// welche Stufe der Kette gegriffen hat, und die Bezeichnung ist nur bei
-/// Stufe 3 noetig (dort steht in `CLAUDE_CONFIG_DIR` ein leerer Ordner, und
-/// dessen Name ist nicht das Konto). Einzeln durchgereicht waren es acht
-/// Parameter fuer den Schirm — und drei davon beantworten dieselbe Frage.
-struct Kontolage<'a> {
-    umgebung: &'a BTreeMap<String, String>,
-    quelle: konto::Quelle,
+/// The three belong together: the environment carries the token, the source
+/// says which step of the chain matched, and the label is only needed for
+/// step 3 (there `CLAUDE_CONFIG_DIR` points at an empty folder whose name is
+/// not the account). Passed separately they made eight parameters for the
+/// banner — three of them answering the same question.
+struct AccountState<'a> {
+    env: &'a BTreeMap<String, String>,
+    source: konto::Quelle,
     label: Option<&'a str>,
 }
 
-impl Kontolage<'_> {
-    /// Der Name, der im Schirm steht.
+impl AccountState<'_> {
+    /// The name shown in the banner.
     fn name(&self) -> String {
-        match (self.quelle, self.label) {
+        match (self.source, self.label) {
             (konto::Quelle::AiBrain, Some(label)) => label.to_string(),
-            _ => konto::aktuelles(self.umgebung),
+            _ => konto::aktuelles(self.env),
         }
     }
 }
 
-/// Der Schirm beim Aufgehen.
+/// The banner on startup.
 ///
-/// **Der Motor gehoert hierher.** Der Wunsch: „es waere gut, wenn ich dann oben
-/// direkt sehe, auf was das laeuft." Vorher stand hier, WELCHE Werkzeuge
-/// bereitstehen, aber nicht, welches Modell und welches Konto arbeitet — und
-/// das ist die Frage, die man sich bei jedem Zug stellt.
-fn schirm(
+/// **The engine belongs here.** Listing WHICH tools are available is not
+/// enough; the question one asks on every turn is which model and which
+/// account are doing the work.
+fn banner(
     connection: &Connection,
-    projekt: Option<&str>,
-    verzeichnis: &Path,
-    rechte: Rechte,
-    lauf: &str,
-    lage: Kontolage<'_>,
+    project: Option<&str>,
+    dir: &Path,
+    rights: Rechte,
+    run: &str,
+    account: AccountState<'_>,
 ) {
-    // Der Name der Instanz frisch statt gemerkt: auf diesem Rechner stand in
-    // der Ablage noch „Laravel", waehrend die Instanz laengst „AI Brain" heisst.
-    let instanz = chat::instanzname(connection);
-    let rechner = gethostname::gethostname().to_string_lossy().to_string();
-    let heimat = std::env::var("HOME").unwrap_or_default();
-    let ort = verzeichnis.display().to_string();
-    let ort = match ort.strip_prefix(&heimat) {
-        Some(rest) if !heimat.is_empty() => format!("~{rest}"),
-        _ => ort,
+    // The instance name fresh rather than cached: a stored name can lag behind
+    // a renamed instance.
+    let instance = chat::instanzname(connection);
+    let host = gethostname::gethostname().to_string_lossy().to_string();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let location = dir.display().to_string();
+    let location = match location.strip_prefix(&home) {
+        Some(rest) if !home.is_empty() => format!("~{rest}"),
+        _ => location,
     };
 
-    let feld = |name: &str, wert: &str| println!("  \x1b[2m{name:<10}\x1b[0m {wert}");
+    let field = |name: &str, value: &str| println!("  \x1b[2m{name:<10}\x1b[0m {value}");
 
     println!();
-    println!("  \x1b[1;36m▰\x1b[0m \x1b[1mAI Brain Harness\x1b[0m \x1b[2m·\x1b[0m {instanz}");
+    println!("  \x1b[1;36m▰\x1b[0m \x1b[1mAI Brain Harness\x1b[0m \x1b[2m·\x1b[0m {instance}");
     println!("  \x1b[2m{}\x1b[0m", "─".repeat(66));
 
-    feld(
+    field(
         "Who",
         &format!(
-            "{} \x1b[2mon\x1b[0m {rechner}  \x1b[2m·  account\x1b[0m {} \x1b[2m({})\x1b[0m",
+            "{} \x1b[2mon\x1b[0m {host}  \x1b[2m·  account\x1b[0m {} \x1b[2m({})\x1b[0m",
             connection.owner,
-            lage.name(),
-            lage.quelle.lesbar()
+            account.name(),
+            account.source.lesbar()
         ),
     );
 
-    let mut motorzeile = match konto::anbieter(lage.umgebung) {
+    let mut engine_line = match konto::anbieter(account.env) {
         Some(a) => format!(
             "claude \x1b[2m·\x1b[0m {}  \x1b[2m·\x1b[0m {a}",
-            konto::modell(lage.umgebung)
+            konto::modell(account.env)
         ),
-        None => format!("claude \x1b[2m·\x1b[0m {}", konto::modell(lage.umgebung)),
+        None => format!("claude \x1b[2m·\x1b[0m {}", konto::modell(account.env)),
     };
 
-    // Eine fehlende Anmeldung gehoert in die Motorzeile, nicht in die erste
-    // Fehlermeldung eines Zuges. Wer das hier sieht, probiert nicht erst.
-    if !konto::angemeldet(lage.umgebung) {
-        motorzeile.push_str("  \x1b[33mnot signed in\x1b[0m");
+    // A missing login belongs in the engine line, not in the first error
+    // message of a turn. Whoever sees it here does not try first.
+    if !konto::angemeldet(account.env) {
+        engine_line.push_str("  \x1b[33mnot signed in\x1b[0m");
     }
 
-    feld("Engine", &motorzeile);
+    field("Engine", &engine_line);
 
-    feld(
+    field(
         "Here",
-        &match projekt {
-            Some(p) => format!("{p} \x1b[2m·\x1b[0m {ort}"),
-            None => format!("\x1b[2mno project ·\x1b[0m {ort}"),
+        &match project {
+            Some(p) => format!("{p} \x1b[2m·\x1b[0m {location}"),
+            None => format!("\x1b[2mno project ·\x1b[0m {location}"),
         },
     );
 
-    feld(
+    field(
         "Reaches",
         &format!(
-            "{instanz} \x1b[2m·\x1b[0m this machine  \x1b[2m·\x1b[0m {}",
-            rechte_lesbar(rechte)
+            "{instance} \x1b[2m·\x1b[0m this machine  \x1b[2m·\x1b[0m {}",
+            rights_label(rights)
         ),
     );
 
     println!("  \x1b[2m{}\x1b[0m", "─".repeat(66));
-    println!("  \x1b[2mRun {lauf}  ·  /help for commands without a model  ·  Ctrl-D ends\x1b[0m");
+    println!("  \x1b[2mRun {run}  ·  /help for commands without a model  ·  Ctrl-D ends\x1b[0m");
 }
 
 #[cfg(test)]
@@ -906,8 +904,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn lesende_rechte_zaehlen_die_erlaubten_werkzeuge_auf() {
-        let args = motor_args(
+    fn read_rights_list_the_allowed_tools() {
+        let args = engine_args(
             Path::new("/usr/bin/ai-brain-harness"),
             Rechte::Fragend,
             None,
@@ -915,13 +913,13 @@ mod tests {
 
         assert!(args.iter().any(|a| a == "--allowedTools"));
         assert!(args.iter().any(|a| a.contains("mcp__rechner")));
-        // Scharf: lesend darf nie den Riegel des Motors ausschalten.
+        // Strict: read-only must never switch off the engine's lock.
         assert!(!args.iter().any(|a| a == "bypassPermissions"));
     }
 
     #[test]
-    fn steuernde_rechte_zaehlen_nichts_auf() {
-        let args = motor_args(
+    fn control_rights_list_nothing() {
+        let args = engine_args(
             Path::new("/usr/bin/ai-brain-harness"),
             Rechte::Vollzugriff,
             None,
@@ -932,8 +930,8 @@ mod tests {
     }
 
     #[test]
-    fn beide_werkzeugserver_haengen_am_zug_und_zwar_nur_sie() {
-        let args = motor_args(Path::new("/opt/harness"), Rechte::Fragend, None);
+    fn both_tool_servers_and_only_they_are_attached() {
+        let args = engine_args(Path::new("/opt/harness"), Rechte::Fragend, None);
         let i = args.iter().position(|a| a == "--mcp-config").unwrap();
         let config: serde_json::Value = serde_json::from_str(&args[i + 1]).unwrap();
 
@@ -941,88 +939,86 @@ mod tests {
         assert_eq!(config["mcpServers"]["rechner"]["args"][0], "rechner-mcp");
         assert_eq!(config["mcpServers"].as_object().unwrap().len(), 2);
 
-        // Ohne diesen Schalter kaemen fremde Server aus der Nutzerkonfiguration
-        // mit — die Maske haette dann Werkzeuge, die sie nicht angehaengt hat.
+        // Without this flag foreign servers from the user configuration would
+        // come along — the chat screen would have tools it did not attach.
         assert!(args.iter().any(|a| a == "--strict-mcp-config"));
     }
 
     #[test]
-    fn die_frage_steht_in_keinem_argument() {
-        // Scharf gegen den Rueckfall: `--allowedTools` und `--mcp-config` sind
-        // mehrwertig und schlucken ein nachgestelltes Argument. Die Schalter
-        // duerfen deshalb nichts enthalten, was wie eine Frage aussieht.
-        for rechte in [Rechte::Fragend, Rechte::Vollzugriff] {
-            let args = motor_args(Path::new("/x"), rechte, None);
+    fn the_question_is_in_no_argument() {
+        // Guards against regression: `--allowedTools` and `--mcp-config` take
+        // multiple values and swallow a trailing argument. So the flags must
+        // not contain anything that looks like a question.
+        for rights in [Rechte::Fragend, Rechte::Vollzugriff] {
+            let args = engine_args(Path::new("/x"), rights, None);
 
             assert!(
-                args.last()
-                    .map(|a| a.starts_with("--")
-                        || a.starts_with("mcp__")
-                        || a == "stream-json"
-                        || a == "dontAsk"
-                        || a == "bypassPermissions"
-                        || a.starts_with('{'))
-                    .unwrap_or(false),
-                "letztes Argument sieht wie eine Frage aus: {:?}",
+                args.last().is_some_and(|a| a.starts_with("--")
+                    || a.starts_with("mcp__")
+                    || a == "stream-json"
+                    || a == "dontAsk"
+                    || a == "bypassPermissions"
+                    || a.starts_with('{')),
+                "last argument looks like a question: {:?}",
                 args.last()
             );
         }
     }
 
     #[test]
-    fn eine_sitzung_wird_fortgesetzt_statt_neu_begonnen() {
-        let ohne = motor_args(Path::new("/x"), Rechte::Fragend, None);
-        let mit = motor_args(Path::new("/x"), Rechte::Fragend, Some("abc-123"));
+    fn a_session_is_resumed_instead_of_restarted() {
+        let without = engine_args(Path::new("/x"), Rechte::Fragend, None);
+        let with = engine_args(Path::new("/x"), Rechte::Fragend, Some("abc-123"));
 
-        assert!(!ohne.iter().any(|a| a == "--resume"));
+        assert!(!without.iter().any(|a| a == "--resume"));
 
-        let i = mit.iter().position(|a| a == "--resume").unwrap();
-        assert_eq!(mit[i + 1], "abc-123");
+        let i = with.iter().position(|a| a == "--resume").unwrap();
+        assert_eq!(with[i + 1], "abc-123");
     }
 
     #[test]
-    fn die_sitzungskennung_wird_aus_dem_anfang_gelesen() {
-        let mut zug = Zug::neu();
-        let anzeige = Anzeige::neu();
+    fn the_session_id_is_read_from_init() {
+        let mut turn = Turn::new();
+        let display = Anzeige::neu();
 
-        darstellen(
+        render_event(
             &serde_json::json!({ "type": "system", "subtype": "init", "session_id": "s-1" }),
-            &mut zug,
-            &anzeige,
+            &mut turn,
+            &display,
         );
 
-        assert_eq!(zug.sitzung.as_deref(), Some("s-1"));
+        assert_eq!(turn.session.as_deref(), Some("s-1"));
     }
 
     #[test]
-    fn ein_abgebrochener_zug_wird_nicht_als_erfolg_gezaehlt() {
-        let mut zug = Zug::neu();
-        let anzeige = Anzeige::neu();
+    fn an_aborted_turn_does_not_count_as_success() {
+        let mut turn = Turn::new();
+        let display = Anzeige::neu();
 
-        darstellen(
+        render_event(
             &serde_json::json!({
                 "type": "result",
                 "subtype": "error_max_turns",
                 "session_id": "s-2",
                 "total_cost_usd": 0.5,
             }),
-            &mut zug,
-            &anzeige,
+            &mut turn,
+            &display,
         );
 
-        assert!(zug.abgebrochen);
-        assert_eq!(zug.sitzung.as_deref(), Some("s-2"));
+        assert!(turn.aborted);
+        assert_eq!(turn.session.as_deref(), Some("s-2"));
     }
 
     #[test]
-    fn der_werkzeugname_kommt_aus_dem_blockanfang() {
-        // Das ist der Unterschied zwischen „ich sehe, was er tut" und „ich
-        // sehe hinterher, was er getan hat": der Blockanfang nennt das
-        // Werkzeug, BEVOR es laeuft.
-        let mut zug = Zug::neu();
-        let anzeige = Anzeige::neu();
+    fn the_tool_name_comes_from_the_block_start() {
+        // That is the difference between "I see what it is doing" and "I see
+        // afterwards what it did": the block start names the tool BEFORE it
+        // runs.
+        let mut turn = Turn::new();
+        let display = Anzeige::neu();
 
-        darstellen(
+        render_event(
             &serde_json::json!({
                 "type": "stream_event",
                 "event": {
@@ -1030,50 +1026,49 @@ mod tests {
                     "content_block": { "type": "tool_use", "name": "mcp__rechner__rechner-dienste" }
                 }
             }),
-            &mut zug,
-            &anzeige,
+            &mut turn,
+            &display,
         );
 
-        // Weder das Praefix `mcp__` noch der Servername sagen dem Menschen
-        // etwas Neues — der Server steht im Schirm.
-        assert_eq!(zug.offenes_werkzeug.as_deref(), Some("rechner-dienste"));
+        // Neither the `mcp__` prefix nor the server name tells the person
+        // anything new — the server is shown in the banner.
+        assert_eq!(turn.open_tool.as_deref(), Some("rechner-dienste"));
     }
 
     #[test]
-    fn die_argumente_werden_aus_bruchstuecken_zusammengesetzt() {
-        let mut zug = Zug::neu();
-        let anzeige = Anzeige::neu();
+    fn arguments_are_assembled_from_fragments() {
+        let mut turn = Turn::new();
+        let display = Anzeige::neu();
 
-        for stueck in ["{\"befehl\": \"systemctl", " is-active rev", "erb\"}"] {
-            darstellen(
+        for piece in ["{\"befehl\": \"systemctl", " is-active rev", "erb\"}"] {
+            render_event(
                 &serde_json::json!({
                     "type": "stream_event",
                     "event": {
                         "type": "content_block_delta",
-                        "delta": { "type": "input_json_delta", "partial_json": stueck }
+                        "delta": { "type": "input_json_delta", "partial_json": piece }
                     }
                 }),
-                &mut zug,
-                &anzeige,
+                &mut turn,
+                &display,
             );
         }
 
         assert_eq!(
-            zug.offene_argumente,
+            turn.open_args,
             "{\"befehl\": \"systemctl is-active reverb\"}"
         );
     }
 
     #[test]
-    fn die_echte_ereignisfolge_eines_bash_griffs_zeigt_den_befehl() {
-        // Die Folge ist am 15.10.2026 an `claude -p` gemessen. Der erste
-        // Echttest druckte „⚒ Bash" OHNE Argumente, und ohne diesen Test
-        // liess sich nicht unterscheiden, ob die Bruchstuecke nicht ankommen
-        // oder die Darstellung sie verliert.
-        let mut zug = Zug::neu();
-        let anzeige = Anzeige::neu();
+    fn real_event_sequence_of_a_bash_call_shows_the_command() {
+        // The sequence was recorded from `claude -p`. Without this test there
+        // was no telling whether the fragments do not arrive or the rendering
+        // loses them (a call once printed "⚒ Bash" WITHOUT arguments).
+        let mut turn = Turn::new();
+        let display = Anzeige::neu();
 
-        let folge = vec![
+        let sequence = vec![
             serde_json::json!({"type":"stream_event","event":{
                 "type":"content_block_start",
                 "content_block":{"type":"tool_use","id":"t1","name":"Bash","input":{}}}}),
@@ -1089,63 +1084,63 @@ mod tests {
             serde_json::json!({"type":"stream_event","event":{"type":"content_block_stop"}}),
         ];
 
-        for e in &folge {
-            darstellen(e, &mut zug, &anzeige);
+        for e in &sequence {
+            render_event(e, &mut turn, &display);
         }
 
-        let (name, args) = zug
-            .letzter_griff
+        let (name, args) = turn
+            .last_call
             .clone()
-            .expect("ein Griff muss gezaehlt sein");
+            .expect("a tool call must have been counted");
 
         assert_eq!(name, "Bash");
         assert_eq!(
             args, "sleep 8 && echo FERTIG",
-            "der Befehl gehoert in die Zeile"
+            "the command belongs in the line"
         );
-        assert_eq!(zug.griffe, 1);
+        assert_eq!(turn.tool_calls, 1);
     }
 
     #[test]
-    fn der_blockschluss_zaehlt_den_griff_und_raeumt_auf() {
-        let mut zug = Zug::neu();
-        let anzeige = Anzeige::neu();
+    fn block_stop_counts_the_call_and_cleans_up() {
+        let mut turn = Turn::new();
+        let display = Anzeige::neu();
 
-        zug.offenes_werkzeug = Some("rechner-befehl".into());
-        zug.offene_argumente = "{\"befehl\":\"true\"}".into();
+        turn.open_tool = Some("rechner-befehl".into());
+        turn.open_args = "{\"befehl\":\"true\"}".into();
 
-        darstellen(
+        render_event(
             &serde_json::json!({
                 "type": "stream_event",
                 "event": { "type": "content_block_stop" }
             }),
-            &mut zug,
-            &anzeige,
+            &mut turn,
+            &display,
         );
 
-        assert_eq!(zug.griffe, 1);
-        // Aufgeraeumt, sonst traegt der naechste Griff die alten Argumente.
-        assert!(zug.offenes_werkzeug.is_none());
-        assert!(zug.offene_argumente.is_empty());
+        assert_eq!(turn.tool_calls, 1);
+        // Cleaned up, otherwise the next call carries the old arguments.
+        assert!(turn.open_tool.is_none());
+        assert_eq!(turn.open_args, "");
     }
 
     #[test]
-    fn ein_erfolgreicher_zug_gilt_als_erfolg() {
-        let mut zug = Zug::neu();
-        let anzeige = Anzeige::neu();
+    fn a_successful_turn_counts_as_success() {
+        let mut turn = Turn::new();
+        let display = Anzeige::neu();
 
-        darstellen(
+        render_event(
             &serde_json::json!({
                 "type": "result",
                 "subtype": "success",
                 "session_id": "s-3",
                 "total_cost_usd": 0.25,
             }),
-            &mut zug,
-            &anzeige,
+            &mut turn,
+            &display,
         );
 
-        assert!(!zug.abgebrochen);
-        assert_eq!(zug.kosten, Some(0.25));
+        assert!(!turn.aborted);
+        assert_eq!(turn.cost, Some(0.25));
     }
 }

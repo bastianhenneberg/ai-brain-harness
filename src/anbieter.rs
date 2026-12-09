@@ -1,21 +1,21 @@
-//! Anbieter und ihre zwei Formen.
+//! Providers and their two forms.
 //!
-//! Der Harness mietet nicht mehr nur `claude`. Er spricht selbst mit
-//! Sprachmodellen — und zwar in genau zwei Formen, nicht in einer pro Anbieter:
+//! The harness does not only rent `claude`. It talks to language models
+//! itself, in exactly two forms rather than one per provider:
 //!
-//! | Form        | Weg                       | Deckt ab                          |
+//! | Form        | Endpoint                  | Covers                            |
 //! |-------------|---------------------------|-----------------------------------|
 //! | `openai`    | `/v1/chat/completions`    | `OpenRouter`, Ollama, vLLM, Groq, … |
-//! | `anthropic` | `/v1/messages`            | Anthropic mit API-Schluessel      |
+//! | `anthropic` | `/v1/messages`            | Anthropic with an API key         |
 //!
-//! Ollama hat zwar einen **eigenen** Weg (`/api/chat`) mit eigenem
-//! Werkzeugformat. Gemessen am 15.10.2026 liefert er bei einem faehigen Modell
-//! dasselbe Ergebnis wie der OpenAI-kompatible Weg — ein dritter Vertrag ohne
-//! Gegenwert. Deshalb bleibt es bei zwei.
+//! Ollama has its **own** endpoint (`/api/chat`) with its own tool format.
+//! Measured with a capable model, it gives the same result as the
+//! OpenAI-compatible endpoint: a third contract with no benefit. So it stays
+//! at two.
 
 use std::collections::BTreeMap;
 
-/// Die Form, in der ein Anbieter angesprochen wird.
+/// The form in which a provider is addressed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Form {
     OpenAi,
@@ -27,8 +27,8 @@ impl Form {
         match text {
             "openai" => Ok(Form::OpenAi),
             "anthropic" => Ok(Form::Anthropic),
-            anders => Err(format!(
-                "I do not know the form '{anders}'. There are 'openai' and 'anthropic'."
+            other => Err(format!(
+                "I do not know the form '{other}'. There are 'openai' and 'anthropic'."
             )),
         }
     }
@@ -41,14 +41,13 @@ impl Form {
     }
 }
 
-/// Ob ein Modell Werkzeuge greifen kann.
+/// Whether a model can call tools.
 ///
-/// Drei Zustaende, nicht zwei. `Ungemessen` ist nicht dasselbe wie `Nein` —
-/// gemessen am 15.10.2026 kann `llama3.1:8b` auf Ollama Werkzeuge greifen und
-/// `qwen2.5:14b` auf demselben Ollama nicht. Werkzeugfaehigkeit gehoert also
-/// zum **Modell**, nicht zum Anbieter, und laesst sich aus der Adresse nicht
-/// ableiten. Wer sie raet, baut einen Loop, der Werkzeuge anbietet, die das
-/// Modell ignoriert — und das sieht aus wie ein Fehler im Loop.
+/// Three states, not two. `Ungemessen` is not the same as `Nein`: measured on
+/// the same Ollama, `llama3.1:8b` can call tools and `qwen2.5:14b` cannot.
+/// Tool capability belongs to the **model**, not the provider, and cannot be
+/// derived from the address. Guessing it builds a loop that offers tools the
+/// model ignores, and that looks like a bug in the loop.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Werkzeugfaehig {
     Ja,
@@ -57,15 +56,15 @@ pub enum Werkzeugfaehig {
 }
 
 impl Werkzeugfaehig {
-    fn lesen(wert: Option<bool>) -> Self {
-        match wert {
+    fn from_stored(value: Option<bool>) -> Self {
+        match value {
             Some(true) => Werkzeugfaehig::Ja,
             Some(false) => Werkzeugfaehig::Nein,
             None => Werkzeugfaehig::Ungemessen,
         }
     }
 
-    fn schreiben(&self) -> Option<bool> {
+    fn to_stored(self) -> Option<bool> {
         match self {
             Werkzeugfaehig::Ja => Some(true),
             Werkzeugfaehig::Nein => Some(false),
@@ -82,42 +81,39 @@ impl Werkzeugfaehig {
     }
 }
 
-/// Ein eingetragener Anbieter.
+/// A registered provider.
 #[derive(Clone, Debug)]
 pub struct Anbieter {
     pub name: String,
     pub form: Form,
     pub basis: String,
     pub modell: String,
-    /// Umgebungsvariable, aus der der Schluessel kommt. Der Schluessel selbst
-    /// wird **nicht** in der Ablage gehalten — ein Klartext-Schluessel in einer
-    /// Konfigurationsdatei ist genau die offene Tuer, die wir beim
-    /// Credential-Proxy vermieden haben.
+    /// Environment variable the key comes from. The key itself is **not**
+    /// kept in the store: a plain-text key in a config file is exactly the
+    /// open door the credential proxy avoids.
     pub schluessel_variable: Option<String>,
     pub werkzeuge: Werkzeugfaehig,
-    /// Das Kontextfenster, das der **Server** wirklich benutzt — gemessen.
+    /// The context window the **server** really uses, as measured.
     ///
-    /// **Warum gemessen und nicht aus dem Modell gelesen.** `llama3.1:8b` kann
-    /// 131072 Marken. Ollama deckelt trotzdem bei 4096, wenn
-    /// `OLLAMA_CONTEXT_LENGTH` nicht gesetzt ist — und **meldet das nicht**.
-    /// Gemessen am 15.10.2026: `prompt_eval_count` kam als genau `4096`
-    /// zurueck, obwohl der Prompt 4829 Marken lang war. Ueber den
-    /// OpenAI-kompatiblen Weg laesst sich das pro Anfrage auch nicht
-    /// hochsetzen; weder `options.num_ctx` noch ein Feld oben wirken.
+    /// **Why measured and not read from the model.** `llama3.1:8b` supports
+    /// 131072 tokens. Ollama still caps at 4096 when `OLLAMA_CONTEXT_LENGTH`
+    /// is not set, and **does not report it**: `prompt_eval_count` came back
+    /// as exactly `4096` although the prompt was 4829 tokens long. Through
+    /// the OpenAI-compatible endpoint it cannot be raised per request either;
+    /// neither `options.num_ctx` nor a top-level field has any effect.
     ///
-    /// Die Folge im Betrieb sah wie Modelldummheit aus: mit 188 angebotenen
-    /// Werkzeugen griff das Modell etwas Unverwandtes und reichte eine
-    /// **Fehlermeldung als Argumente** durch. Es hatte den Katalog nur zur
-    /// Haelfte gesehen.
+    /// In practice it looked like a dumb model: offered 188 tools, the model
+    /// picked something unrelated and passed an **error message as
+    /// arguments**. It had only seen half the catalogue.
     pub kontext: Option<u64>,
 }
 
 impl Anbieter {
-    pub fn schluessel(&self) -> Result<Option<String>, String> {
+    pub fn key(&self) -> Result<Option<String>, String> {
         match &self.schluessel_variable {
             None => Ok(None),
             Some(variable) => match std::env::var(variable) {
-                Ok(wert) if !wert.trim().is_empty() => Ok(Some(wert)),
+                Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
                 _ => Err(format!(
                     "Provider '{}' needs a key from ${variable} — the variable is empty or missing.",
                     self.name
@@ -126,56 +122,57 @@ impl Anbieter {
         }
     }
 
-    fn lesen(name: &str, wert: &serde_json::Value) -> Result<Self, String> {
-        let feld = |schluessel: &str| -> Result<String, String> {
-            wert.get(schluessel)
+    fn from_json(name: &str, value: &serde_json::Value) -> Result<Self, String> {
+        let field = |key: &str| -> Result<String, String> {
+            value
+                .get(key)
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("Provider '{name}': field '{schluessel}' is missing."))
+                .ok_or_else(|| format!("Provider '{name}': field '{key}' is missing."))
         };
 
         Ok(Anbieter {
             name: name.to_string(),
-            form: Form::lesen(&feld("form")?)?,
-            basis: feld("basis")?.trim_end_matches('/').to_string(),
-            modell: feld("modell")?,
-            schluessel_variable: wert
+            form: Form::lesen(&field("form")?)?,
+            basis: field("basis")?.trim_end_matches('/').to_string(),
+            modell: field("modell")?,
+            schluessel_variable: value
                 .get("schluessel_variable")
                 .and_then(|v| v.as_str())
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
-            werkzeuge: Werkzeugfaehig::lesen(
-                wert.get("werkzeuge").and_then(serde_json::Value::as_bool),
+            werkzeuge: Werkzeugfaehig::from_stored(
+                value.get("werkzeuge").and_then(serde_json::Value::as_bool),
             ),
-            kontext: wert.get("kontext").and_then(serde_json::Value::as_u64),
+            kontext: value.get("kontext").and_then(serde_json::Value::as_u64),
         })
     }
 
-    fn schreiben(&self) -> serde_json::Value {
-        let mut eintrag = serde_json::json!({
+    fn to_json(&self) -> serde_json::Value {
+        let mut entry = serde_json::json!({
             "form": self.form.name(),
             "basis": self.basis,
             "modell": self.modell,
         });
 
         if let Some(variable) = &self.schluessel_variable {
-            eintrag["schluessel_variable"] = serde_json::json!(variable);
+            entry["schluessel_variable"] = serde_json::json!(variable);
         }
 
-        if let Some(wert) = self.werkzeuge.schreiben() {
-            eintrag["werkzeuge"] = serde_json::json!(wert);
+        if let Some(value) = self.werkzeuge.to_stored() {
+            entry["werkzeuge"] = serde_json::json!(value);
         }
 
-        if let Some(wert) = self.kontext {
-            eintrag["kontext"] = serde_json::json!(wert);
+        if let Some(value) = self.kontext {
+            entry["kontext"] = serde_json::json!(value);
         }
 
-        eintrag
+        entry
     }
 }
 
-/// Ein Werkzeuggriff, den das Modell verlangt.
+/// A tool call the model asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Griff {
     pub id: String,
@@ -183,11 +180,11 @@ pub struct Griff {
     pub argumente: serde_json::Value,
 }
 
-/// Eine Nachricht im Gespraech — anbieterneutral.
+/// A message in the conversation, provider-neutral.
 ///
-/// Die Umwandlung in die Form des Anbieters passiert erst im Adapter. Dadurch
-/// bleibt der Loop selbst frei von Anbieterwissen, und ein dritter Anbieter
-/// kostet einen Adapter statt eines Umbaus.
+/// Conversion into the provider's form happens only in the adapter. That
+/// keeps the loop itself free of provider knowledge, and a third provider
+/// costs an adapter instead of a rebuild.
 #[derive(Clone, Debug)]
 pub enum Nachricht {
     Nutzer(String),
@@ -202,7 +199,7 @@ pub enum Nachricht {
     },
 }
 
-/// Was ein Zug des Modells geliefert hat.
+/// What one model turn returned.
 #[derive(Clone, Debug)]
 pub struct Antwort {
     pub text: Option<String>,
@@ -210,14 +207,14 @@ pub struct Antwort {
     pub marken: Option<(u64, u64)>,
 }
 
-/// Zieht die Argumente aus einem Griff — in **beiden** Formen.
+/// Extracts the arguments of a tool call, in **both** shapes.
 ///
-/// Gemessen am 15.10.2026: Ollamas OpenAI-kompatibler Weg liefert `arguments`
-/// als **Zeichenkette** mit JSON darin, der native Weg als **Objekt**. Beides
-/// ist im Umlauf, und wer nur eine Form annimmt, scheitert beim Wechsel des
-/// Anbieters an einer Stelle, die wie ein Modellfehler aussieht.
-fn argumente_lesen(wert: Option<&serde_json::Value>) -> serde_json::Value {
-    match wert {
+/// Ollama's OpenAI-compatible endpoint returns `arguments` as a **string**
+/// containing JSON, the native endpoint as an **object**. Both are in the
+/// wild, and code that accepts only one fails on a provider switch at a spot
+/// that looks like a model error.
+fn read_arguments(value: Option<&serde_json::Value>) -> serde_json::Value {
+    match value {
         Some(serde_json::Value::String(text)) => {
             if text.trim().is_empty() {
                 return serde_json::json!({});
@@ -225,16 +222,16 @@ fn argumente_lesen(wert: Option<&serde_json::Value>) -> serde_json::Value {
 
             serde_json::from_str(text).unwrap_or_else(|_| serde_json::json!({}))
         }
-        Some(objekt @ serde_json::Value::Object(_)) => objekt.clone(),
+        Some(object @ serde_json::Value::Object(_)) => object.clone(),
         _ => serde_json::json!({}),
     }
 }
 
-/// Zieht einen Werkzeuggriff aus dem **Text** der Antwort.
+/// Extracts a tool call from the **text** of the answer.
 ///
-/// **Warum es das braucht.** Gemessen am 15.10.2026 mit `qwen2.5:14b` auf
-/// Ollama: von drei gleichen Anfragen ohne Systemauftrag kamen zwei als
-/// richtiger Griff zurueck und eine als Text —
+/// **Why this is needed.** Measured with `qwen2.5:14b` on Ollama: of three
+/// identical requests without a system prompt, two came back as a proper
+/// tool call and one as text:
 ///
 /// ```text
 /// ичество
@@ -242,79 +239,77 @@ fn argumente_lesen(wert: Option<&serde_json::Value>) -> serde_json::Value {
 /// </tool_call>
 /// ```
 ///
-/// Das durchgesickerte `</tool_call>` nennt die Ursache: Ollama klammert
-/// Werkzeuggriffe in Marken und liest sie beim Empfang zurueck. Stolpert das
-/// Modell beim oeffnenden Teil, scheitert das Zuruecklesen, und der fertige
-/// Griff landet unzerlegt im Textfeld. Das Modell hat seine Arbeit getan; die
-/// Form ist auf dem Weg kaputtgegangen.
+/// The leaked `</tool_call>` shows the cause: Ollama wraps tool calls in
+/// tags and parses them back on receipt. If the model stumbles on the opening
+/// part, the parse fails and the finished call lands unparsed in the text
+/// field. The model did its job; the shape broke on the way.
 ///
-/// Ein Loop, der hier aufgibt, verliert einen ganzen Zug an einem Fehler, der
-/// nicht ihm und nicht dem Modell gehoert.
+/// A loop that gives up here loses a whole turn to an error that belongs to
+/// neither the loop nor the model.
 ///
-/// **Der Riegel gegen Phantomgriffe:** Es wird nur anerkannt, was auf einen
-/// Namen aus der **angebotenen** Liste zeigt. Sonst wuerde ein Modell, das
-/// ueber JSON spricht („du koenntest `{"name": "loeschen"}` schicken"),
-/// versehentlich einen Griff ausloesen.
-pub fn griff_aus_text(text: &str, bekannte: &[&str]) -> Option<Griff> {
-    let sauber = text
+/// **The guard against phantom calls:** only a name from the **offered**
+/// list is accepted. Otherwise a model talking about JSON ("you could send
+/// `{"name": "delete"}`") would trigger a call by accident.
+pub fn griff_aus_text(text: &str, known: &[&str]) -> Option<Griff> {
+    let clean = text
         .replace("<tool_call>", " ")
         .replace("</tool_call>", " ");
 
-    for anfang in sauber
+    for start in clean
         .char_indices()
-        .filter(|(_, z)| *z == '{')
+        .filter(|(_, c)| *c == '{')
         .map(|(i, _)| i)
     {
-        let Some(ende) = klammer_ende(&sauber, anfang) else {
+        let Some(end) = object_end(&clean, start) else {
             continue;
         };
 
-        let Ok(wert) = serde_json::from_str::<serde_json::Value>(&sauber[anfang..ende]) else {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&clean[start..end]) else {
             continue;
         };
 
-        let Some(name) = wert.get("name").and_then(|n| n.as_str()) else {
+        let Some(name) = value.get("name").and_then(|n| n.as_str()) else {
             continue;
         };
 
-        if !bekannte.contains(&name) {
+        if !known.contains(&name) {
             continue;
         }
 
         return Some(Griff {
             id: format!("aus_text_{name}"),
             name: name.to_string(),
-            argumente: argumente_lesen(wert.get("arguments").or_else(|| wert.get("parameters"))),
+            argumente: read_arguments(value.get("arguments").or_else(|| value.get("parameters"))),
         });
     }
 
     None
 }
 
-/// Findet das Ende des JSON-Objekts, das bei `anfang` beginnt.
+/// Finds the end of the JSON object that starts at `start`.
 ///
-/// Zaehlt Klammern und ueberspringt dabei Zeichenketten — eine Klammer in
-/// einem Wert darf die Zaehlung nicht verschieben.
-fn klammer_ende(text: &str, anfang: usize) -> Option<usize> {
-    let mut tiefe = 0_i32;
-    let mut in_zeichenkette = false;
-    let mut maskiert = false;
+/// Counts braces and skips strings: a brace inside a value must not shift
+/// the count.
+fn object_end(text: &str, start: usize) -> Option<usize> {
+    let mut depth = 0_i32;
+    let mut in_string = false;
+    let mut escaped = false;
 
-    for (i, z) in text[anfang..].char_indices() {
-        if maskiert {
-            maskiert = false;
+    for (i, c) in text[start..].char_indices() {
+        if escaped {
+            escaped = false;
             continue;
         }
 
-        match z {
-            '\\' if in_zeichenkette => maskiert = true,
-            '"' => in_zeichenkette = !in_zeichenkette,
-            '{' if !in_zeichenkette => tiefe += 1,
-            '}' if !in_zeichenkette => {
-                tiefe -= 1;
+        match c {
+            '\\' if in_string => escaped = true,
+            '"' => in_string = !in_string,
+            '{' if !in_string => depth += 1,
+            '}' if !in_string => {
+                depth -= 1;
 
-                if tiefe == 0 {
-                    return Some(anfang + i + z.len_utf8());
+                if depth == 0 {
+                    return Some(start + i + c.len_utf8());
                 }
             }
             _ => {}
@@ -324,13 +319,13 @@ fn klammer_ende(text: &str, anfang: usize) -> Option<usize> {
     None
 }
 
-/// Baut die Werkzeugliste in der Form des Anbieters.
-pub fn werkzeuge_fuer(form: Form, werkzeuge: &[serde_json::Value]) -> Vec<serde_json::Value> {
-    werkzeuge
+/// Builds the tool list in the provider's form.
+pub fn tools_for(form: Form, tools: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    tools
         .iter()
         .filter_map(|w| {
             let name = w.get("name")?.as_str()?;
-            let beschreibung = w
+            let description = w
                 .get("description")
                 .and_then(|d| d.as_str())
                 .unwrap_or("No description.");
@@ -344,13 +339,13 @@ pub fn werkzeuge_fuer(form: Form, werkzeuge: &[serde_json::Value]) -> Vec<serde_
                     "type": "function",
                     "function": {
                         "name": name,
-                        "description": beschreibung,
+                        "description": description,
                         "parameters": schema,
                     },
                 }),
                 Form::Anthropic => serde_json::json!({
                     "name": name,
-                    "description": beschreibung,
+                    "description": description,
                     "input_schema": schema,
                 }),
             })
@@ -358,42 +353,42 @@ pub fn werkzeuge_fuer(form: Form, werkzeuge: &[serde_json::Value]) -> Vec<serde_
         .collect()
 }
 
-/// Wandelt den Gespraechsverlauf in die Form des Anbieters.
-pub fn verlauf_fuer(form: Form, verlauf: &[Nachricht]) -> Vec<serde_json::Value> {
+/// Converts the conversation history into the provider's form.
+pub fn history_for(form: Form, history: &[Nachricht]) -> Vec<serde_json::Value> {
     match form {
-        Form::OpenAi => verlauf_openai(verlauf),
-        Form::Anthropic => verlauf_anthropic(verlauf),
+        Form::OpenAi => history_openai(history),
+        Form::Anthropic => history_anthropic(history),
     }
 }
 
-fn verlauf_openai(verlauf: &[Nachricht]) -> Vec<serde_json::Value> {
-    verlauf
+fn history_openai(history: &[Nachricht]) -> Vec<serde_json::Value> {
+    history
         .iter()
         .map(|n| match n {
             Nachricht::Nutzer(text) => serde_json::json!({ "role": "user", "content": text }),
             Nachricht::Modell { text, griffe } => {
-                let mut eintrag = serde_json::json!({
+                let mut entry = serde_json::json!({
                     "role": "assistant",
                     "content": text.clone().unwrap_or_default(),
                 });
 
                 if !griffe.is_empty() {
-                    eintrag["tool_calls"] = serde_json::json!(griffe
+                    entry["tool_calls"] = serde_json::json!(griffe
                         .iter()
                         .map(|g| serde_json::json!({
                             "id": g.id,
                             "type": "function",
                             "function": {
                                 "name": g.name,
-                                // OpenAI erwartet die Argumente als Zeichenkette,
-                                // nicht als Objekt.
+                                // OpenAI expects the arguments as a string,
+                                // not as an object.
                                 "arguments": g.argumente.to_string(),
                             },
                         }))
                         .collect::<Vec<_>>());
                 }
 
-                eintrag
+                entry
             }
             Nachricht::Ergebnis { id, inhalt, .. } => serde_json::json!({
                 "role": "tool",
@@ -404,24 +399,24 @@ fn verlauf_openai(verlauf: &[Nachricht]) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn verlauf_anthropic(verlauf: &[Nachricht]) -> Vec<serde_json::Value> {
-    let mut ausgabe: Vec<serde_json::Value> = Vec::new();
+fn history_anthropic(history: &[Nachricht]) -> Vec<serde_json::Value> {
+    let mut output: Vec<serde_json::Value> = Vec::new();
 
-    for n in verlauf {
+    for n in history {
         match n {
-            Nachricht::Nutzer(text) => ausgabe.push(serde_json::json!({
+            Nachricht::Nutzer(text) => output.push(serde_json::json!({
                 "role": "user",
                 "content": [{ "type": "text", "text": text }],
             })),
             Nachricht::Modell { text, griffe } => {
-                let mut inhalt: Vec<serde_json::Value> = Vec::new();
+                let mut content: Vec<serde_json::Value> = Vec::new();
 
                 if let Some(t) = text.as_deref().filter(|t| !t.trim().is_empty()) {
-                    inhalt.push(serde_json::json!({ "type": "text", "text": t }));
+                    content.push(serde_json::json!({ "type": "text", "text": t }));
                 }
 
                 for g in griffe {
-                    inhalt.push(serde_json::json!({
+                    content.push(serde_json::json!({
                         "type": "tool_use",
                         "id": g.id,
                         "name": g.name,
@@ -429,12 +424,12 @@ fn verlauf_anthropic(verlauf: &[Nachricht]) -> Vec<serde_json::Value> {
                     }));
                 }
 
-                ausgabe.push(serde_json::json!({ "role": "assistant", "content": inhalt }));
+                output.push(serde_json::json!({ "role": "assistant", "content": content }));
             }
             Nachricht::Ergebnis { id, inhalt, fehler } => {
-                // Anthropic erwartet Werkzeugergebnisse als **Nutzer**-Nachricht.
-                // Mehrere Ergebnisse hintereinander gehoeren in dieselbe
-                // Nachricht, sonst wechseln die Rollen unzulaessig.
+                // Anthropic expects tool results as a **user** message.
+                // Consecutive results belong in the same message, otherwise
+                // the roles alternate illegally.
                 let block = serde_json::json!({
                     "type": "tool_result",
                     "tool_use_id": id,
@@ -442,26 +437,24 @@ fn verlauf_anthropic(verlauf: &[Nachricht]) -> Vec<serde_json::Value> {
                     "is_error": fehler,
                 });
 
-                match ausgabe.last_mut() {
-                    Some(letzte)
-                        if letzte.get("role").and_then(|r| r.as_str()) == Some("user")
-                            && letzte
-                                .get("content")
-                                .and_then(|c| c.as_array())
-                                .is_some_and(|c| {
+                match output.last_mut() {
+                    Some(last)
+                        if last.get("role").and_then(|r| r.as_str()) == Some("user")
+                            && last.get("content").and_then(|c| c.as_array()).is_some_and(
+                                |c| {
                                     c.iter().all(|b| {
                                         b.get("type").and_then(|t| t.as_str())
                                             == Some("tool_result")
                                     })
-                                }) =>
+                                },
+                            ) =>
                     {
-                        if let Some(felder) =
-                            letzte.get_mut("content").and_then(|c| c.as_array_mut())
+                        if let Some(blocks) = last.get_mut("content").and_then(|c| c.as_array_mut())
                         {
-                            felder.push(block);
+                            blocks.push(block);
                         }
                     }
-                    _ => ausgabe.push(serde_json::json!({
+                    _ => output.push(serde_json::json!({
                         "role": "user",
                         "content": [block],
                     })),
@@ -470,43 +463,42 @@ fn verlauf_anthropic(verlauf: &[Nachricht]) -> Vec<serde_json::Value> {
         }
     }
 
-    ausgabe
+    output
 }
 
-/// Liest die Antwort des Anbieters.
-pub fn antwort_lesen(form: Form, roh: &serde_json::Value) -> Result<Antwort, String> {
-    if let Some(fehler) = roh.get("error") {
-        let grund = fehler
+/// Reads the provider's answer.
+pub fn antwort_lesen(form: Form, raw: &serde_json::Value) -> Result<Antwort, String> {
+    if let Some(error) = raw.get("error") {
+        let reason = error
             .get("message")
             .and_then(|m| m.as_str())
             .unwrap_or("no reason given");
 
-        return Err(format!("The provider refuses: {grund}"));
+        return Err(format!("The provider refuses: {reason}"));
     }
 
     match form {
-        Form::OpenAi => antwort_openai(roh),
-        Form::Anthropic => antwort_anthropic(roh),
+        Form::OpenAi => answer_openai(raw),
+        Form::Anthropic => answer_anthropic(raw),
     }
 }
 
-fn antwort_openai(roh: &serde_json::Value) -> Result<Antwort, String> {
-    let nachricht = roh
+fn answer_openai(raw: &serde_json::Value) -> Result<Antwort, String> {
+    let message = raw
         .pointer("/choices/0/message")
         .ok_or_else(|| "The answer has no message (/choices/0/message is missing).".to_string())?;
 
-    let text = nachricht
+    let text = message
         .get("content")
         .and_then(|c| c.as_str())
         .map(str::to_string)
         .filter(|t| !t.trim().is_empty());
 
-    let griffe = nachricht
+    let calls = message
         .get("tool_calls")
         .and_then(|g| g.as_array())
-        .map_or_default(|liste| {
-            liste
-                .iter()
+        .map_or_default(|list| {
+            list.iter()
                 .enumerate()
                 .filter_map(|(nr, g)| {
                     let name = g.pointer("/function/name")?.as_str()?.to_string();
@@ -517,7 +509,7 @@ fn antwort_openai(roh: &serde_json::Value) -> Result<Antwort, String> {
                             .and_then(|i| i.as_str())
                             .map_or_else(|| format!("griff_{nr}"), str::to_string),
                         name,
-                        argumente: argumente_lesen(g.pointer("/function/arguments")),
+                        argumente: read_arguments(g.pointer("/function/arguments")),
                     })
                 })
                 .collect()
@@ -525,25 +517,25 @@ fn antwort_openai(roh: &serde_json::Value) -> Result<Antwort, String> {
 
     Ok(Antwort {
         text,
-        griffe,
-        marken: marken(roh, "/usage/prompt_tokens", "/usage/completion_tokens"),
+        griffe: calls,
+        marken: token_counts(raw, "/usage/prompt_tokens", "/usage/completion_tokens"),
     })
 }
 
-fn antwort_anthropic(roh: &serde_json::Value) -> Result<Antwort, String> {
-    let inhalt = roh
+fn answer_anthropic(raw: &serde_json::Value) -> Result<Antwort, String> {
+    let content = raw
         .get("content")
         .and_then(|c| c.as_array())
         .ok_or_else(|| "The answer has no content (content is missing).".to_string())?;
 
-    let mut texte: Vec<String> = Vec::new();
-    let mut griffe: Vec<Griff> = Vec::new();
+    let mut texts: Vec<String> = Vec::new();
+    let mut calls: Vec<Griff> = Vec::new();
 
-    for block in inhalt {
+    for block in content {
         match block.get("type").and_then(|t| t.as_str()) {
             Some("text") => {
                 if let Some(t) = block.get("text").and_then(|t| t.as_str()) {
-                    texte.push(t.to_string());
+                    texts.push(t.to_string());
                 }
             }
             Some("tool_use") => {
@@ -551,7 +543,7 @@ fn antwort_anthropic(roh: &serde_json::Value) -> Result<Antwort, String> {
                     block.get("id").and_then(|i| i.as_str()),
                     block.get("name").and_then(|n| n.as_str()),
                 ) {
-                    griffe.push(Griff {
+                    calls.push(Griff {
                         id: id.to_string(),
                         name: name.to_string(),
                         argumente: block
@@ -565,100 +557,100 @@ fn antwort_anthropic(roh: &serde_json::Value) -> Result<Antwort, String> {
         }
     }
 
-    let gesamt = texte.join("\n");
+    let joined = texts.join("\n");
 
     Ok(Antwort {
-        text: Some(gesamt).filter(|t| !t.trim().is_empty()),
-        griffe,
-        marken: marken(roh, "/usage/input_tokens", "/usage/output_tokens"),
+        text: Some(joined).filter(|t| !t.trim().is_empty()),
+        griffe: calls,
+        marken: token_counts(raw, "/usage/input_tokens", "/usage/output_tokens"),
     })
 }
 
-fn marken(roh: &serde_json::Value, ein: &str, aus: &str) -> Option<(u64, u64)> {
+fn token_counts(raw: &serde_json::Value, input: &str, output: &str) -> Option<(u64, u64)> {
     Some((
-        roh.pointer(ein)?.as_u64()?,
-        roh.pointer(aus)?.as_u64().unwrap_or(0),
+        raw.pointer(input)?.as_u64()?,
+        raw.pointer(output)?.as_u64().unwrap_or(0),
     ))
 }
 
-/// Die Adresse, an die der Zug geht.
-pub fn adresse(anbieter: &Anbieter) -> String {
-    match anbieter.form {
-        Form::OpenAi => format!("{}/chat/completions", anbieter.basis),
-        Form::Anthropic => format!("{}/v1/messages", anbieter.basis),
+/// The URL the turn is sent to.
+pub fn adresse(provider: &Anbieter) -> String {
+    match provider.form {
+        Form::OpenAi => format!("{}/chat/completions", provider.basis),
+        Form::Anthropic => format!("{}/v1/messages", provider.basis),
     }
 }
 
-/// Die Nutzlast fuer einen Zug.
+/// The request body for one turn.
 pub fn nutzlast(
-    anbieter: &Anbieter,
-    verlauf: &[Nachricht],
-    werkzeuge: &[serde_json::Value],
-    auftrag: &str,
+    provider: &Anbieter,
+    history: &[Nachricht],
+    tools: &[serde_json::Value],
+    instructions: &str,
 ) -> serde_json::Value {
-    let nachrichten = verlauf_fuer(anbieter.form, verlauf);
-    let angebot = werkzeuge_fuer(anbieter.form, werkzeuge);
+    let messages = history_for(provider.form, history);
+    let offered = tools_for(provider.form, tools);
 
-    match anbieter.form {
+    match provider.form {
         Form::OpenAi => {
-            // Bei OpenAI gehoert der Auftrag als erste Nachricht in den
-            // Verlauf, nicht in ein eigenes Feld.
-            let mut alle = vec![serde_json::json!({ "role": "system", "content": auftrag })];
-            alle.extend(nachrichten);
+            // With OpenAI the instructions go in as the first message of the
+            // history, not in a separate field.
+            let mut all = vec![serde_json::json!({ "role": "system", "content": instructions })];
+            all.extend(messages);
 
-            let mut nutzlast = serde_json::json!({
-                "model": anbieter.modell,
-                "messages": alle,
+            let mut payload = serde_json::json!({
+                "model": provider.modell,
+                "messages": all,
             });
 
-            if !angebot.is_empty() {
-                nutzlast["tools"] = serde_json::json!(angebot);
+            if !offered.is_empty() {
+                payload["tools"] = serde_json::json!(offered);
             }
 
-            nutzlast
+            payload
         }
         Form::Anthropic => {
-            let mut nutzlast = serde_json::json!({
-                "model": anbieter.modell,
+            let mut payload = serde_json::json!({
+                "model": provider.modell,
                 "max_tokens": 8192,
-                "system": auftrag,
-                "messages": nachrichten,
+                "system": instructions,
+                "messages": messages,
             });
 
-            if !angebot.is_empty() {
-                nutzlast["tools"] = serde_json::json!(angebot);
+            if !offered.is_empty() {
+                payload["tools"] = serde_json::json!(offered);
             }
 
-            nutzlast
+            payload
         }
     }
 }
 
-/// Die Kopfzeilen, die der Anbieter braucht.
-pub fn kopfzeilen(anbieter: &Anbieter) -> Result<BTreeMap<String, String>, String> {
-    let mut kopf = BTreeMap::new();
-    kopf.insert("Content-Type".to_string(), "application/json".to_string());
+/// The HTTP headers the provider needs.
+pub fn kopfzeilen(provider: &Anbieter) -> Result<BTreeMap<String, String>, String> {
+    let mut headers = BTreeMap::new();
+    headers.insert("Content-Type".to_string(), "application/json".to_string());
 
-    if let Some(schluessel) = anbieter.schluessel()? {
-        match anbieter.form {
+    if let Some(key) = provider.key()? {
+        match provider.form {
             Form::OpenAi => {
-                kopf.insert("Authorization".to_string(), format!("Bearer {schluessel}"));
+                headers.insert("Authorization".to_string(), format!("Bearer {key}"));
             }
             Form::Anthropic => {
-                kopf.insert("x-api-key".to_string(), schluessel);
-                kopf.insert("anthropic-version".to_string(), "2023-06-01".to_string());
+                headers.insert("x-api-key".to_string(), key);
+                headers.insert("anthropic-version".to_string(), "2023-06-01".to_string());
             }
         }
     }
 
-    Ok(kopf)
+    Ok(headers)
 }
 
 // ---------------------------------------------------------------------------
-// Ablage
+// Store
 // ---------------------------------------------------------------------------
 
-fn ablage_pfad() -> Result<std::path::PathBuf, String> {
+fn store_path() -> Result<std::path::PathBuf, String> {
     Ok(crate::config::config_dir()?.join("anbieter.json"))
 }
 
@@ -673,31 +665,31 @@ impl Ablage {
         self.anbieter.iter().find(|a| a.name == name)
     }
 
-    /// Der Anbieter fuer diesen Lauf — benannt oder der Standard.
-    pub fn waehlen(&self, wunsch: Option<&str>) -> Result<&Anbieter, String> {
-        if let Some(name) = wunsch {
+    /// The provider for this run: the named one or the default.
+    pub fn waehlen(&self, wanted: Option<&str>) -> Result<&Anbieter, String> {
+        if let Some(name) = wanted {
             self.finden(name).ok_or_else(|| {
                 format!(
                     "Provider '{name}' is not registered. Registered: {}",
-                    self.namen()
+                    self.names()
                 )
             })
         } else {
-            let standard = self.standard.as_deref().ok_or_else(|| {
+            let default = self.standard.as_deref().ok_or_else(|| {
                 "No default provider set. Set one with 'ai-brain-harness loop --default <name>'."
                     .to_string()
             })?;
 
-            self.finden(standard).ok_or_else(|| {
+            self.finden(default).ok_or_else(|| {
                 format!(
-                    "The default provider '{standard}' is not registered. Registered: {}",
-                    self.namen()
+                    "The default provider '{default}' is not registered. Registered: {}",
+                    self.names()
                 )
             })
         }
     }
 
-    fn namen(&self) -> String {
+    fn names(&self) -> String {
         if self.anbieter.is_empty() {
             return "none".to_string();
         }
@@ -711,150 +703,150 @@ impl Ablage {
 }
 
 pub fn laden() -> Result<Ablage, String> {
-    let pfad = ablage_pfad()?;
+    let path = store_path()?;
 
-    if !pfad.exists() {
+    if !path.exists() {
         return Ok(Ablage::default());
     }
 
-    let text = std::fs::read_to_string(&pfad)
-        .map_err(|e| format!("cannot read {}: {e}", pfad.display()))?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
 
-    let roh: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", pfad.display()))?;
+    let raw: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{} is not JSON: {e}", path.display()))?;
 
-    let mut anbieter = Vec::new();
+    let mut providers = Vec::new();
 
-    if let Some(eintraege) = roh.get("anbieter").and_then(|a| a.as_object()) {
-        for (name, wert) in eintraege {
-            anbieter.push(Anbieter::lesen(name, wert)?);
+    if let Some(entries) = raw.get("anbieter").and_then(|a| a.as_object()) {
+        for (name, value) in entries {
+            providers.push(Anbieter::from_json(name, value)?);
         }
     }
 
     Ok(Ablage {
-        anbieter,
-        standard: roh
+        anbieter: providers,
+        standard: raw
             .get("standard")
             .and_then(|s| s.as_str())
             .map(str::to_string),
     })
 }
 
-pub fn sichern(ablage: &Ablage) -> Result<std::path::PathBuf, String> {
-    let pfad = ablage_pfad()?;
+pub fn sichern(store: &Ablage) -> Result<std::path::PathBuf, String> {
+    let path = store_path()?;
 
-    if let Some(ordner) = pfad.parent() {
-        std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("cannot create {}: {e}", ordner.display()))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
 
-    let mut eintraege = serde_json::Map::new();
+    let mut entries = serde_json::Map::new();
 
-    for a in &ablage.anbieter {
-        eintraege.insert(a.name.clone(), a.schreiben());
+    for a in &store.anbieter {
+        entries.insert(a.name.clone(), a.to_json());
     }
 
-    let mut roh = serde_json::json!({ "anbieter": eintraege });
+    let mut raw = serde_json::json!({ "anbieter": entries });
 
-    if let Some(standard) = &ablage.standard {
-        roh["standard"] = serde_json::json!(standard);
+    if let Some(default) = &store.standard {
+        raw["standard"] = serde_json::json!(default);
     }
 
-    let text = serde_json::to_string_pretty(&roh)
+    let text = serde_json::to_string_pretty(&raw)
         .map_err(|e| format!("cannot serialize the providers: {e}"))?;
 
-    std::fs::write(&pfad, format!("{text}\n"))
-        .map_err(|e| format!("cannot write {}: {e}", pfad.display()))?;
+    std::fs::write(&path, format!("{text}\n"))
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
 
-    Ok(pfad)
+    Ok(path)
 }
 
-pub fn befund_merken(name: &str, faehig: bool, kontext: Option<u64>) -> Result<(), String> {
-    let mut ablage = laden()?;
+pub fn befund_merken(name: &str, capable: bool, context: Option<u64>) -> Result<(), String> {
+    let mut store = laden()?;
 
-    let eintrag = ablage
+    let entry = store
         .anbieter
         .iter_mut()
         .find(|a| a.name == name)
         .ok_or_else(|| format!("Provider '{name}' is not registered."))?;
 
-    eintrag.werkzeuge = if faehig {
+    entry.werkzeuge = if capable {
         Werkzeugfaehig::Ja
     } else {
         Werkzeugfaehig::Nein
     };
 
-    // Ein nicht gemessenes Kontextfenster loescht das zuletzt gemessene
-    // **nicht**. Sonst waere ein fehlgeschlagener Messlauf schlimmer als
-    // keiner.
-    if kontext.is_some() {
-        eintrag.kontext = kontext;
+    // A context window that was not measured does **not** erase the last
+    // measured one. Otherwise a failed measurement run would be worse than
+    // none.
+    if context.is_some() {
+        entry.kontext = context;
     }
 
-    sichern(&ablage)?;
+    sichern(&store)?;
 
     Ok(())
 }
 
-/// Schaetzt, wie viele Marken eine Nutzlast belegt.
+/// Estimates how many tokens a request body takes.
 ///
-/// Grobe Regel: vier Zeichen je Marke. Das ist ungenau und genuegt — es geht
-/// nicht um eine Rechnung, sondern um die Frage „passt das ueberhaupt
-/// annaehernd". Ein Katalog, der das Fenster um das Dreifache sprengt, wird
-/// von jeder Schaetzung erkannt.
-pub fn marken_schaetzen(nutzlast: &serde_json::Value) -> u64 {
-    (nutzlast.to_string().len() / 4) as u64
+/// Rough rule: four characters per token. That is inaccurate and good
+/// enough: the question is not an exact count but "does this fit at all,
+/// roughly". A catalogue that blows the window three times over is caught
+/// by any estimate.
+pub fn marken_schaetzen(payload: &serde_json::Value) -> u64 {
+    (payload.to_string().len() / 4) as u64
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // -- Argumente in beiden Formen ------------------------------------------
+    // -- Arguments in both shapes ---------------------------------------------
 
     #[test]
-    fn argumente_als_zeichenkette_werden_gelesen() {
-        // So liefert Ollamas OpenAI-kompatibler Weg.
-        let wert = serde_json::json!("{\"pfad\":\"/tmp\"}");
+    fn arguments_as_string_are_read() {
+        // This is what Ollama's OpenAI-compatible endpoint returns.
+        let value = serde_json::json!("{\"pfad\":\"/tmp\"}");
         assert_eq!(
-            argumente_lesen(Some(&wert)),
+            read_arguments(Some(&value)),
             serde_json::json!({ "pfad": "/tmp" })
         );
     }
 
     #[test]
-    fn argumente_als_objekt_werden_gelesen() {
-        // So liefert Ollamas nativer Weg — gemessen am 15.10.2026.
-        let wert = serde_json::json!({ "pfad": "/tmp" });
-        assert_eq!(argumente_lesen(Some(&wert)), wert);
+    fn arguments_as_object_are_read() {
+        // This is what Ollama's native endpoint returns.
+        let value = serde_json::json!({ "pfad": "/tmp" });
+        assert_eq!(read_arguments(Some(&value)), value);
     }
 
     #[test]
-    fn kaputte_argumente_ergeben_leeres_objekt() {
-        let wert = serde_json::json!("{das ist kein json");
-        assert_eq!(argumente_lesen(Some(&wert)), serde_json::json!({}));
+    fn broken_arguments_give_empty_object() {
+        let value = serde_json::json!("{das ist kein json");
+        assert_eq!(read_arguments(Some(&value)), serde_json::json!({}));
     }
 
-    // -- Griff aus Text ------------------------------------------------------
+    // -- Tool call from text --------------------------------------------------
 
-    /// Genau die Antwort, die `qwen2.5:14b` am 15.10.2026 geliefert hat —
-    /// Stoerzeichen, Griff und durchgesickerte schliessende Marke.
-    const ECHTE_KAPUTTE_ANTWORT: &str =
+    /// Exactly the answer `qwen2.5:14b` returned: noise characters, the call
+    /// and a leaked closing tag.
+    const REAL_BROKEN_ANSWER: &str =
         "ичество\n{\"name\": \"probe_laufzeit\", \"arguments\": {}}\n</tool_call>";
 
     #[test]
-    fn griff_wird_aus_der_echten_kaputten_antwort_gerettet() {
-        let griff = griff_aus_text(ECHTE_KAPUTTE_ANTWORT, &["probe_laufzeit"])
-            .expect("der Griff steht im Text und muss gefunden werden");
+    fn call_is_rescued_from_the_real_broken_answer() {
+        let call = griff_aus_text(REAL_BROKEN_ANSWER, &["probe_laufzeit"])
+            .expect("the call is in the text and must be found");
 
-        assert_eq!(griff.name, "probe_laufzeit");
-        assert_eq!(griff.argumente, serde_json::json!({}));
+        assert_eq!(call.name, "probe_laufzeit");
+        assert_eq!(call.argumente, serde_json::json!({}));
     }
 
     #[test]
-    fn unbekannter_name_wird_nicht_zum_griff() {
-        // Der Riegel gegen Phantomgriffe: ein Modell, das ueber JSON spricht,
-        // darf nichts ausloesen.
+    fn unknown_name_does_not_become_a_call() {
+        // The guard against phantom calls: a model talking about JSON must
+        // not trigger anything.
         assert!(griff_aus_text(
             "Du koenntest {\"name\": \"alles-loeschen\", \"arguments\": {}} schicken.",
             &["rechner-last"],
@@ -863,42 +855,40 @@ mod tests {
     }
 
     #[test]
-    fn klammer_in_zeichenkette_verschiebt_die_zaehlung_nicht() {
-        // Die Klammer im Wert muss **unpaarig** sein, sonst prueft der Test
-        // nichts: bei "echo }{" heben sich die beiden gegenseitig auf, und
-        // eine Zaehlung ohne Zeichenkettenschutz kommt zufaellig richtig
-        // heraus. Mit der Mutationsprobe am 15.10.2026 aufgefallen — der erste
-        // Entwurf dieses Tests blieb gruen, als ich den Schutz entfernte.
-        let griff = griff_aus_text(
+    fn brace_in_string_does_not_shift_the_count() {
+        // The brace in the value must be **unbalanced**, otherwise the test
+        // checks nothing: with "echo }{" the two cancel out, and a count
+        // without string handling happens to come out right.
+        let call = griff_aus_text(
             "{\"name\": \"rechner-befehl\", \"arguments\": {\"befehl\": \"echo }\"}}",
             &["rechner-befehl"],
         )
-        .expect("eine Klammer im Wert darf das Ende nicht verschieben");
+        .expect("a brace in the value must not shift the end");
 
-        assert_eq!(griff.argumente, serde_json::json!({ "befehl": "echo }" }));
+        assert_eq!(call.argumente, serde_json::json!({ "befehl": "echo }" }));
     }
 
     #[test]
-    fn text_ohne_griff_bleibt_ohne_griff() {
+    fn text_without_call_stays_without_call() {
         assert!(
             griff_aus_text("Der Rechner laeuft seit drei Wochen.", &["rechner-last"]).is_none()
         );
     }
 
     #[test]
-    fn erstes_objekt_ohne_namen_blockiert_das_zweite_nicht() {
-        let griff = griff_aus_text(
+    fn first_object_without_name_does_not_block_the_second() {
+        let call = griff_aus_text(
             "{\"unfug\": 1} dann {\"name\": \"rechner-last\", \"arguments\": {}}",
             &["rechner-last"],
         )
-        .expect("ein Objekt ohne Namen darf die Suche nicht beenden");
+        .expect("an object without a name must not end the search");
 
-        assert_eq!(griff.name, "rechner-last");
+        assert_eq!(call.name, "rechner-last");
     }
 
-    // -- Werkzeugformen ------------------------------------------------------
+    // -- Tool forms -----------------------------------------------------------
 
-    fn ein_werkzeug() -> serde_json::Value {
+    fn one_tool() -> serde_json::Value {
         serde_json::json!({
             "name": "rechner-last",
             "description": "Laufzeit und Last.",
@@ -907,24 +897,24 @@ mod tests {
     }
 
     #[test]
-    fn openai_form_klammert_in_function() {
-        let gebaut = werkzeuge_fuer(Form::OpenAi, &[ein_werkzeug()]);
-        assert_eq!(gebaut[0]["type"], "function");
-        assert_eq!(gebaut[0]["function"]["name"], "rechner-last");
-        assert!(gebaut[0]["function"]["parameters"].is_object());
+    fn openai_form_wraps_in_function() {
+        let built = tools_for(Form::OpenAi, &[one_tool()]);
+        assert_eq!(built[0]["type"], "function");
+        assert_eq!(built[0]["function"]["name"], "rechner-last");
+        assert!(built[0]["function"]["parameters"].is_object());
     }
 
     #[test]
-    fn anthropic_form_nutzt_input_schema() {
-        let gebaut = werkzeuge_fuer(Form::Anthropic, &[ein_werkzeug()]);
-        assert_eq!(gebaut[0]["name"], "rechner-last");
-        assert!(gebaut[0]["input_schema"].is_object());
-        assert!(gebaut[0].get("function").is_none());
+    fn anthropic_form_uses_input_schema() {
+        let built = tools_for(Form::Anthropic, &[one_tool()]);
+        assert_eq!(built[0]["name"], "rechner-last");
+        assert!(built[0]["input_schema"].is_object());
+        assert!(built[0].get("function").is_none());
     }
 
-    // -- Verlauf -------------------------------------------------------------
+    // -- History --------------------------------------------------------------
 
-    fn verlauf_mit_zwei_ergebnissen() -> Vec<Nachricht> {
+    fn history_with_two_results() -> Vec<Nachricht> {
         vec![
             Nachricht::Nutzer("Wie geht es dem Rechner?".to_string()),
             Nachricht::Modell {
@@ -956,38 +946,34 @@ mod tests {
     }
 
     #[test]
-    fn openai_argumente_gehen_als_zeichenkette_raus() {
-        let gebaut = verlauf_fuer(Form::OpenAi, &verlauf_mit_zwei_ergebnissen());
+    fn openai_arguments_go_out_as_string() {
+        let built = history_for(Form::OpenAi, &history_with_two_results());
 
-        // OpenAI erwartet eine Zeichenkette. Ein Objekt wird mit 400 abgelehnt.
-        assert!(gebaut[1]["tool_calls"][0]["function"]["arguments"].is_string());
-        assert_eq!(gebaut[2]["role"], "tool");
-        assert_eq!(gebaut[2]["tool_call_id"], "a");
+        // OpenAI expects a string. An object is rejected with 400.
+        assert!(built[1]["tool_calls"][0]["function"]["arguments"].is_string());
+        assert_eq!(built[2]["role"], "tool");
+        assert_eq!(built[2]["tool_call_id"], "a");
     }
 
     #[test]
-    fn anthropic_fasst_mehrere_ergebnisse_in_eine_nachricht() {
-        let gebaut = verlauf_fuer(Form::Anthropic, &verlauf_mit_zwei_ergebnissen());
+    fn anthropic_merges_several_results_into_one_message() {
+        let built = history_for(Form::Anthropic, &history_with_two_results());
 
-        // Nutzer, Modell, EIN Ergebnisblock — nicht zwei. Zwei
-        // Nutzernachrichten hintereinander lehnt Anthropic ab.
+        // User, model, ONE result block, not two. Anthropic rejects two user
+        // messages in a row.
+        assert_eq!(built.len(), 3, "two results belong in one message");
+        assert_eq!(built[2]["role"], "user");
         assert_eq!(
-            gebaut.len(),
-            3,
-            "zwei Ergebnisse gehoeren in eine Nachricht"
-        );
-        assert_eq!(gebaut[2]["role"], "user");
-        assert_eq!(
-            gebaut[2]["content"].as_array().map(Vec::len),
+            built[2]["content"].as_array().map(Vec::len),
             Some(2),
-            "beide Ergebnisse muessen in derselben Nachricht stehen"
+            "both results must be in the same message"
         );
-        assert_eq!(gebaut[2]["content"][0]["type"], "tool_result");
+        assert_eq!(built[2]["content"][0]["type"], "tool_result");
     }
 
     #[test]
-    fn anthropic_argumente_bleiben_objekt() {
-        let verlauf = vec![Nachricht::Modell {
+    fn anthropic_arguments_stay_an_object() {
+        let history = vec![Nachricht::Modell {
             text: None,
             griffe: vec![Griff {
                 id: "a".to_string(),
@@ -996,27 +982,27 @@ mod tests {
             }],
         }];
 
-        let gebaut = verlauf_fuer(Form::Anthropic, &verlauf);
-        assert!(gebaut[0]["content"][0]["input"].is_object());
+        let built = history_for(Form::Anthropic, &history);
+        assert!(built[0]["content"][0]["input"].is_object());
     }
 
     #[test]
-    fn nachricht_nach_ergebnis_startet_eine_neue_nachricht() {
-        let mut verlauf = verlauf_mit_zwei_ergebnissen();
-        verlauf.push(Nachricht::Nutzer("Und die Platte?".to_string()));
+    fn message_after_result_starts_a_new_message() {
+        let mut history = history_with_two_results();
+        history.push(Nachricht::Nutzer("Und die Platte?".to_string()));
 
-        let gebaut = verlauf_fuer(Form::Anthropic, &verlauf);
+        let built = history_for(Form::Anthropic, &history);
 
-        // Die Nutzerfrage darf NICHT in den Ergebnisblock rutschen.
-        assert_eq!(gebaut.len(), 4);
-        assert_eq!(gebaut[3]["content"][0]["type"], "text");
+        // The user question must NOT slip into the result block.
+        assert_eq!(built.len(), 4);
+        assert_eq!(built[3]["content"][0]["type"], "text");
     }
 
-    // -- Antwort lesen -------------------------------------------------------
+    // -- Reading answers ------------------------------------------------------
 
     #[test]
-    fn openai_antwort_wird_gelesen() {
-        let roh = serde_json::json!({
+    fn openai_answer_is_read() {
+        let raw = serde_json::json!({
             "choices": [{ "message": {
                 "content": null,
                 "tool_calls": [{
@@ -1027,31 +1013,31 @@ mod tests {
             "usage": { "prompt_tokens": 100, "completion_tokens": 20 },
         });
 
-        let antwort = antwort_lesen(Form::OpenAi, &roh).expect("lesbar");
-        assert_eq!(antwort.griffe.len(), 1);
-        assert_eq!(antwort.griffe[0].name, "rechner-last");
-        assert_eq!(antwort.marken, Some((100, 20)));
+        let answer = antwort_lesen(Form::OpenAi, &raw).expect("readable");
+        assert_eq!(answer.griffe.len(), 1);
+        assert_eq!(answer.griffe[0].name, "rechner-last");
+        assert_eq!(answer.marken, Some((100, 20)));
     }
 
     #[test]
-    fn openai_antwort_ohne_id_bekommt_eine() {
-        // Gemessen: Ollamas nativer Weg liefert `index` statt `id`.
-        let roh = serde_json::json!({
+    fn openai_answer_without_id_gets_one() {
+        // Measured: Ollama's native endpoint returns `index` instead of `id`.
+        let raw = serde_json::json!({
             "choices": [{ "message": {
                 "tool_calls": [{ "function": { "name": "rechner-last", "arguments": {} } }],
             }}],
         });
 
-        let antwort = antwort_lesen(Form::OpenAi, &roh).expect("lesbar");
+        let answer = antwort_lesen(Form::OpenAi, &raw).expect("readable");
         assert!(
-            !antwort.griffe[0].id.is_empty(),
-            "ohne Kennung kann das Ergebnis nicht zugeordnet werden"
+            !answer.griffe[0].id.is_empty(),
+            "without an id the result cannot be matched to its call"
         );
     }
 
     #[test]
-    fn anthropic_antwort_wird_gelesen() {
-        let roh = serde_json::json!({
+    fn anthropic_answer_is_read() {
+        let raw = serde_json::json!({
             "content": [
                 { "type": "text", "text": "Ich sehe nach." },
                 { "type": "tool_use", "id": "toolu_1", "name": "rechner-last", "input": {} },
@@ -1059,32 +1045,38 @@ mod tests {
             "usage": { "input_tokens": 50, "output_tokens": 10 },
         });
 
-        let antwort = antwort_lesen(Form::Anthropic, &roh).expect("lesbar");
-        assert_eq!(antwort.text.as_deref(), Some("Ich sehe nach."));
-        assert_eq!(antwort.griffe[0].id, "toolu_1");
-        assert_eq!(antwort.marken, Some((50, 10)));
+        let answer = antwort_lesen(Form::Anthropic, &raw).expect("readable");
+        assert_eq!(answer.text.as_deref(), Some("Ich sehe nach."));
+        assert_eq!(answer.griffe[0].id, "toolu_1");
+        assert_eq!(answer.marken, Some((50, 10)));
     }
 
     #[test]
-    fn fehler_des_anbieters_wird_fehler() {
-        let roh = serde_json::json!({ "error": { "message": "model not found" } });
-        let fehler = antwort_lesen(Form::OpenAi, &roh).expect_err("muss scheitern");
-        assert!(fehler.contains("model not found"), "{fehler}");
+    fn provider_error_becomes_error() {
+        let raw = serde_json::json!({ "error": { "message": "model not found" } });
+        let error = antwort_lesen(Form::OpenAi, &raw).expect_err("must fail");
+        assert!(error.contains("model not found"), "{error}");
     }
 
-    // -- Faehigkeit ----------------------------------------------------------
+    // -- Capability -----------------------------------------------------------
 
     #[test]
-    fn fehlende_angabe_ist_ungemessen_nicht_unfaehig() {
-        // Der Unterschied ist der ganze Befund: `Ungemessen` fordert eine
-        // Messung, `Nein` behauptet ein Ergebnis.
-        assert_eq!(Werkzeugfaehig::lesen(None), Werkzeugfaehig::Ungemessen);
-        assert_eq!(Werkzeugfaehig::lesen(Some(false)), Werkzeugfaehig::Nein);
-        assert_eq!(Werkzeugfaehig::lesen(Some(true)), Werkzeugfaehig::Ja);
+    fn missing_value_is_unmeasured_not_incapable() {
+        // The difference is the whole point: `Ungemessen` asks for a
+        // measurement, `Nein` claims a result.
+        assert_eq!(
+            Werkzeugfaehig::from_stored(None),
+            Werkzeugfaehig::Ungemessen
+        );
+        assert_eq!(
+            Werkzeugfaehig::from_stored(Some(false)),
+            Werkzeugfaehig::Nein
+        );
+        assert_eq!(Werkzeugfaehig::from_stored(Some(true)), Werkzeugfaehig::Ja);
     }
 
     #[test]
-    fn ungemessen_wird_nicht_in_die_ablage_geschrieben() {
+    fn unmeasured_is_not_written_to_the_store() {
         let a = Anbieter {
             name: "x".to_string(),
             form: Form::OpenAi,
@@ -1096,19 +1088,19 @@ mod tests {
         };
 
         assert!(
-            a.schreiben().get("werkzeuge").is_none(),
-            "ungemessen heisst: kein Eintrag, nicht 'false'"
+            a.to_json().get("werkzeuge").is_none(),
+            "unmeasured means: no entry, not 'false'"
         );
     }
 
     #[test]
-    fn form_lehnt_unbekanntes_ab() {
+    fn form_rejects_unknown() {
         assert!(Form::lesen("ollama").is_err());
         assert_eq!(Form::lesen("openai").unwrap(), Form::OpenAi);
     }
 
     #[test]
-    fn fehlender_schluessel_nennt_die_variable() {
+    fn missing_key_names_the_variable() {
         let a = Anbieter {
             name: "openrouter".to_string(),
             form: Form::OpenAi,
@@ -1119,12 +1111,12 @@ mod tests {
             kontext: None,
         };
 
-        let fehler = a.schluessel().expect_err("muss scheitern");
-        assert!(fehler.contains("GIBT_ES_NICHT_12345"), "{fehler}");
+        let error = a.key().expect_err("must fail");
+        assert!(error.contains("GIBT_ES_NICHT_12345"), "{error}");
     }
 
     #[test]
-    fn anthropic_kopfzeilen_nutzen_x_api_key() {
+    fn anthropic_headers_use_x_api_key() {
         std::env::set_var("TEST_SCHLUESSEL_ANBIETER", "sk-test");
 
         let a = Anbieter {
@@ -1137,20 +1129,23 @@ mod tests {
             kontext: None,
         };
 
-        let kopf = kopfzeilen(&a).expect("Schluessel ist gesetzt");
-        assert_eq!(kopf.get("x-api-key").map(String::as_str), Some("sk-test"));
-        assert!(
-            kopf.contains_key("anthropic-version"),
-            "ohne Version lehnt Anthropic ab"
+        let headers = kopfzeilen(&a).expect("key is set");
+        assert_eq!(
+            headers.get("x-api-key").map(String::as_str),
+            Some("sk-test")
         );
-        assert!(!kopf.contains_key("Authorization"));
+        assert!(
+            headers.contains_key("anthropic-version"),
+            "Anthropic rejects requests without a version"
+        );
+        assert!(!headers.contains_key("Authorization"));
 
         std::env::remove_var("TEST_SCHLUESSEL_ANBIETER");
     }
 
     #[test]
-    fn adressen_unterscheiden_sich_je_form() {
-        let bau = |form| Anbieter {
+    fn urls_differ_per_form() {
+        let build = |form| Anbieter {
             name: "x".to_string(),
             form,
             basis: "https://h".to_string(),
@@ -1160,12 +1155,12 @@ mod tests {
             kontext: None,
         };
 
-        assert_eq!(adresse(&bau(Form::OpenAi)), "https://h/chat/completions");
-        assert_eq!(adresse(&bau(Form::Anthropic)), "https://h/v1/messages");
+        assert_eq!(adresse(&build(Form::OpenAi)), "https://h/chat/completions");
+        assert_eq!(adresse(&build(Form::Anthropic)), "https://h/v1/messages");
     }
 
     #[test]
-    fn openai_nutzlast_setzt_den_auftrag_als_erste_nachricht() {
+    fn openai_payload_puts_instructions_first() {
         let a = Anbieter {
             name: "x".to_string(),
             form: Form::OpenAi,
@@ -1176,22 +1171,22 @@ mod tests {
             kontext: None,
         };
 
-        let gebaut = nutzlast(
+        let built = nutzlast(
             &a,
             &[Nachricht::Nutzer("hallo".to_string())],
             &[],
             "sei knapp",
         );
-        assert_eq!(gebaut["messages"][0]["role"], "system");
-        assert_eq!(gebaut["messages"][0]["content"], "sei knapp");
+        assert_eq!(built["messages"][0]["role"], "system");
+        assert_eq!(built["messages"][0]["content"], "sei knapp");
         assert!(
-            gebaut.get("system").is_none(),
-            "OpenAI kennt kein eigenes system-Feld"
+            built.get("system").is_none(),
+            "OpenAI has no separate system field"
         );
     }
 
     #[test]
-    fn anthropic_nutzlast_setzt_den_auftrag_ins_eigene_feld() {
+    fn anthropic_payload_puts_instructions_in_own_field() {
         let a = Anbieter {
             name: "x".to_string(),
             form: Form::Anthropic,
@@ -1202,22 +1197,22 @@ mod tests {
             kontext: None,
         };
 
-        let gebaut = nutzlast(
+        let built = nutzlast(
             &a,
             &[Nachricht::Nutzer("hallo".to_string())],
             &[],
             "sei knapp",
         );
-        assert_eq!(gebaut["system"], "sei knapp");
-        assert_eq!(gebaut["messages"][0]["role"], "user");
+        assert_eq!(built["system"], "sei knapp");
+        assert_eq!(built["messages"][0]["role"], "user");
         assert!(
-            gebaut["max_tokens"].is_number(),
-            "Anthropic verlangt max_tokens"
+            built["max_tokens"].is_number(),
+            "Anthropic requires max_tokens"
         );
     }
 
     #[test]
-    fn leere_werkzeugliste_ergibt_kein_tools_feld() {
+    fn empty_tool_list_gives_no_tools_field() {
         let a = Anbieter {
             name: "x".to_string(),
             form: Form::OpenAi,
@@ -1228,10 +1223,10 @@ mod tests {
             kontext: None,
         };
 
-        let gebaut = nutzlast(&a, &[], &[], "x");
+        let built = nutzlast(&a, &[], &[], "x");
         assert!(
-            gebaut.get("tools").is_none(),
-            "ein leeres tools-Feld lehnen manche Anbieter ab"
+            built.get("tools").is_none(),
+            "some providers reject an empty tools field"
         );
     }
 }

@@ -1,13 +1,13 @@
-//! Offene Aufgaben zum Auswaehlen statt Abtippen.
+//! Open tasks to pick from instead of typing them in.
 //!
-//! **Die Antwort wird durchgereicht, nicht neu gebaut.** Das imkr-Plugin
-//! `plugins/ai-brain/start.sh` zerlegt `--json` mit `jq`. Ein zweiter Ort, der
-//! dieselbe Form beschreibt, ist ein zweiter Ort, der von ihr abweichen kann —
-//! deshalb geht die Nutzlast der Instanz unveraendert hinaus.
+//! **The answer is passed through, not rebuilt.** The imkr plugin
+//! `plugins/ai-brain/start.sh` parses `--json` with `jq`. A second place that
+//! describes the same shape is a second place that can drift from it, so the
+//! instance's payload goes out unchanged.
 //!
-//! Gegenstueck zu `auftraege`, und bewusst anders benannt: Ein **Auftrag** ist
-//! etwas, das AI Brain diesem Rechner hingelegt hat; eine **Aufgabe** ist ein
-//! Eintrag aus der Projektliste, den sich jemand aussucht.
+//! Counterpart to `auftrag`, and named differently on purpose: an **Auftrag**
+//! (job) is something AI Brain has left for this machine; an **Aufgabe** (task)
+//! is an entry from the project list that someone picks.
 
 use serde::Deserialize;
 
@@ -15,31 +15,32 @@ use crate::config;
 use crate::mcp;
 
 #[derive(Debug, Deserialize)]
-struct Aufgabe {
+struct Task {
     id: u64,
-    titel: String,
-    #[serde(default)]
-    prioritaet: Option<String>,
+    #[serde(rename = "titel")]
+    title: String,
+    #[serde(default, rename = "prioritaet")]
+    priority: Option<String>,
     #[serde(default)]
     status: Option<String>,
-    #[serde(default)]
-    typ: Option<String>,
+    #[serde(default, rename = "typ")]
+    kind: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-struct Liste {
-    #[serde(default)]
-    projekt: Option<String>,
-    #[serde(default)]
-    aufgaben: Vec<Aufgabe>,
+struct TaskList {
+    #[serde(default, rename = "projekt")]
+    project: Option<String>,
+    #[serde(default, rename = "aufgaben")]
+    tasks: Vec<Task>,
 }
 
-/// Wie dringlich etwas aussieht, in einem Zeichen.
+/// How urgent something looks, in one mark.
 ///
-/// Kein Wort, weil die Liste in einer Auswahlmaske steht und jede Spalte
-/// Platz kostet.
-fn zeichen(prioritaet: Option<&str>) -> &'static str {
-    match prioritaet {
+/// Not a word, because the list sits in a picker and every column costs
+/// space.
+fn priority_mark(priority: Option<&str>) -> &'static str {
+    match priority {
         Some("critical") => "!!",
         Some("high") => "! ",
         Some("low") => "  ",
@@ -49,7 +50,7 @@ fn zeichen(prioritaet: Option<&str>) -> &'static str {
 
 /// `aufgaben [--projekt SLUG] [--json]`
 pub fn anzeigen(args: &[String]) -> Result<(), String> {
-    let projekt = args
+    let project = args
         .iter()
         .position(|a| a == "--projekt" || a == "--project")
         .and_then(|i| args.get(i + 1))
@@ -59,28 +60,28 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
 
-    let mut nutzlast = serde_json::json!({});
+    let mut payload = serde_json::json!({});
 
-    if let Some(p) = &projekt {
-        nutzlast["project"] = serde_json::json!(p);
+    if let Some(p) = &project {
+        payload["project"] = serde_json::json!(p);
     }
 
-    let roh = mcp::call_tool(&connection, &token, "list-tasks-bundle-tool", nutzlast)?;
+    let raw = mcp::call_tool(&connection, &token, "list-tasks-bundle-tool", payload)?;
 
     if args.iter().any(|a| a == "--json") {
         println!(
             "{}",
-            serde_json::to_string(&roh).map_err(|e| format!("{e}"))?
+            serde_json::to_string(&raw).map_err(|e| format!("{e}"))?
         );
 
         return Ok(());
     }
 
-    let liste: Liste = serde_json::from_value(roh)
+    let list: TaskList = serde_json::from_value(raw)
         .map_err(|e| format!("Cannot read the answer of list-tasks-bundle-tool: {e}"))?;
 
-    if liste.aufgaben.is_empty() {
-        match &liste.projekt {
+    if list.tasks.is_empty() {
+        match &list.project {
             Some(p) => println!("No open tasks in {p}."),
             None => println!("No open tasks."),
         }
@@ -88,21 +89,21 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
-    match &liste.projekt {
-        Some(p) => println!("{} open task(s) in {p}:", liste.aufgaben.len()),
-        None => println!("{} open task(s), across projects:", liste.aufgaben.len()),
+    match &list.project {
+        Some(p) => println!("{} open task(s) in {p}:", list.tasks.len()),
+        None => println!("{} open task(s), across projects:", list.tasks.len()),
     }
 
     println!();
 
-    for a in &liste.aufgaben {
+    for t in &list.tasks {
         println!(
             "  {} #{:<6} {:<12} {:<12} {}",
-            zeichen(a.prioritaet.as_deref()),
-            a.id,
-            a.status.as_deref().unwrap_or("—"),
-            a.typ.as_deref().unwrap_or("—"),
-            a.titel
+            priority_mark(t.priority.as_deref()),
+            t.id,
+            t.status.as_deref().unwrap_or("—"),
+            t.kind.as_deref().unwrap_or("—"),
+            t.title
         );
     }
 
@@ -114,12 +115,11 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::zeichen;
+    use super::priority_mark;
 
     #[test]
-    fn zeichen_sind_gleich_breit() {
-        // Eine Auswahlliste, deren Spalten verrutschen, liest sich schlechter
-        // als eine ohne Kennzeichnung.
+    fn marks_have_equal_width() {
+        // A picker whose columns shift reads worse than one without marks.
         for p in [
             Some("critical"),
             Some("high"),
@@ -127,11 +127,10 @@ mod tests {
             Some("low"),
             None,
         ] {
-            // chars(), nicht len(): `·` ist mehrbytig, und fuer die Spalte
-            // zaehlen Zeichen, nicht Bytes. Genau diese Verwechslung hat der
-            // Test beim ersten Lauf gefunden.
+            // chars(), not len(): `·` is multi-byte, and the column counts
+            // characters, not bytes.
             assert_eq!(
-                zeichen(p).chars().count(),
+                priority_mark(p).chars().count(),
                 2,
                 "priority {p:?} breaks the column"
             );
@@ -139,7 +138,10 @@ mod tests {
     }
 
     #[test]
-    fn unbekannte_prioritaet_faellt_nicht_durch() {
-        assert_eq!(zeichen(Some("erfunden")), zeichen(Some("medium")));
+    fn unknown_priority_falls_back_to_medium() {
+        assert_eq!(
+            priority_mark(Some("made-up")),
+            priority_mark(Some("medium"))
+        );
     }
 }

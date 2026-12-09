@@ -1,42 +1,41 @@
-//! Die Live-Leitung zu AI Brain.
+//! The live relay to AI Brain.
 //!
-//! **Was sie tut.** Der Rechner baut AUSGEHEND eine WebSocket-Verbindung zu
-//! Reverb auf, hört auf seinem eigenen Eingabe-Kanal und reicht ein imkr-Pane
-//! durch: was das Pane zeigt, geht als gebündelte Ausgabe per POST an AI
-//! Brain, was im Browser getippt wird, kommt als `geraet.eingabe` zurück.
-//! Brain ruft auf dem Rechner nie etwas auf — dieselbe Vertrauensrichtung wie
-//! bei den Aufträgen, und nur so geht es auch hinter NAT.
+//! **What it does.** The machine opens an OUTGOING WebSocket connection to
+//! Reverb, listens on its own input channel and passes an imkr pane through:
+//! what the pane shows goes to AI Brain as bundled output via POST, what is
+//! typed in the browser comes back as `geraet.eingabe`. Brain never calls
+//! anything on the machine (the same direction of trust as for jobs), and only
+//! that way does it work behind NAT.
 //!
 //! ```text
 //! imkr tap PANE --max 40000            Brain (/api/v1/geraete/…)        Reverb
-//!   screen/out/gap/exit  ──▶ Bündler ──▶ POST ausgabe  ──▶ Broadcast ──▶ Browser
+//!   screen/out/gap/exit  ──▶ bundler ──▶ POST ausgabe  ──▶ broadcast ──▶ browser
 //!   stdin {"input"|"screen"} ◀─────────────────────────── geraet.eingabe ◀─┘
 //! ```
 //!
-//! ## Der Schalter ist lokal, Standard AUS, und läuft ab
+//! ## The switch is local, OFF by default, and expires
 //!
-//! Ohne gültigen Schalter wird nicht einmal der Kanal erfragt. Der Schalter
-//! ist eine Datei mit einem Ablauf (`leitung.json`, `{"bis": <unix>}`); fehlt
-//! sie, ist sie unlesbar, abgelaufen oder liegt ihr Ablauf weiter als die
-//! Höchstdauer in der Zukunft, gilt AUS. Dieselbe Haltung wie bei den Rechten
-//! in `rechner.rs`: was nicht ausdrücklich erlaubt ist, ist es nicht.
+//! Without a valid switch not even the channel is requested. The switch is a
+//! file with an expiry (`leitung.json`, `{"bis": <unix>}`); if it is missing,
+//! unreadable, expired, or its expiry lies further ahead than the maximum
+//! duration, it counts as OFF. The same stance as for permissions in
+//! `rechner.rs`: what is not explicitly allowed is not allowed.
 //!
-//! Die Leitung prüft den Schalter laufend (bei jedem Lesetakt, 100 ms) und legt **selbst** auf, wenn er
-//! fällt. Ein Ablauf, den nur die Gegenseite durchsetzt, ist keiner — fällt
-//! die Gegenseite aus, bliebe das Terminal offen.
+//! The relay checks the switch continuously (every read tick, 100 ms) and
+//! hangs up **by itself** when it drops. An expiry enforced only by the other
+//! side is none: if the other side fails, the terminal would stay open.
 //!
-//! ## Was die Leitung bewusst NICHT tut
+//! ## What the relay deliberately does NOT do
 //!
-//! * **Keine fremden Rechner.** Ein Pane heisst `sitzung/nummer`. Eine Adresse
-//!   mit Rechnernamen (`server:api/1`) würde imkr über diesen Rechner hinaus
-//!   weiterreichen — der Besitz dieses Geräts ist aber keine Erlaubnis für
-//!   jenes. Solche Adressen werden abgelehnt.
-//! * **Keine Tastendrücke im Protokoll.** Auf diesem Konto werden auch
-//!   Passwörter getippt; ein Mitschnitt im Log wäre einer, den niemand
-//!   bestellt hat. Aus demselben Grund steht der Text eines Befehls nicht im
-//!   Log, nur sein Auftrag.
-//! * **Ein Pane je Gerät.** Kommt ein Ereignis für ein anderes Pane, wird das
-//!   alte beendet. Zwei gleichzeitige Taps sähe der Browser durcheinander.
+//! * **No other machines.** A pane is called `session/number`. An address with
+//!   a machine name (`server:api/1`) would make imkr reach beyond this machine,
+//!   and owning this device is no permission for that one. Such addresses are
+//!   refused.
+//! * **No keystrokes in the log.** Passwords are typed on this account too; a
+//!   recording in the log would be one nobody ordered. For the same reason a
+//!   command's text is not logged, only its job.
+//! * **One pane per device.** An event for another pane ends the old one. The
+//!   browser would see two simultaneous taps mixed up.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -54,39 +53,38 @@ use crate::imkr::{self, PaneZustand};
 use crate::mcp;
 use crate::pusher::{self, Verbindung};
 
-/// Was eine ganze Ausgabe-Nutzlast höchstens wiegen darf (`BLOCK_GRENZE_BYTES`
-/// in Brain). Darüber antwortet Brain mit 422.
-pub const GRENZE_BLOCK: usize = 60_000;
+/// The most a whole output payload may weigh (`BLOCK_GRENZE_BYTES` in Brain).
+/// Above that Brain answers 422.
+pub const BLOCK_LIMIT: usize = 60_000;
 
-/// So viele Rohbytes gehen höchstens in einen Block.
+/// At most this many raw bytes go into one block.
 ///
-/// Gewählt wird je Block die kürzere Form aus `text` und `b64`, also wiegt der
-/// kodierte Teil höchstens so viel wie base64: 40 000 · 4/3 ≈ 53 334 Bytes.
-/// Der Rest bis 60 000 ist Platz für Pane, seq und Größe. Ein Test hält die
-/// Rechnung fest.
-const ROH_BLOCK: usize = 40_000;
+/// Each block picks the shorter form of `text` and `b64`, so the encoded part
+/// weighs at most as much as base64: 40 000 · 4/3 ≈ 53 334 bytes. The rest up
+/// to 60 000 is room for pane, seq and size. A test pins the arithmetic.
+const RAW_BLOCK: usize = 40_000;
 
-/// Was `imkr tap` höchstens auf einmal liefert, bevor es eine Lücke meldet.
+/// The most `imkr tap` delivers at once before it reports a gap.
 const TAP_MAX: &str = "40000";
 
-/// Die Befehlsausgabe, die zurückgeht, höchstens.
-const GRENZE_ERGEBNIS: usize = 16 * 1024;
+/// The most command output that goes back.
+const RESULT_LIMIT: usize = 16 * 1024;
 
-/// Länger lässt sich die Leitung nicht auf einmal einschalten.
-const HOECHSTDAUER: i64 = 8 * 3600;
-const VORGABE_DAUER: i64 = 30 * 60;
+/// The relay cannot be switched on for longer than this at once.
+const MAX_DURATION: i64 = 8 * 3600;
+const DEFAULT_DURATION: i64 = 30 * 60;
 
-const FRIST_HTTP: Duration = Duration::from_secs(15);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// Ab dieser Grösse beginnt das Protokoll beim nächsten Start neu (das alte
-/// bleibt als `leitung.log.1`).
-const PROTOKOLL_GROESSE: u64 = 1024 * 1024;
+/// From this size on the log starts fresh at the next start (the old one stays
+/// as `leitung.log.1`).
+const LOG_ROTATE_SIZE: u64 = 1024 * 1024;
 
-/// Vorgabe und Obergrenze einer Befehlsfrist, wie bei `rechner-befehl`.
-const FRIST_BEFEHL_VORGABE: u64 = 60;
-const FRIST_BEFEHL_HOECHST: u64 = 600;
+/// Default and ceiling of a command timeout, as for `rechner-befehl`.
+const COMMAND_TIMEOUT_DEFAULT: u64 = 60;
+const COMMAND_TIMEOUT_MAX: u64 = 600;
 
-const HILFE: &str = "\
+const HELP: &str = "\
 Live relay to AI Brain: show and control an imkr pane in the browser.
 
 Usage:
@@ -111,342 +109,337 @@ but only panes on this machine.
 ";
 
 // ---------------------------------------------------------------------------
-// Der Schalter
+// The switch
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
-struct Schalter {
-    /// Von Hand eingeschaltet, bis zu diesem Zeitpunkt. 0 heisst: nicht.
-    #[serde(default)]
-    bis: i64,
-    /// Automatisch an, solange ein Channel diesen Rechner freigegeben hat.
-    /// Setzt und löscht ausschliesslich der Dienst, nach einer Auskunft von
-    /// AI Brain. Ohne Frist — die Bedingung ist die Freigabe.
+struct SwitchFile {
+    /// Switched on by hand, until this time. 0 means: not.
+    #[serde(rename = "bis", default)]
+    until: i64,
+    /// On automatically while a channel has granted this machine. Only the
+    /// service sets and clears it, after asking AI Brain. No expiry: the
+    /// condition is the grant.
     #[serde(default)]
     auto: bool,
-    /// Der Mensch hat abgeschaltet. Gilt bis zum nächsten Einschalten.
+    /// The human switched off. Holds until the next switch-on.
     #[serde(default)]
     veto: bool,
 }
 
-/// Warum die Leitung an oder aus ist.
+/// Why the relay is on or off.
 ///
-/// **Die Reihenfolge IST die Regel**, deshalb steht sie in einer einzigen
-/// reinen Funktion und nicht verteilt über drei `if`s an drei Stellen
-/// ({@see `schalter_stand`}).
+/// **The order IS the rule**, so it lives in one pure function and not spread
+/// over three `if`s in three places (see [`switch_state`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stand {
-    /// Niemand hat eingeschaltet.
-    Aus,
-    /// Der Mensch hat abgeschaltet — und das bleibt so, bis er wieder
-    /// einschaltet. Nicht bis zum nächsten Herzschlag.
+pub enum SwitchState {
+    /// Nobody switched on.
+    Off,
+    /// The human switched off, and it stays that way until they switch on
+    /// again. Not until the next heartbeat.
     Veto,
-    /// Von Hand, bis zu diesem Zeitpunkt (höchstens 8 h).
-    VonHand(i64),
-    /// Automatisch, weil eine Freigabe besteht.
-    Automatisch,
+    /// By hand, until this time (at most 8 h).
+    Manual(i64),
+    /// Automatic, because a grant exists.
+    Automatic,
 }
 
-impl Stand {
-    pub fn an(self) -> bool {
-        matches!(self, Stand::VonHand(_) | Stand::Automatisch)
+impl SwitchState {
+    pub fn is_on(self) -> bool {
+        matches!(self, SwitchState::Manual(_) | SwitchState::Automatic)
     }
 
-    /// Ein Wort für Mensch und Tray.
-    pub fn wort(self) -> &'static str {
+    /// One word for human and tray.
+    pub fn word(self) -> &'static str {
         match self {
-            Stand::Aus => "aus",
-            Stand::Veto => "abgeschaltet",
-            Stand::VonHand(_) => "von Hand",
-            Stand::Automatisch => "automatisch",
+            SwitchState::Off => "aus",
+            SwitchState::Veto => "abgeschaltet",
+            SwitchState::Manual(_) => "von Hand",
+            SwitchState::Automatic => "automatisch",
         }
     }
 }
 
-/// Die Vorrangregel, als eine Funktion.
+/// The precedence rule, as one function.
 ///
-/// | `veto` | `bis` gültig | `auto` | Ergebnis |
+/// | `veto` | `bis` valid | `auto` | result |
 /// |---|---|---|---|
-/// | ja | — | — | [`Stand::Veto`] — AUS |
-/// | nein | ja | — | [`Stand::VonHand`] — AN |
-/// | nein | nein | ja | [`Stand::Automatisch`] — AN |
-/// | nein | nein | nein | [`Stand::Aus`] |
+/// | yes | — | — | [`SwitchState::Veto`]: OFF |
+/// | no | yes | — | [`SwitchState::Manual`]: ON |
+/// | no | no | yes | [`SwitchState::Automatic`]: ON |
+/// | no | no | no | [`SwitchState::Off`] |
 ///
-/// **Das Veto steht ganz oben, und es hat keine Frist.** Geschrieben wird es
-/// von `leitung aus`, vom Häkchen „Live-Leitung" im Tray-Menü — und seit
-/// v0.6.1 wieder vom **Linksklick** auf das Symbol, der dasselbe tut
-/// wie das Häkchen. Von v0.5.0 bis v0.6.0 öffnete der Klick nur ein Menü.
-/// Wäre es nur ein gelöschtes `auto`, würde die nächste Auskunft von AI Brain
-/// es binnen einer Minute wieder setzen —
-/// ein Schalter, der sich selbst zurückstellt, ist kein Schalter. Und ein
-/// Veto mit Ablaufzeit ginge wieder an, wenn niemand hinsieht; wer wieder
-/// mitlesen lassen will, schaltet ein, und das ist ein Klick.
+/// **The veto comes first, and it has no expiry.** It is written by
+/// `leitung aus`, by the "Live relay" checkbox in the tray menu, and by a
+/// **left click** on the icon, which does the same as the checkbox. If it were
+/// only a cleared `auto`, the next answer from AI Brain would set it again
+/// within a minute; a switch that resets itself is no switch. And a veto with
+/// an expiry would come back on when nobody is looking; whoever wants to share
+/// again switches on, and that is one click.
 ///
-/// **Der Hand-Schalter behält seine Höchstdauer**, die automatische Leitung
-/// hat keine. Der Deckel existiert, weil niemand ans Ausschalten denkt — eine
-/// Bedingung, die jede Minute neu gelesen wird, tut das strikt besser, und sie
-/// hängt am Besitzer in AI Brains Maske statt an dem, der zuletzt am Rechner
-/// sass. Ein `bis` jenseits der Höchstdauer gilt als nicht gesetzt: Den hat
-/// niemand über `leitung an` geschrieben, und eine von Hand verlängerte Datei
-/// ist genau der Fall, gegen den der Deckel schützt.
+/// **The manual switch keeps its maximum duration**, the automatic relay has
+/// none. The cap exists because nobody remembers to switch off; a condition
+/// re-read every minute does that strictly better, and it hangs on the owner
+/// in AI Brain's form instead of on whoever last sat at the machine. A `bis`
+/// beyond the maximum counts as unset: nobody wrote it through `leitung an`,
+/// and a file extended by hand is exactly what the cap protects against.
 ///
-/// Rein, damit die Regel ohne Uhr und Dateisystem prüfbar ist — ein Test je
-/// Zeile der Tabelle.
-pub fn schalter_stand(roh: Option<&str>, jetzt: i64) -> Stand {
-    let Some(roh) = roh else {
-        return Stand::Aus;
+/// Pure, so the rule can be tested without clock and file system: one test
+/// per table row.
+pub fn switch_state(raw: Option<&str>, now: i64) -> SwitchState {
+    let Some(raw) = raw else {
+        return SwitchState::Off;
     };
 
-    // Unlesbar ist AUS, nicht AN: Eine halbe oder fremde Datei ist kein
-    // Einschaltbefehl.
-    let Ok(schalter) = serde_json::from_str::<Schalter>(roh) else {
-        return Stand::Aus;
+    // Unreadable is OFF, not ON: a half-written or foreign file is no
+    // switch-on command.
+    let Ok(switch) = serde_json::from_str::<SwitchFile>(raw) else {
+        return SwitchState::Off;
     };
 
-    if schalter.veto {
-        return Stand::Veto;
+    if switch.veto {
+        return SwitchState::Veto;
     }
 
-    if schalter.bis > jetzt && schalter.bis <= jetzt + HOECHSTDAUER {
-        return Stand::VonHand(schalter.bis);
+    if switch.until > now && switch.until <= now + MAX_DURATION {
+        return SwitchState::Manual(switch.until);
     }
 
-    if schalter.auto {
-        return Stand::Automatisch;
+    if switch.auto {
+        return SwitchState::Automatic;
     }
 
-    Stand::Aus
+    SwitchState::Off
 }
 
-fn ablage(name: &str) -> Result<PathBuf, String> {
+fn store_path(name: &str) -> Result<PathBuf, String> {
     Ok(config::config_dir()?.join(name))
 }
 
-fn schalter_roh() -> Option<String> {
-    ablage("leitung.json")
+fn switch_raw() -> Option<String> {
+    store_path("leitung.json")
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
 }
 
-fn stand_jetzt() -> Stand {
-    schalter_stand(schalter_roh().as_deref(), jetzt())
+fn state_now() -> SwitchState {
+    switch_state(switch_raw().as_deref(), now())
 }
 
-/// Bis wann der HAND-Schalter gilt. Die automatische Leitung hat kein „bis".
-fn schalter_lesen() -> Option<i64> {
-    match stand_jetzt() {
-        Stand::VonHand(bis) => Some(bis),
+/// Until when the MANUAL switch holds. The automatic relay has no "until".
+fn manual_until() -> Option<i64> {
+    match state_now() {
+        SwitchState::Manual(until) => Some(until),
         _ => None,
     }
 }
 
-fn schalter_gilt() -> bool {
-    stand_jetzt().an()
+fn switch_is_on() -> bool {
+    state_now().is_on()
 }
 
-/// Die Schalterdatei ändern, ohne die anderen Felder zu verlieren.
+/// Changes the switch file without losing the other fields.
 ///
-/// Lesen-Ändern-Schreiben und kein Neuschreiben: `an`, `aus` und der Dienst
-/// fassen je ein anderes Feld an. Wer die Datei überschreibt, löscht das Veto
-/// des Menschen oder die Auskunft des Dienstes mit — und zwar unbemerkt.
-fn schalter_aendern(f: impl FnOnce(&mut Schalter)) -> Result<Schalter, String> {
-    let mut schalter = schalter_roh()
-        .and_then(|roh| serde_json::from_str::<Schalter>(&roh).ok())
+/// Read-modify-write, not a rewrite: `an`, `aus` and the service each touch a
+/// different field. Overwriting the file would silently delete the human's
+/// veto or the service's answer.
+fn change_switch(f: impl FnOnce(&mut SwitchFile)) -> Result<SwitchFile, String> {
+    let mut switch = switch_raw()
+        .and_then(|raw| serde_json::from_str::<SwitchFile>(&raw).ok())
         .unwrap_or_default();
 
-    f(&mut schalter);
+    f(&mut switch);
 
-    let pfad = ablage("leitung.json")?;
+    let path = store_path("leitung.json")?;
 
-    if let Some(ordner) = pfad.parent() {
-        std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("Cannot create {}: {e}", ordner.display()))?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
     }
 
-    // Alle drei Felder immer schreiben, auch die leeren: Ein älterer Harness
-    // verlangt `bis` und käme mit einer Datei ohne es nicht zurecht — er läse
-    // sie als „unlesbar" und damit als AUS. Das ist der richtige Ausgang, aber
-    // nur, wenn er die Datei überhaupt lesen kann.
-    std::fs::write(&pfad, serde_json::to_string(&schalter).unwrap_or_default())
-        .map_err(|e| format!("Cannot write {}: {e}", pfad.display()))?;
+    // Always write all three fields, even empty ones: an older harness
+    // requires `bis` and could not cope with a file without it; it would read
+    // it as "unreadable" and so as OFF. That is the right outcome, but only if
+    // it can read the file at all.
+    std::fs::write(&path, serde_json::to_string(&switch).unwrap_or_default())
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
 
-    Ok(schalter)
+    Ok(switch)
 }
 
-/// Der Dienst sagt, ob eine Freigabe besteht. Er fasst `bis` und `veto` nicht an.
-fn auto_setzen(an: bool) {
-    if let Ok(roh) = schalter_roh().ok_or(()) {
-        // Nichts schreiben, wenn sich nichts ändert: Die Datei liegt im
-        // Konfigurationsordner, und eine Schreiboperation je Minute ist für
-        // eine Angabe, die sich selten ändert, nur Verschleiss.
-        if serde_json::from_str::<Schalter>(&roh).is_ok_and(|s| s.auto == an) {
+/// The service says whether a grant exists. It does not touch `bis` and `veto`.
+fn set_auto(on: bool) {
+    if let Ok(raw) = switch_raw().ok_or(()) {
+        // Write nothing if nothing changes: the file lives in the config
+        // directory, and one write per minute for a value that rarely changes
+        // is just wear.
+        if serde_json::from_str::<SwitchFile>(&raw).is_ok_and(|s| s.auto == on) {
             return;
         }
     }
 
-    if let Err(grund) = schalter_aendern(|s| s.auto = an) {
-        melden(&format!("Cannot write the switch: {grund}"));
+    if let Err(reason) = change_switch(|s| s.auto = on) {
+        log(&format!("Cannot write the switch: {reason}"));
     }
 }
 
-/// Liest eine Dauer: `90s`, `30m`, `2h`; eine blosse Zahl sind Minuten.
-pub fn dauer_lesen(text: &str) -> Result<i64, String> {
+/// Reads a duration: `90s`, `30m`, `2h`; a bare number is minutes.
+pub fn parse_duration(text: &str) -> Result<i64, String> {
     let text = text.trim();
-    let (zahl, faktor) = match text.chars().last() {
+    let (number, factor) = match text.chars().last() {
         Some('s') => (&text[..text.len() - 1], 1),
         Some('m') => (&text[..text.len() - 1], 60),
         Some('h') => (&text[..text.len() - 1], 3600),
         _ => (text, 60),
     };
 
-    let sekunden = zahl
+    let seconds = number
         .parse::<i64>()
         .ok()
         .filter(|z| *z > 0)
-        .map(|z| z * faktor)
+        .map(|z| z * factor)
         .ok_or_else(|| format!("“{text}” is not a duration (e.g. 30m, 2h, 90s)."))?;
 
-    if sekunden > HOECHSTDAUER {
+    if seconds > MAX_DURATION {
         return Err(format!(
             "At most {} hours at a time — switch it on again after that.",
-            HOECHSTDAUER / 3600
+            MAX_DURATION / 3600
         ));
     }
 
-    Ok(sekunden)
+    Ok(seconds)
 }
 
 // ---------------------------------------------------------------------------
-// Unterbefehle
+// Subcommands
 // ---------------------------------------------------------------------------
 
 pub fn verwalten(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("an") => an(&args[1..]),
-        Some("aus") => aus(),
+        Some("an") => switch_on(&args[1..]),
+        Some("aus") => switch_off(),
         Some("status") | None if args.get(1).map(String::as_str) == Some("--json") => {
             println!("{}", status_json()?);
             Ok(())
         }
         Some("status") | None => status(),
-        Some("laufen") => laufen(),
-        Some("dienst") => dienst(),
+        Some("laufen") => run(),
+        Some("dienst") => service(),
         Some("autostart") => autostart_ein(),
-        Some("kein-autostart") => autostart_aus(),
+        Some("kein-autostart") => autostart_off(),
         Some("--help" | "-h" | "help") => {
-            print!("{HILFE}");
+            print!("{HELP}");
             Ok(())
         }
-        Some(anders) => Err(format!("Unknown: relay {anders}\n\n{HILFE}")),
+        Some(other) => Err(format!("Unknown: relay {other}\n\n{HELP}")),
     }
 }
 
-fn an(args: &[String]) -> Result<(), String> {
-    let mut dauer = VORGABE_DAUER;
+fn switch_on(args: &[String]) -> Result<(), String> {
+    let mut duration = DEFAULT_DURATION;
     let mut i = 0;
 
     while i < args.len() {
         match args[i].as_str() {
             "--dauer" => {
-                let wert = args
+                let value = args
                     .get(i + 1)
                     .ok_or("--duration needs a value, e.g. 30m.")?;
-                dauer = dauer_lesen(wert)?;
+                duration = parse_duration(value)?;
                 i += 2;
             }
-            anders => return Err(format!("Unknown: {anders}\n\n{HILFE}")),
+            other => return Err(format!("Unknown: {other}\n\n{HELP}")),
         }
     }
 
-    // Vor dem Schalter: ohne Verbindung gäbe es nur einen Schalter, der an ist
-    // und nichts tut.
+    // Before the switch: without a connection there would only be a switch
+    // that is on and does nothing.
     config::load()?;
 
-    let bis = jetzt() + dauer;
+    let until = now() + duration;
 
-    // Das Veto nimmt das Einschalten zurück — genau dafür ist es da. „An" ist
-    // die Handlung, die ein „aus" aufhebt, und nur sie.
-    schalter_aendern(|s| {
-        s.bis = bis;
+    // The veto withdraws switching on; that is what it is for. "On" is the
+    // action that lifts an "off", and only it.
+    change_switch(|s| {
+        s.until = until;
         s.veto = false;
     })?;
 
-    if let Some(pid) = laufende_pid() {
+    if let Some(pid) = running_pid() {
         println!(
             "The relay is running already (process {pid}), now on until {} UTC.",
-            uhrzeit(bis)
+            clock_time(until)
         );
         return Ok(());
     }
 
-    let pid = abgekoppelt_starten()?;
+    let pid = spawn_detached()?;
 
-    println!("Relay on until {} UTC (process {pid}).", uhrzeit(bis));
-    println!("Log: {}", ablage("leitung.log")?.display());
+    println!("Relay on until {} UTC (process {pid}).", clock_time(until));
+    println!("Log: {}", store_path("leitung.log")?.display());
 
     Ok(())
 }
 
-/// Auflegen — und zwar BIS ZUM NÄCHSTEN EINSCHALTEN.
+/// Hang up, UNTIL THE NEXT SWITCH-ON.
 ///
-/// **Die Datei wird nicht gelöscht, sondern bekommt ein Veto.** Bis zum
-/// 27.10.2026 war Löschen richtig: Ohne Datei war die Leitung aus, Punkt.
-/// Seit es eine automatische Leitung gibt, wäre Löschen eine Falle —
-/// der Dienst fragt AI Brain, sieht die Freigabe, schreibt `auto` und wäre
-/// binnen einer Minute wieder da. Der Mensch hätte abgeschaltet und zugesehen,
-/// wie es von selbst angeht.
+/// **The file is not deleted but gets a veto.** Deleting used to be right:
+/// without a file the relay was off, full stop. Since there is an automatic
+/// relay, deleting would be a trap: the service asks AI Brain, sees the grant,
+/// writes `auto` and would be back within a minute. The human would have
+/// switched off and watched it come back on by itself.
 ///
-/// Das Veto hat deshalb keine Frist, und `leitung an` ist das Einzige, was es
-/// aufhebt. Siehe die Tabelle an {@see `schalter_stand`}.
-/// ## Warum hier nicht mehr blind beendet wird
+/// So the veto has no expiry, and `leitung an` is the only thing that lifts
+/// it. See the table at [`switch_state`].
 ///
-/// Bis v0.5.0 wartete diese Funktion acht Sekunden darauf, dass der Prozess
-/// hinter `leitung.pid` **endet**, und schickte ihm danach SIGTERM. Das war
-/// richtig, solange dieser Prozess eine einzelne Leitung war: Fällt der
-/// Schalter, legt sie auf und ist fertig.
+/// ## Why this no longer kills blindly
 ///
-/// Seit es die automatische Leitung gibt, hält aber der **Dienst** die PID-Datei, und zwar für seine ganze
-/// Lebenszeit — absichtlich, damit `leitung an` keinen zweiten Prozess daneben
-/// startet (siehe {@link dienst}). Er beendet sich auf ein Veto nicht, sondern
-/// legt auf und wartet. Nach acht Sekunden wurde also genau der Dienst
-/// erschossen, den der Nutzer beim Anmelden gestartet hatte:
+/// This function used to wait eight seconds for the process behind
+/// `leitung.pid` to **end**, and then sent it SIGTERM. That was right while the
+/// process was a single relay: when the switch drops, it hangs up and is done.
+///
+/// Since the automatic relay exists, the **service** holds the PID file for
+/// its whole lifetime, on purpose, so `leitung an` does not start a second
+/// process next to it (see [`service`]). It does not exit on a veto, it hangs
+/// up and waits. So after eight seconds exactly the service the user had
+/// started at login got shot:
 ///
 /// ```text
-/// Leitung ist aus (Prozess 3444922 reagierte nicht und wurde beendet).
+/// The relay is off (process 3444922 did not respond and was stopped).
 /// ```
 ///
-/// Danach lief bis zur nächsten Anmeldung kein Dienst mehr, und der Autostart
-/// war für diese Sitzung wirkungslos. Das Veto „hielt" nur noch deshalb, weil
-/// niemand mehr da war, der es hätte brechen können.
+/// After that no service ran until the next login, and autostart had no
+/// effect for that session. The veto only "held" because nobody was left who
+/// could have broken it.
 ///
-/// **Gefragt wird deshalb nicht mehr „wer bist du", sondern „steht noch eine
-/// Verbindung".** Das ist eine Messung und keine Annahme über die Rolle: Die
-/// Zustandsdatei sagt, was der Halter gerade tut. Ist dort keine Verbindung
-/// offen, gibt es nichts aufzulegen — dann endet dieser Befehl, und der Halter
-/// lebt weiter.
+/// **So the question is no longer "who are you" but "is a connection still
+/// up".** That is a measurement, not an assumption about the role: the state
+/// file says what the holder is doing right now. If no connection is open
+/// there, there is nothing to hang up; this command ends and the holder lives
+/// on.
 ///
-/// Der Kill bleibt als letzter Ausweg für den Fall, auf den er immer gemünzt
-/// war: Eine Verbindung steht, und der Halter reagiert nicht. Ohne
-/// Zustandsdatei gilt derselbe Weg wie früher — über einen Halter, der nichts
-/// über sich sagt, wissen wir nichts, und eine offene Leitung, die
-/// „wahrscheinlich schon zu ist", wäre die falsche Vermutung.
-fn aus() -> Result<(), String> {
-    schalter_aendern(|s| {
-        s.bis = 0;
+/// The kill stays as a last resort for the case it was always meant for: a
+/// connection is up and the holder does not respond. Without a state file the
+/// old way applies: about a holder that says nothing about itself we know
+/// nothing, and assuming an open relay is "probably closed already" would be
+/// the wrong guess.
+fn switch_off() -> Result<(), String> {
+    change_switch(|s| {
+        s.until = 0;
         s.veto = true;
     })?;
 
-    let Some(pid) = laufende_pid() else {
+    let Some(pid) = running_pid() else {
         println!("The relay is off — and stays off until you switch it on.");
         return Ok(());
     };
 
-    let lage = lage_aus_datei();
+    let relay_state = relay_state_from_file();
 
-    // Niemand hat eine Verbindung offen: der Normalfall auf einem Rechner mit
-    // Dienst und ohne Freigabe. Nichts zu beenden, nichts zu warten.
-    if let Some(l) = &lage {
-        if !lage_offen(&l.stand) {
+    // Nobody has a connection open: the normal case on a machine with a
+    // service and no grant. Nothing to end, nothing to wait for.
+    if let Some(l) = &relay_state {
+        if !connection_open(&l.state) {
             println!("The relay is off — and stays off until you switch it on.");
             println!("There was no connection; process {pid} keeps running.");
 
@@ -454,21 +447,23 @@ fn aus() -> Result<(), String> {
         }
     }
 
-    // Erst die Leitung selbst auflegen lassen: sie sieht den Schalter binnen
-    // einer Sekunde fallen, beendet den Tap und schickt den Endemarker. Ein
-    // Kill schnitte das ab, und der Browser sähe ein Terminal, das einfriert.
-    let beginn = Instant::now();
+    // Let the relay hang up by itself first: it sees the switch drop within a
+    // second, ends the tap and sends the end marker. A kill would cut that
+    // off, and the browser would see a terminal that freezes.
+    let start = Instant::now();
 
-    while beginn.elapsed() < Duration::from_secs(8) {
-        if !prozess_lebt(pid) {
+    while start.elapsed() < Duration::from_secs(8) {
+        if !relay_alive(pid) {
             println!("The relay is off, connection ended — and stays off until you switch it on.");
             return Ok(());
         }
 
-        // Aufgelegt, aber noch da: der Dienst. Das ist das gewünschte
-        // Ergebnis und nicht die Ausnahme — er nimmt ein späteres
-        // `leitung an` ohne neue Anmeldung an.
-        if lage.is_some() && lage_aus_datei().is_some_and(|l| !lage_offen(&l.stand)) {
+        // Hung up but still there: the service. That is the wanted outcome,
+        // not the exception; it accepts a later `leitung an` without a new
+        // login.
+        if relay_state.is_some()
+            && relay_state_from_file().is_some_and(|l| !connection_open(&l.state))
+        {
             println!("The relay is off, hung up — and stays off until you switch it on.");
             println!("Process {pid} keeps running and will accept a later “on”.");
 
@@ -478,363 +473,366 @@ fn aus() -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(200));
     }
 
-    signal_beenden(pid);
-    let _ = std::fs::remove_file(ablage("leitung.pid")?);
+    terminate(pid);
+    let _ = std::fs::remove_file(store_path("leitung.pid")?);
 
     println!("The relay is off (process {pid} did not respond and was stopped).");
 
     Ok(())
 }
 
-/// Steht hinter diesem Stand noch eine Verbindung, die aufzulegen wäre?
+/// Is there still a connection behind this state that should be hung up?
 ///
-/// `getrennt` zählt mit: Das heisst „die Verbindung ist weg, ich versuche es
-/// wieder" — ein Halter in diesem Zustand baut gleich wieder auf, und genau
-/// das soll ein Veto verhindern. `wartet` und `abgeschaltet` sind dagegen die
-/// Stände des Dienstes ohne Leitung, `aufgelegt` ist das endgültige Ende.
+/// `getrennt` counts: it means "the connection is gone, I am retrying"; a
+/// holder in this state reconnects right away, and that is exactly what a
+/// veto must prevent. `wartet` and `abgeschaltet` are the service's states
+/// without a relay, `aufgelegt` is the final end.
 ///
-/// Rein, damit die Liste ohne Prozess und Datei prüfbar ist.
-fn lage_offen(stand: &str) -> bool {
-    matches!(stand, "verbindet" | "verbunden" | "getrennt")
+/// Pure, so the list can be tested without process and file.
+fn connection_open(state: &str) -> bool {
+    matches!(state, "verbindet" | "verbunden" | "getrennt")
 }
 
-/// Die Zustandsdatei lesen, ohne sie zu bewerten.
+/// Reads the state file without judging it.
 ///
-/// `None` heisst „keine oder keine lesbare Datei" — und das ist etwas anderes
-/// als „keine Verbindung offen". Siehe {@link aus}: Ohne Auskunft bleibt es
-/// beim alten, vorsichtigen Weg.
-fn lage_aus_datei() -> Option<Lage> {
-    let roh = std::fs::read_to_string(ablage(ZUSTAND_DATEI).ok()?).ok()?;
+/// `None` means "no file or no readable file", which is different from "no
+/// connection open". See [`switch_off`]: without information the old, careful way
+/// applies.
+fn relay_state_from_file() -> Option<RelayState> {
+    let raw = std::fs::read_to_string(store_path(STATE_FILE).ok()?).ok()?;
 
-    serde_json::from_str::<Lage>(&roh).ok()
+    serde_json::from_str::<RelayState>(&raw).ok()
 }
 
 fn status() -> Result<(), String> {
-    // Zuerst die Verbindung, dann die Leitung: Wer „Schalter: aus" liest,
-    // soll nicht glauben, der Rechner haenge an keiner Instanz.
-    match verbindung_zeigen() {
-        Some(v) => println!("Connection: {} ({})", v.instanz, v.geraet),
+    // The connection first, then the relay: whoever reads "switch: off"
+    // should not think the machine is attached to no instance.
+    match connection_summary() {
+        Some(v) => println!("Connection: {} ({})", v.instance, v.device),
         None => println!("Connection: not connected — `ai-brain-harness connect`"),
     }
 
-    match stand_jetzt() {
-        Stand::VonHand(bis) => println!("Switch    : on by hand, until {} UTC", uhrzeit(bis)),
-        Stand::Automatisch => {
+    match state_now() {
+        SwitchState::Manual(until) => {
+            println!("Switch    : on by hand, until {} UTC", clock_time(until));
+        }
+        SwitchState::Automatic => {
             println!("Switch    : on automatically (a channel has granted this machine)");
         }
-        Stand::Veto => println!("Switch    : off — switched off until you switch it on again"),
-        Stand::Aus => println!("Switch    : off"),
+        SwitchState::Veto => {
+            println!("Switch    : off — switched off until you switch it on again");
+        }
+        SwitchState::Off => println!("Switch    : off"),
     }
 
-    match laufende_pid() {
+    match running_pid() {
         Some(pid) => println!("Process   : running ({pid})"),
-        None if schalter_gilt() => {
+        None if switch_is_on() => {
             println!("Process   : not running — switch on, but hung up; reason in the log");
         }
         None => println!("Process   : not running"),
     }
 
-    println!("Log       : {}", ablage("leitung.log")?.display());
+    println!("Log       : {}", store_path("leitung.log")?.display());
 
     Ok(())
 }
 
-/// Dasselbe wie `status`, für Programme — der Tray liest es.
+/// The same as `status`, for programs; the tray reads it.
 ///
-/// `lage` stammt aus `leitung-zustand.json` und gilt nur, solange der Prozess
-/// lebt — oder wenn er endgültig aufgelegt hat, damit der Grund sichtbar
-/// bleibt. Was ein abgestürzter Prozess zurückliess, zählt nicht.
+/// `lage` comes from `leitung-zustand.json` and only counts while the process
+/// lives, or when it hung up for good, so the reason stays visible. What a
+/// crashed process left behind does not count.
 fn status_json() -> Result<String, String> {
-    let prozess = laufende_pid();
-    let lage = lage_aus_datei().filter(|l| lage_gilt(l, prozess.is_some()));
+    let process = running_pid();
+    let relay_state = relay_state_from_file().filter(|l| state_counts(l, process.is_some()));
 
-    let stand = stand_jetzt();
+    let state = state_now();
 
     Ok(serde_json::json!({
-        // `an` bleibt die Frage „steht der Schalter auf an" und umfasst jetzt
-        // auch die automatische Leitung. Ein aelterer Tray zeigt damit das
-        // Richtige, ohne etwas von `grund` zu wissen.
-        "an": stand.an(),
-        // Nur der HAND-Schalter hat ein „bis". Die automatische Leitung hat
-        // eine Bedingung, und eine erfundene Ablaufzeit daneben waere eine
-        // Zahl, auf die sich niemand verlassen koennte.
-        "bis": schalter_lesen(),
-        // Additiv: `aus`, `abgeschaltet`, `von Hand` oder `automatisch`.
-        // Ein Schalter, der von allein angeht, braucht ein Wort dazu.
-        "grund": stand.wort(),
-        "prozess": prozess,
-        "lage": lage,
-        "protokoll": ablage("leitung.log")?,
-        // Additiv: Ein aelterer Tray liest das Feld nicht und bleibt heil, ein
-        // neuerer sieht an `null`, dass dieser Rechner keinen Zugang hat.
-        "verbindung": verbindung_zeigen(),
+        // `an` stays the question "is the switch on" and now includes the
+        // automatic relay too. An older tray shows the right thing without
+        // knowing about `grund`.
+        "an": state.is_on(),
+        // Only the MANUAL switch has a "bis". The automatic relay has a
+        // condition, and an invented expiry next to it would be a number
+        // nobody could rely on.
+        "bis": manual_until(),
+        // Additive: `aus`, `abgeschaltet`, `von Hand` or `automatisch`. A
+        // switch that turns on by itself needs a word for it.
+        "grund": state.word(),
+        "prozess": process,
+        "lage": relay_state,
+        "protokoll": store_path("leitung.log")?,
+        // Additive: an older tray does not read the field and stays intact, a
+        // newer one sees from `null` that this machine has no access.
+        "verbindung": connection_summary(),
     })
     .to_string())
 }
 
-/// Was `status` ueber die Leitung in seine Antwort nimmt.
+/// What `status` takes into its answer about the relay.
 ///
-/// Dieselben Werte wie `leitung status --json`, nur ohne Protokollpfad und
-/// ohne Verbindung — die stehen in `status` schon daneben. Eigener Typ statt
-/// `serde_json::json!`, damit die Felder an einer Stelle benannt sind.
+/// The same values as `leitung status --json`, only without log path and
+/// connection; `status` shows those next to it already. Its own type instead
+/// of `serde_json::json!` so the fields are named in one place.
 #[derive(Serialize)]
-pub struct LeitungKurz {
-    pub an: bool,
-    pub grund: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bis: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub prozess: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub lage: Option<Lage>,
+pub struct RelaySummary {
+    #[serde(rename = "an")]
+    pub on: bool,
+    #[serde(rename = "grund")]
+    pub reason: &'static str,
+    #[serde(rename = "bis", skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+    #[serde(rename = "prozess", skip_serializing_if = "Option::is_none")]
+    pub process: Option<u32>,
+    #[serde(rename = "lage", skip_serializing_if = "Option::is_none")]
+    pub relay_state: Option<RelayState>,
 }
 
-/// Der Stand der Leitung, ohne eine einzige Anfrage an die Instanz.
+/// The relay's state, without a single request to the instance.
 ///
-/// Alles hier kommt aus Dateien dieses Rechners. Wer das aendert, macht
-/// `status` teuer — und `status` wird im 30-Sekunden-Takt gelesen.
-pub fn kurzstand() -> LeitungKurz {
-    let prozess = laufende_pid();
-    let stand = stand_jetzt();
+/// Everything here comes from files on this machine. Changing that makes
+/// `status` expensive, and `status` is read every 30 seconds.
+pub fn summary() -> RelaySummary {
+    let process = running_pid();
+    let state = state_now();
 
-    LeitungKurz {
-        an: stand.an(),
-        grund: stand.wort(),
-        bis: schalter_lesen(),
-        prozess,
-        lage: lage_aus_datei().filter(|l| lage_gilt(l, prozess.is_some())),
+    RelaySummary {
+        on: state.is_on(),
+        reason: state.word(),
+        until: manual_until(),
+        process,
+        relay_state: relay_state_from_file().filter(|l| state_counts(l, process.is_some())),
     }
 }
 
-/// Antwortet die Instanz diesem Geraetezugang gerade?
+/// Does the instance answer this device access right now?
 ///
-/// Drei Antworten, keine zwei: Ein Zugang, den die Instanz abweist, ist etwas
-/// anderes als eine Instanz, die nicht antwortet. Wer beides als „nicht
-/// verbunden" anzeigt, schickt den Leser in die falsche Richtung.
-pub enum Erreichbar {
-    /// Die Instanz hat auf einen angemeldeten Aufruf geantwortet.
-    Ja,
-    /// Die Instanz ist da und sagt nein — Zugang entzogen oder gesperrt.
-    Abgemeldet(String),
-    /// Kein Netz, Zeitueberschreitung, Proxy, Neustart.
-    Nicht(String),
+/// Three answers, not two: an access the instance refuses is something else
+/// than an instance that does not answer. Showing both as "not connected"
+/// sends the reader the wrong way.
+pub enum Reachability {
+    /// The instance answered an authenticated call.
+    Yes,
+    /// The instance is there and says no: access revoked or blocked.
+    SignedOut(String),
+    /// No network, timeout, proxy, restart.
+    Unreachable(String),
 }
 
-/// Ein kurzer angemeldeter Aufruf gegen die Instanz — nichts weiter.
+/// One short authenticated call to the instance, nothing more.
 ///
-/// `GET geraete/ich` ist die billigste angemeldete Auskunft, die es gibt: Die
-/// Leitung fragt sie ohnehin alle fuenf Minuten, und sie antwortet mit dem
-/// eigenen Geraetedatensatz statt mit einer Liste.
+/// `GET geraete/ich` is the cheapest authenticated answer there is: the relay
+/// asks it every five minutes anyway, and it answers with the own device
+/// record instead of a list.
 ///
-/// **Das Token kommt aus der Ablage, es wird keines nebenbei erneuert.** Ein
-/// Abholer, der alle 30 Sekunden ein Token praegt, kostet die Instanz 120
-/// Praegungen pro Stunde zu je einer halben Sekunde. `access_token`
-/// legt es deshalb mit seiner ganzen Laufzeit ab; geprägt wird höchstens
-/// einmal je Stunde, und nur dann, wenn ohnehin keines gilt.
+/// **The token comes from the store; none is refreshed on the side.** A
+/// fetcher minting a token every 30 seconds costs the instance 120 mints per
+/// hour at half a second each. So `access_token` stores it with its full
+/// lifetime; it is minted at most once an hour, and only when none is valid.
 ///
-/// **Nicht ueber `anfrage_frist`.** Das wuerde bei 401 verwerfen und neu
-/// praegen — richtig fuer einen Befehl, der etwas erledigen soll, falsch fuer
-/// eine Messung: Sie soll sagen, was ist, nicht nachhelfen. Und ein `Sonst`
-/// mit dem Satz darin liesse „abgemeldet" nicht von „nicht erreichbar"
-/// unterscheiden.
-pub fn erreichbarkeit(c: &Connection, frist: Duration) -> Erreichbar {
+/// **Not through `request_with_timeout`.** That would discard and re-mint on 401:
+/// right for a command that should get something done, wrong for a
+/// measurement, which should say what is and not help along. And a `TokenFehler::Sonst`
+/// with the sentence in it could not tell "signed out" from "not reachable".
+pub fn reachability(c: &Connection, timeout: Duration) -> Reachability {
     let token = match mcp::access_token_typisiert(c) {
         Ok(t) => t,
-        Err(mcp::TokenFehler::Abgewiesen(m)) => return Erreichbar::Abgemeldet(m),
-        Err(mcp::TokenFehler::Sonst(m)) => return Erreichbar::Nicht(m),
+        Err(mcp::TokenFehler::Abgewiesen(m)) => return Reachability::SignedOut(m),
+        Err(mcp::TokenFehler::Sonst(m)) => return Reachability::Unreachable(m),
     };
 
     match ureq::get(&api_url(c, "geraete/ich"))
-        .timeout(frist)
+        .timeout(timeout)
         .set("Accept", "application/json")
         .set("Authorization", &format!("Bearer {token}"))
         .call()
     {
-        Ok(_) => Erreichbar::Ja,
-        // 401 heisst hier: das Token aus der Ablage gilt nicht mehr. Es fliegt
-        // weg, damit der naechste Aufruf nicht dasselbe tote Token nimmt —
-        // aber es wird nicht an dieser Stelle ersetzt.
+        Ok(_) => Reachability::Yes,
+        // 401 here means the stored token is no longer valid. It is dropped so
+        // the next call does not take the same dead token, but it is not
+        // replaced here.
         Err(ureq::Error::Status(401, _)) => {
             mcp::token_verwerfen();
-            Erreichbar::Abgemeldet("The instance refused the login (401).".to_string())
+            Reachability::SignedOut("The instance refused the login (401).".to_string())
         }
-        Err(ureq::Error::Status(403, a)) => Erreichbar::Abgemeldet(grund(a)),
+        Err(ureq::Error::Status(403, a)) => Reachability::SignedOut(reason(a)),
         Err(ureq::Error::Status(code, a)) => {
-            Erreichbar::Nicht(format!("geraete/ich: {code} {}", grund(a)))
+            Reachability::Unreachable(format!("geraete/ich: {code} {}", reason(a)))
         }
-        Err(e) => Erreichbar::Nicht(format!("geraete/ich: {e}")),
+        Err(e) => Reachability::Unreachable(format!("geraete/ich: {e}")),
     }
 }
 
-fn lage_gilt(lage: &Lage, prozess_lebt: bool) -> bool {
-    prozess_lebt || lage.stand == "aufgelegt"
+fn state_counts(relay_state: &RelayState, relay_alive: bool) -> bool {
+    relay_alive || relay_state.state == "aufgelegt"
 }
 
-/// Was der Tray ueber die Verbindung wissen muss — und nichts darueber hinaus.
+/// What the tray needs to know about the connection, and nothing beyond.
 ///
-/// Weder Client-Secret noch Token-Endpunkt: Das hier wandert in ein Menue,
-/// das jeder sieht, der am Rechner sitzt.
+/// Neither client secret nor token endpoint: this ends up in a menu that
+/// anyone sitting at the machine can see.
 #[derive(Serialize)]
-pub struct VerbindungKurz {
-    pub instanz: String,
-    pub geraet: String,
-    pub basis: String,
+pub struct ConnectionSummary {
+    #[serde(rename = "instanz")]
+    pub instance: String,
+    #[serde(rename = "geraet")]
+    pub device: String,
+    #[serde(rename = "basis")]
+    pub base: String,
 }
 
-/// Die hinterlegte Verbindung — oder `None`, wenn dieser Rechner keine hat.
+/// The stored connection, or `None` if this machine has none.
 ///
-/// ## Das ist der Zugang, nicht die Erreichbarkeit (Stand 27.10.2026)
+/// ## This is the access, not the reachability
 ///
-/// „Verbunden" heisst hier: Es liegt ein Geraetezugang zu einer Instanz vor.
-/// Ob die Instanz in dieser Sekunde antwortet, steht hier NICHT — und das ist
-/// Absicht: Der Tray liest diesen Status alle zwei Sekunden, und eine
-/// HTTP-Anfrage in diesem Takt waere eine Dauerlast auf Brain fuer eine
-/// Auskunft, die niemand so oft braucht.
+/// "Connected" here means: there is a device access to an instance. Whether
+/// the instance answers this second is NOT here, on purpose: the tray reads
+/// this status every two seconds, and an HTTP request at that rate would be
+/// constant load on Brain for an answer nobody needs that often.
 ///
-/// Die Erreichbarkeit sagt die Leitung selbst, solange sie laeuft: `lage`
-/// steht dann auf `verbunden` bzw. nennt den Grund. Deshalb zeigt der Tray
-/// beides nebeneinander statt einer Zahl, die beides vermischt.
+/// The relay itself reports reachability while it runs: `lage` then says
+/// `verbunden` or names the reason. So the tray shows both side by side
+/// instead of one number mixing them.
 ///
-/// **Wer das „vereinheitlichen" will, lese erst den Takt.** Seit dem 29.10.2026
-/// gibt es die echte Messung — in `ai-brain-harness status [--json]`, siehe
-/// {@link `crate::stand`} und {@link erreichbarkeit}. Sie steht dort und nicht
-/// hier, weil `status` alle **30** Sekunden gelesen wird (imkr-Plugin) und
-/// dieser Befehl alle **zwei** (Tray). Dieselbe Anfrage im Zwei-Sekunden-Takt
-/// waere das Fuenfzehnfache an Last fuer eine Auskunft, die sich nicht so
-/// schnell aendert.
-fn verbindung_zeigen() -> Option<VerbindungKurz> {
+/// **Whoever wants to "unify" this, read the interval first.** The real
+/// measurement lives in `ai-brain-harness status [--json]`, see
+/// [`crate::stand`] and [`reachability`]. It is there and not here because
+/// `status` is read every **30** seconds (imkr plugin) and this command every
+/// **two** (tray). The same request every two seconds would be fifteen times
+/// the load for an answer that does not change that fast.
+fn connection_summary() -> Option<ConnectionSummary> {
     let c = config::load().ok()?;
-    let geraet = geraet_name(&c);
+    let device = access_name(&c);
 
-    Some(VerbindungKurz {
-        instanz: c.instance_name,
-        geraet,
-        basis: c.base_url,
+    Some(ConnectionSummary {
+        instance: c.instance_name,
+        device,
+        base: c.base_url,
     })
 }
 
 // ---------------------------------------------------------------------------
-// Wie dieser Geraetezugang heisst
+// What this device access is called
 // ---------------------------------------------------------------------------
 
-/// Wo der Name liegt, den AI Brain fuer diesen Zugang fuehrt.
-const GERAET_DATEI: &str = "geraet.json";
+/// Where the name AI Brain keeps for this access is stored.
+const DEVICE_FILE: &str = "geraet.json";
 
-/// Wie lange eine Abschrift gilt, bevor neu gefragt wird.
+/// How long a copy holds before asking again.
 ///
-/// Sechs Stunden: Ein Umbenennen ist selten, und der Name steht in einem
-/// Menue, nicht in einer Abrechnung. Haeufiger zu fragen waere Last ohne
-/// Gegenwert, seltener waere eine Anzeige, die einen halben Tag luegt.
-const GERAET_FRIST: i64 = 6 * 3600;
+/// Six hours: renaming is rare, and the name shows in a menu, not on an
+/// invoice. Asking more often would be load without value, less often a
+/// display that lies for half a day.
+const DEVICE_NAME_TTL: i64 = 6 * 3600;
 
-/// Die Frist fuer genau diese Frage — kurz, siehe `anfrage_frist`.
-const GERAET_HTTP: Duration = Duration::from_secs(4);
+/// The timeout for exactly this question: short, see `request_with_timeout`.
+const DEVICE_HTTP_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Serialize, Deserialize)]
-struct GeraetAbschrift {
+struct DeviceNameCopy {
     name: String,
-    /// Zu welchem Zugang der Name gehoert. Ohne das wuerde nach einem
-    /// `disconnect` + neuem `connect` der Name des ALTEN Zugangs weiterstehen.
+    /// Which access the name belongs to. Without it, after a `disconnect` and
+    /// a new `connect` the OLD access's name would stay.
     client_id: String,
-    /// Wann zuletzt gefragt wurde (Unix-Sekunden) — nicht, wann geantwortet
-    /// wurde: Ein Fehlschlag soll die Frist genauso starten, sonst fragt jeder
-    /// Aufruf neu und wartet.
-    gefragt: i64,
+    /// When we last asked (Unix seconds), not when an answer came: a failure
+    /// should start the period too, otherwise every call asks again and waits.
+    #[serde(rename = "gefragt")]
+    asked_at: i64,
 }
 
-/// Der Name des Geraetezugangs, wie AI Brain ihn fuehrt.
+/// The device access's name as AI Brain keeps it.
 ///
-/// ## Warum nicht einfach `connection.device_name` (Stand 27.10.2026)
+/// ## Why not simply `connection.device_name`
 ///
-/// Der steht dort als **Abschrift vom Kopplungstag**. Wer den Zugang spaeter
-/// unter „Meine Geraete" umbenennt, aendert ihn nicht mit. Gemeldet wurde das
-/// am Tray: Dort stand `Gerät omarchy (linux x86_64)` — der Hostname, und
-/// weil zwei Rechner beide `omarchy` heissen, war die Anzeige richtig
-/// und trotzdem nutzlos.
+/// That is a **copy from pairing day**. Renaming the access later under "My
+/// devices" does not change it. It was reported from the tray: it said
+/// `Device omarchy (linux x86_64)`, the hostname, and because two machines are
+/// both called `omarchy`, the display was right and still useless.
 ///
-/// Gefragt wird hoechstens alle sechs Stunden, und der Zeitstempel wird VOR
-/// der Anfrage geschrieben: Eine Instanz, die nicht antwortet, kostet dann
-/// einmal vier Sekunden und nicht bei jedem Aufruf.
-fn geraet_name(c: &Connection) -> String {
-    let abschrift = ablage(GERAET_DATEI)
+/// We ask at most every six hours, and the timestamp is written BEFORE the
+/// request: an instance that does not answer then costs four seconds once,
+/// not on every call.
+fn access_name(c: &Connection) -> String {
+    let copy = store_path(DEVICE_FILE)
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|roh| serde_json::from_str::<GeraetAbschrift>(&roh).ok())
+        .and_then(|raw| serde_json::from_str::<DeviceNameCopy>(&raw).ok())
         .filter(|a| a.client_id == c.client_id);
 
-    if let Some(a) = &abschrift {
-        if a.gefragt + GERAET_FRIST > jetzt() {
+    if let Some(a) = &copy {
+        if a.asked_at + DEVICE_NAME_TTL > now() {
             return a.name.clone();
         }
     }
 
-    // Was wir bis zur Antwort zeigen: die alte Abschrift, sonst der Name vom
-    // Koppeln. Nie ein leerer Platz — „kein Name" ist keine Auskunft.
-    let bisher = abschrift.map_or_else(|| c.device_name.clone(), |a| a.name);
+    // What we show until the answer: the old copy, else the name from
+    // pairing. Never an empty slot: "no name" is no answer.
+    let previous = copy.map_or_else(|| c.device_name.clone(), |a| a.name);
 
-    geraet_merken(c, &bisher);
+    remember_device_name(c, &previous);
 
-    match geraet_fragen(c) {
-        Some(neu) if neu != bisher => {
-            geraet_merken(c, &neu);
-            neu
+    match ask_device_name(c) {
+        Some(new) if new != previous => {
+            remember_device_name(c, &new);
+            new
         }
-        _ => bisher,
+        _ => previous,
     }
 }
 
-fn geraet_merken(c: &Connection, name: &str) {
-    let Ok(pfad) = ablage(GERAET_DATEI) else {
+fn remember_device_name(c: &Connection, name: &str) {
+    let Ok(path) = store_path(DEVICE_FILE) else {
         return;
     };
 
-    if let Some(ordner) = pfad.parent() {
-        let _ = std::fs::create_dir_all(ordner);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
     }
 
-    let abschrift = GeraetAbschrift {
+    let copy = DeviceNameCopy {
         name: name.to_string(),
         client_id: c.client_id.clone(),
-        gefragt: jetzt(),
+        asked_at: now(),
     };
 
-    let _ = std::fs::write(&pfad, serde_json::to_string(&abschrift).unwrap_or_default());
+    let _ = std::fs::write(&path, serde_json::to_string(&copy).unwrap_or_default());
 }
 
-/// Wie lange der Dienst zwischen zwei Freigabe-Fragen schläft.
+/// How long the service sleeps between two grant questions.
 ///
-/// Fünf Minuten, nicht eine: Ein Haken wird selten gesetzt, und wer ihn gerade
-/// setzt, wartet ohnehin ein paar Sekunden am Browser. Eine Minute wäre der
-/// Takt des Herzschlags — der gilt aber für eine STEHENDE Leitung, wo die
-/// Anfrage ohnehin läuft. Hier geht es um einen Rechner, der wartet, und der
-/// soll nicht im Minutentakt an eine Instanz klopfen.
-const FREIGABE_TAKT: Duration = Duration::from_mins(5);
+/// Five minutes, not one: a checkbox is rarely set, and whoever sets it waits
+/// a few seconds at the browser anyway. One minute is the heartbeat interval,
+/// but that applies to a relay that is UP, where the request runs anyway.
+/// This is about a machine that waits, and it should not knock on an instance
+/// every minute.
+const GRANT_POLL_INTERVAL: Duration = Duration::from_mins(5);
 
-/// Hat ein Channel diesen Rechner freigegeben? `None` heisst „keine Auskunft".
+/// Is there a grant, and from whom? One call for both. `None` means "no
+/// answer".
 ///
-/// **Und „keine Auskunft" ist nicht „ja".** Kein Netz, eine Instanz ohne das
-/// Feld (ältere Fassung), eine kaputte Antwort — in allen drei Fällen öffnet die
-/// automatische Leitung nicht. Fail-closed ist hier die richtige Richtung,
-/// anders als bei der Frage „lebt der Rechner?" ({@see `GeraeteHerzschlag`} auf
-/// der Brain-Seite): Dort war das fehlende Wissen UNSERES und hätte einen
-/// Befehl verhindert, den jemand ausdrücklich geschickt hat. Hier hat niemand
-/// etwas angefordert — die Leitung geht nur auf, WEIL ein Haken es sagt, und
-/// ohne Auskunft über den Haken gibt es keinen Anlass.
+/// **And "no answer" is not "yes".** No network, an instance without the field
+/// (older version), a broken answer: in all three cases the automatic relay
+/// does not open. Fail-closed is the right direction here, unlike for "is the
+/// machine alive?" (`GeraeteHerzschlag` on the Brain side): there the missing
+/// knowledge was OURS and would have blocked a command someone sent
+/// explicitly. Here nobody asked for anything; the relay opens only BECAUSE a
+/// checkbox says so, and without word about the checkbox there is no reason.
 ///
-/// Von Hand einschalten geht unabhängig davon weiter.
-/// Gibt es eine Freigabe, und von wem? Ein Aufruf für beides.
+/// Switching on by hand keeps working regardless.
 ///
-/// Vorher waren es zwei: einer für das Ja, einer für die Namen. Zwei Anfragen
-/// für eine Auskunft sind nicht nur doppelte Last — sie können auch
-/// widersprüchliche Antworten liefern, wenn zwischen ihnen ein Haken fällt.
-fn freigabe_fragen(c: &Connection) -> Option<(bool, Vec<String>)> {
-    let text = anfrage_frist(c, "GET", "geraete/ich", None, GERAET_HTTP).ok()?;
+/// One call, not two (one for the yes, one for the names): two requests for
+/// one answer are not just double load, they can also contradict each other
+/// if a checkbox drops between them.
+fn ask_grant(c: &Connection) -> Option<(bool, Vec<String>)> {
+    let text = request_with_timeout(c, "GET", "geraete/ich", None, DEVICE_HTTP_TIMEOUT).ok()?;
 
-    Some((freigabe_aus_ich(&text)?, channels_aus_ich(&text)))
+    Some((grant_from_me(&text)?, channels_from_me(&text)))
 }
 
-/// Die Freigabe aus der Antwort von `geraete/ich`.
-pub fn freigabe_aus_ich(text: &str) -> Option<bool> {
+/// The grant from the `geraete/ich` answer.
+pub fn grant_from_me(text: &str) -> Option<bool> {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()?
         .get("imkr")?
@@ -842,8 +840,8 @@ pub fn freigabe_aus_ich(text: &str) -> Option<bool> {
         .as_bool()
 }
 
-/// Die Channel-Namen aus derselben Antwort.
-pub fn channels_aus_ich(text: &str) -> Vec<String> {
+/// The channel names from the same answer.
+pub fn channels_from_me(text: &str) -> Vec<String> {
     serde_json::from_str::<serde_json::Value>(text)
         .ok()
         .and_then(|v| {
@@ -859,8 +857,8 @@ pub fn channels_aus_ich(text: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn geraet_fragen(c: &Connection) -> Option<String> {
-    let text = anfrage_frist(c, "GET", "geraete/ich", None, GERAET_HTTP).ok()?;
+fn ask_device_name(c: &Connection) -> Option<String> {
+    let text = request_with_timeout(c, "GET", "geraete/ich", None, DEVICE_HTTP_TIMEOUT).ok()?;
 
     let name = serde_json::from_str::<serde_json::Value>(&text)
         .ok()?
@@ -873,175 +871,175 @@ fn geraet_fragen(c: &Connection) -> Option<String> {
 }
 
 // ---------------------------------------------------------------------------
-// Die Zustandsdatei
+// The state file
 // ---------------------------------------------------------------------------
 
-/// Wo `laufen` festhält, wie es der Leitung gerade geht.
-const ZUSTAND_DATEI: &str = "leitung-zustand.json";
+/// Where `laufen` records how the relay is doing.
+const STATE_FILE: &str = "leitung-zustand.json";
 
-/// Wie es der Leitung geht — für den Tray, der sie nur anzeigt.
+/// How the relay is doing, for the tray, which only displays it.
 ///
-/// Eine Datei statt eines Sockets: Der Tray ruft ohnehin `leitung status
-/// --json`, und so gibt es keinen zweiten Weg in den laufenden Prozess.
+/// A file instead of a socket: the tray calls `leitung status --json` anyway,
+/// and this way there is no second path into the running process.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Lage {
-    /// `verbindet`, `verbunden`, `getrennt` (versucht es wieder) oder
-    /// `aufgelegt` (endgültig, z. B. 403).
+pub struct RelayState {
+    /// `verbindet`, `verbunden`, `getrennt` (retrying) or `aufgelegt` (final,
+    /// e.g. 403).
     ///
-    /// Dazu zwei Stände, die nur der Dienst kennt: `wartet` — er lebt,
-    /// die Leitung steht aber nicht, und das ist auf einem Rechner ohne
-    /// Freigabe der Normalfall und kein Fehler; `abgeschaltet` — ein Mensch
-    /// hat `leitung aus` gesagt. Der `grund` daneben sagt, welcher von beiden
-    /// es ist.
-    pub stand: String,
-    /// Seit wann (Unix-Sekunden).
-    pub seit: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub grund: Option<String>,
-    /// Das Pane, das gerade gezeigt wird.
+    /// Plus two states only the service knows: `wartet`, it lives but the
+    /// relay is not up, which on a machine without a grant is the normal case
+    /// and no error; `abgeschaltet`, a human said `leitung aus`. The `grund`
+    /// next to it says which of the two it is.
+    #[serde(rename = "stand")]
+    pub state: String,
+    /// Since when (Unix seconds).
+    #[serde(rename = "seit")]
+    pub since: i64,
+    #[serde(rename = "grund", skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The pane being shown right now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
-    /// Welche Channels diesen Rechner freigegeben haben.
+    /// Which channels have granted this machine.
     ///
-    /// **Der Tray zeigt sie, und darum geht es.** „Automatisch an" beantwortet
-    /// nur die halbe Frage; die ganze lautet *wer sieht da mit?*. Wer mehrere
-    /// Channels hat, liest „ein Channel" und weiss es nicht.
+    /// **The tray shows them, and that is the point.** "On automatically"
+    /// answers only half the question; the whole one is *who is watching?*.
+    /// Someone with several channels reads "a channel" and does not know.
     ///
-    /// Leer heisst „keine Auskunft" und nicht „keiner": Eine ältere
-    /// Instanz schickt die Namen nicht mit, und eine von Hand eingeschaltete
-    /// Leitung braucht sie nicht.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub freigaben: Vec<String>,
+    /// Empty means "no information", not "none": an older instance does not
+    /// send the names, and a relay switched on by hand does not need them.
+    #[serde(rename = "freigaben", default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<String>,
 }
 
-static LAGE: Mutex<Option<Lage>> = Mutex::new(None);
+static RELAY_STATE: Mutex<Option<RelayState>> = Mutex::new(None);
 
-/// Setzt den Stand und schreibt die Datei; das Pane bleibt, wie es ist.
-fn lage_stand(stand: &str, grund: Option<&str>) {
-    lage_aendern(|l| {
-        if l.stand != stand {
-            l.seit = jetzt();
+/// Sets the state and writes the file; the pane stays as it is.
+fn set_relay_status(state: &str, reason: Option<&str>) {
+    change_relay_state(|l| {
+        if l.state != state {
+            l.since = now();
         }
-        l.stand = stand.to_string();
-        l.grund = grund.map(str::to_string);
+        l.state = state.to_string();
+        l.reason = reason.map(str::to_string);
     });
 }
 
-fn lage_pane(pane: Option<&str>) {
-    lage_aendern(|l| l.pane = pane.map(str::to_string));
+fn set_relay_pane(pane: Option<&str>) {
+    change_relay_state(|l| l.pane = pane.map(str::to_string));
 }
 
-/// Wer diesen Rechner freigegeben hat — für die Leiste.
+/// Who has granted this machine, for the bar.
 ///
-/// Nur schreiben, wenn sich etwas ändert: Die Datei wird bei jedem Herzschlag
-/// berührt, und ein Umbenennen je Minute ist für eine Angabe, die sich selten
-/// ändert, nur Verschleiss.
-fn lage_freigaben(channels: &[String]) {
-    let gleich = LAGE
+/// Only write when something changes: the file is touched on every heartbeat,
+/// and one rename per minute for a value that rarely changes is just wear.
+fn set_relay_grants(channels: &[String]) {
+    let same = RELAY_STATE
         .lock()
-        .is_ok_and(|g| g.as_ref().is_some_and(|l| l.freigaben == channels));
+        .is_ok_and(|g| g.as_ref().is_some_and(|l| l.grants == channels));
 
-    if gleich {
+    if same {
         return;
     }
 
-    lage_aendern(|l| l.freigaben = channels.to_vec());
+    change_relay_state(|l| l.grants = channels.to_vec());
 }
 
-fn lage_aendern(f: impl FnOnce(&mut Lage)) {
-    let Ok(mut g) = LAGE.lock() else { return };
-    let lage = g.get_or_insert_with(Lage::default);
-    f(lage);
+fn change_relay_state(f: impl FnOnce(&mut RelayState)) {
+    let Ok(mut g) = RELAY_STATE.lock() else {
+        return;
+    };
+    let relay_state = g.get_or_insert_with(RelayState::default);
+    f(relay_state);
 
-    // Erst daneben schreiben, dann umbenennen: der Tray liest nie eine halbe Datei.
-    if let Ok(pfad) = ablage(ZUSTAND_DATEI) {
-        let neu = pfad.with_extension("json.neu");
-        if std::fs::write(&neu, serde_json::to_string(lage).unwrap_or_default()).is_ok() {
-            let _ = std::fs::rename(&neu, &pfad);
+    // Write next to it first, then rename: the tray never reads half a file.
+    if let Ok(path) = store_path(STATE_FILE) {
+        let new = path.with_extension("json.neu");
+        if std::fs::write(&new, serde_json::to_string(relay_state).unwrap_or_default()).is_ok() {
+            let _ = std::fs::rename(&new, &path);
         }
     }
 }
 
 // ---------------------------------------------------------------------------
-// Der Prozess
+// The process
 // ---------------------------------------------------------------------------
 
-/// Startet `leitung laufen` abgekoppelt vom Terminal.
+/// Starts `leitung laufen` detached from the terminal.
 ///
-/// Eine eigene Prozessgruppe statt `setsid`: das gibt es auf macOS nicht als
-/// Befehl, `process_group(0)` aber überall unter Unix. Ctrl+C im Terminal, aus
-/// dem `leitung an` kam, trifft die Leitung damit nicht.
-fn abgekoppelt_starten() -> Result<u32, String> {
-    let programm = std::env::current_exe().map_err(|e| format!("Own path unknown: {e}"))?;
-    let protokoll = ablage("leitung.log")?;
+/// Its own process group instead of `setsid`: macOS has no such command, but
+/// `process_group(0)` works everywhere on Unix. Ctrl+C in the terminal that
+/// ran `leitung an` does not hit the relay.
+fn spawn_detached() -> Result<u32, String> {
+    let program = std::env::current_exe().map_err(|e| format!("Own path unknown: {e}"))?;
+    let log_path = store_path("leitung.log")?;
 
-    // Anhängen statt neu anlegen: Die letzten Zeilen vor einem Neustart sind
-    // genau die, nach denen man bei einem Abriss sucht. Zu gross geworden,
-    // wandert die Datei einmal nach `.1`.
-    if std::fs::metadata(&protokoll).is_ok_and(|m| m.len() > PROTOKOLL_GROESSE) {
-        let _ = std::fs::rename(&protokoll, protokoll.with_extension("log.1"));
+    // Append instead of truncate: the last lines before a restart are exactly
+    // the ones you look for after a drop. Once too big, the file moves to `.1`
+    // once.
+    if std::fs::metadata(&log_path).is_ok_and(|m| m.len() > LOG_ROTATE_SIZE) {
+        let _ = std::fs::rename(&log_path, log_path.with_extension("log.1"));
     }
 
     let datei = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(&protokoll)
-        .map_err(|e| format!("Cannot write {}: {e}", protokoll.display()))?;
-    let fehler = datei
+        .open(&log_path)
+        .map_err(|e| format!("Cannot write {}: {e}", log_path.display()))?;
+    let err = datei
         .try_clone()
         .map_err(|e| format!("Cannot duplicate the log: {e}"))?;
 
-    let mut befehl = Command::new(programm);
-    befehl
+    let mut command = Command::new(program);
+    command
         .args(["leitung", "laufen"])
         .stdin(Stdio::null())
         .stdout(Stdio::from(datei))
-        .stderr(Stdio::from(fehler));
+        .stderr(Stdio::from(err));
 
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        befehl.process_group(0);
+        command.process_group(0);
     }
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        befehl.creation_flags(DETACHED_PROCESS);
+        command.creation_flags(DETACHED_PROCESS);
     }
 
-    let kind = befehl
+    let child = command
         .spawn()
         .map_err(|e| format!("Could not start the relay: {e}"))?;
 
-    Ok(kind.id())
+    Ok(child.id())
 }
 
-/// Die Nummer der laufenden Leitung, falls eine läuft.
+/// The PID of the running relay, if one runs.
 ///
-/// Der Merker schreibt `laufen` selbst — so zählt auch eine Leitung, die
-/// jemand von Hand im Vordergrund hält.
-fn laufende_pid() -> Option<u32> {
-    let text = std::fs::read_to_string(ablage("leitung.pid").ok()?).ok()?;
+/// `laufen` writes the marker itself, so a relay someone holds in the
+/// foreground by hand counts too.
+fn running_pid() -> Option<u32> {
+    let text = std::fs::read_to_string(store_path("leitung.pid").ok()?).ok()?;
     let pid: u32 = text.trim().parse().ok()?;
 
-    prozess_lebt(pid).then_some(pid)
+    relay_alive(pid).then_some(pid)
 }
 
-/// Lebt `pid` — und ist es noch eine Leitung dieses Programms?
+/// Is `pid` alive, and is it still a relay of this program?
 ///
-/// Nur „lebt" reichte nicht: Nach einem Neustart oder Absturz steht in der
-/// PID-Datei eine Nummer, die längst ein fremder Prozess trägt, und `leitung
-/// aus` hätte ihm SIGTERM geschickt. Gefragt wird deshalb nach dem Programm
-/// hinter der Nummer.
-fn prozess_lebt(pid: u32) -> bool {
+/// "Alive" alone was not enough: after a reboot or crash the PID file holds a
+/// number that a foreign process carries by now, and `leitung aus` would have
+/// sent it SIGTERM. So we ask for the program behind the number.
+fn relay_alive(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
         std::fs::read_link(format!("/proc/{pid}/exe"))
             .ok()
             .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .is_some_and(|name| name_ist_harness(&name))
+            .is_some_and(|name| is_harness_name(&name))
     }
 
     #[cfg(all(unix, not(target_os = "linux")))]
@@ -1052,9 +1050,9 @@ fn prozess_lebt(pid: u32) -> bool {
             .ok()
             .filter(|o| o.status.success())
             .is_some_and(|o| {
-                let pfad = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                let name = pfad.rsplit('/').next().unwrap_or("").to_string();
-                name_ist_harness(&name)
+                let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                let name = path.rsplit('/').next().unwrap_or("").to_string();
+                is_harness_name(&name)
             })
     }
 
@@ -1063,32 +1061,32 @@ fn prozess_lebt(pid: u32) -> bool {
         Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
             .output()
-            .is_ok_and(|o| tasklist_trifft(&String::from_utf8_lossy(&o.stdout), pid))
+            .is_ok_and(|o| tasklist_matches(&String::from_utf8_lossy(&o.stdout), pid))
     }
 }
 
-/// Der Programmname der Leitung — auch nach einem Update, wenn Linux an den
-/// Namen der ersetzten Datei „ (deleted)" hängt.
-fn name_ist_harness(name: &str) -> bool {
+/// The relay's program name, also after an update, when Linux appends
+/// " (deleted)" to the replaced file's name.
+fn is_harness_name(name: &str) -> bool {
     name.starts_with("ai-brain-harness")
 }
 
-/// Eine Zeile von `tasklist /FO CSV /NH`: `"ai-brain-harness.exe","1234",…`.
-/// Die PID wird als ganzes Feld verglichen — als Teilzeichenkette passte
-/// PID 12 auf 123.
+/// A line of `tasklist /FO CSV /NH`: `"ai-brain-harness.exe","1234",…`.
+/// The PID is compared as a whole field; as a substring PID 12 would match
+/// 123.
 #[cfg_attr(unix, allow(dead_code))]
-fn tasklist_trifft(ausgabe: &str, pid: u32) -> bool {
-    ausgabe.lines().any(|zeile| {
-        let mut felder = zeile.split(',').map(|f| f.trim().trim_matches('"'));
-        let name = felder.next().unwrap_or("");
-        let nummer = felder.next().unwrap_or("");
-        nummer == pid.to_string() && name_ist_harness(name)
+fn tasklist_matches(output: &str, pid: u32) -> bool {
+    output.lines().any(|line| {
+        let mut fields = line.split(',').map(|f| f.trim().trim_matches('"'));
+        let name = fields.next().unwrap_or("");
+        let number = fields.next().unwrap_or("");
+        number == pid.to_string() && is_harness_name(name)
     })
 }
 
-/// SIGTERM, nicht SIGKILL: `Child::kill` schickt unter Unix KILL, und dann
-/// räumt imkr den Tap nicht auf.
-fn signal_beenden(pid: u32) {
+/// SIGTERM, not SIGKILL: `Child::kill` sends KILL on Unix, and then imkr does
+/// not clean up the tap.
+fn terminate(pid: u32) {
     #[cfg(unix)]
     let _ = Command::new("kill")
         .args(["-TERM", &pid.to_string()])
@@ -1104,33 +1102,33 @@ fn signal_beenden(pid: u32) {
         .status();
 }
 
-/// Räumt den Merker auf, wenn `laufen` endet — auch bei einem Fehler.
-struct Merker(PathBuf);
+/// Removes the marker when `laufen` ends, also on an error.
+struct PidGuard(PathBuf);
 
-impl Drop for Merker {
+impl Drop for PidGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
 }
 
-enum Abbruch {
-    /// Neu verbinden lohnt nicht (403: Besitz oder Recht fehlt).
-    Endgueltig(String),
-    /// Neu verbinden, nach einer Pause.
-    Wieder(String),
+enum Abort {
+    /// Reconnecting is pointless (403: ownership or permission missing).
+    Fatal(String),
+    /// Reconnect after a pause.
+    Retry(String),
 }
 
 // ---------------------------------------------------------------------------
-// Beim Anmelden starten
+// Start at login
 // ---------------------------------------------------------------------------
 
-/// Der Autostart-Eintrag des Dienstes.
+/// The service's autostart entry.
 ///
-/// Eigenes Label, eigener Dateiname, eigener Run-Wert — er steht neben dem des
-/// Trays und nicht an seiner Stelle. Beide dürfen auf einem Rechner liegen:
-/// Der Tray braucht eine Desktop-Sitzung, der Dienst nicht, und ein Rechner
-/// ohne Leiste soll seine Leitung trotzdem halten.
-const DIENST_AUTOSTART: ai_brain_plattform::Eintrag = ai_brain_plattform::Eintrag {
+/// Its own label, file name and Run value: it sits next to the tray's and not
+/// in its place. Both may live on one machine: the tray needs a desktop
+/// session, the service does not, and a machine without a bar should still
+/// hold its relay.
+const SERVICE_AUTOSTART: ai_brain_plattform::Eintrag = ai_brain_plattform::Eintrag {
     label: "de.peppermint.ai-brain-leitung",
     datei: "ai-brain-leitung",
     name: "AI Brain — Relay",
@@ -1140,7 +1138,7 @@ const DIENST_AUTOSTART: ai_brain_plattform::Eintrag = ai_brain_plattform::Eintra
 };
 
 pub fn autostart_ein() -> Result<(), String> {
-    ai_brain_plattform::autostart::ein(&DIENST_AUTOSTART)?;
+    ai_brain_plattform::autostart::ein(&SERVICE_AUTOSTART)?;
 
     println!("The service starts from the next login on. To start it right now:");
     println!("  ai-brain-harness relay service &");
@@ -1152,107 +1150,107 @@ pub fn autostart_ein() -> Result<(), String> {
     Ok(())
 }
 
-fn autostart_aus() -> Result<(), String> {
-    ai_brain_plattform::autostart::aus(&DIENST_AUTOSTART)
+fn autostart_off() -> Result<(), String> {
+    ai_brain_plattform::autostart::aus(&SERVICE_AUTOSTART)
 }
 
-/// Ein Wort über den Schalter, für den Einrichtungsassistenten.
+/// One word about the switch, for the setup assistant.
 ///
-/// Nicht `status`, denn das schreibt vier Zeilen und fragt die Verbindung ab.
-/// Hier geht es um die eine Zeile in einer Zusammenfassung — und sie soll den
-/// Grund nennen, nicht nur an/aus: „aus" liest sich wie „kommt gleich wieder",
-/// und bei einem Veto kommt sie nicht wieder.
+/// Not `status`, which writes four lines and queries the connection. This is
+/// about the one line in a summary, and it should name the reason, not just
+/// on/off: "off" reads like "back in a moment", and after a veto it does not
+/// come back.
 pub fn stand_wort() -> String {
-    match stand_jetzt() {
-        Stand::VonHand(bis) => format!("on by hand, until {} UTC", uhrzeit(bis)),
-        Stand::Automatisch => "on (automatically, a channel has granted this machine)".into(),
-        Stand::Veto => "off — switched off until you switch it on".into(),
-        Stand::Aus => "off (no channel has granted this machine)".into(),
+    match state_now() {
+        SwitchState::Manual(until) => format!("on by hand, until {} UTC", clock_time(until)),
+        SwitchState::Automatic => "on (automatically, a channel has granted this machine)".into(),
+        SwitchState::Veto => "off — switched off until you switch it on".into(),
+        SwitchState::Off => "off (no channel has granted this machine)".into(),
     }
 }
 
-/// Die PID-Datei belegen — eine Leitung je Gerät.
-fn merker_belegen() -> Result<Merker, String> {
-    if let Some(pid) = laufende_pid().filter(|p| *p != std::process::id()) {
+/// Claims the PID file: one relay per device.
+fn claim_pid_file() -> Result<PidGuard, String> {
+    if let Some(pid) = running_pid().filter(|p| *p != std::process::id()) {
         return Err(format!(
             "A relay is running already (process {pid}). One per device."
         ));
     }
 
-    let pfad = ablage("leitung.pid")?;
-    std::fs::write(&pfad, format!("{}\n", std::process::id()))
-        .map_err(|e| format!("Cannot write {}: {e}", pfad.display()))?;
+    let path = store_path("leitung.pid")?;
+    std::fs::write(&path, format!("{}\n", std::process::id()))
+        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
 
-    Ok(Merker(pfad))
+    Ok(PidGuard(path))
 }
 
-/// Warten, aber sofort aufwachen, wenn jemand einschaltet.
+/// Waits, but wakes up at once when someone switches on.
 ///
-/// In Sekundenschritten statt eines langen `sleep`: Wer `leitung an` tippt,
-/// soll nicht bis zu fünf Minuten auf seine Leitung warten. `true` heisst
-/// „der Schalter steht jetzt auf an".
-fn warten_bis_an(dauer: Duration) -> bool {
-    let beginn = Instant::now();
+/// In one-second steps instead of one long `sleep`: whoever types
+/// `leitung an` should not wait up to five minutes for their relay. `true`
+/// means "the switch is on now".
+fn wait_until_on(duration: Duration) -> bool {
+    let start = Instant::now();
 
-    while beginn.elapsed() < dauer {
-        if schalter_gilt() {
+    while start.elapsed() < duration {
+        if switch_is_on() {
             return true;
         }
 
         std::thread::sleep(Duration::from_secs(1));
     }
 
-    schalter_gilt()
+    switch_is_on()
 }
 
-/// Ob die letzte Freigabe-Frage ohne Antwort blieb.
-static STUMME_INSTANZ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Whether the last grant question went unanswered.
+static INSTANCE_SILENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Der Dienst: läuft beim Anmelden an und bleibt.
+/// The service: starts at login and stays.
 ///
-/// **Was er tut, und was er bewusst nicht tut.** Er hält die Leitung, solange
-/// der Schalter auf an steht, und er führt das Feld `auto` nach der Auskunft
-/// von AI Brain. Er entscheidet nichts über Rechte: Ob ein Agent etwas darf,
-/// prüft Brain bei jedem Aufruf gegen `channel_geraete`. Dieser Dienst
-/// beseitigt nur den zweiten Schalter, der neben dem Haken stand.
+/// **What it does, and what it deliberately does not.** It holds the relay
+/// while the switch is on, and it keeps the `auto` field in line with AI
+/// Brain's answer. It decides nothing about permissions: whether an agent may
+/// do something, Brain checks on every call against `channel_geraete`. This
+/// service only removes the second switch that stood next to the checkbox.
 ///
-/// **Kein systemd-Dienst, sondern der Autostart-Mechanismus** aus
-/// `ai-brain-plattform` (XDG-`.desktop`, `LaunchAgent`, Run-Key). Die Leitung
-/// gehört in die Nutzersitzung — sie spricht mit dem imkr-Server dieses
-/// Nutzers und liest seinen Konfigurationsordner. Ein Systemdienst wäre der
-/// falsche Geltungsbereich, und `systemd --user` gäbe es nur unter Linux.
+/// **Not a systemd service but the autostart mechanism** from
+/// `ai-brain-plattform` (XDG `.desktop`, `LaunchAgent`, Run key). The relay
+/// belongs in the user session: it talks to this user's imkr server and reads
+/// their config directory. A system service would be the wrong scope, and
+/// `systemd --user` exists only on Linux.
 ///
-/// **Er hält die PID-Datei für seine ganze Lebenszeit**, auch während er
-/// wartet. Sonst startete ein `leitung an` einen zweiten Prozess daneben, und
-/// zwei Leitungen auf einem Gerät schicken sich gegenseitig Endemarker.
-/// Stattdessen schreibt `an` nur den Schalter, und dieser Dienst wacht auf.
-fn dienst() -> Result<(), String> {
-    let _merker = merker_belegen()?;
+/// **It holds the PID file for its whole lifetime**, also while waiting.
+/// Otherwise `leitung an` would start a second process next to it, and two
+/// relays on one device send each other end markers. Instead `an` only writes
+/// the switch, and this service wakes up.
+fn service() -> Result<(), String> {
+    let _pid_guard = claim_pid_file()?;
     let connection = config::load()?;
 
-    melden("Service started.");
+    log("Service started.");
 
     loop {
-        // 1 ─ Veto: nicht fragen, nicht öffnen. Ein abgeschalteter Rechner
-        //     soll auch keine Auskunft mehr einholen — das wäre Last für eine
-        //     Antwort, auf die er nicht reagieren darf.
-        if matches!(stand_jetzt(), Stand::Veto) {
-            lage_stand("abgeschaltet", Some("switched off by hand"));
-            warten_bis_an(FREIGABE_TAKT);
+        // 1 ─ Veto: do not ask, do not open. A switched-off machine should not
+        //     fetch answers either; that would be load for an answer it must
+        //     not act on.
+        if matches!(state_now(), SwitchState::Veto) {
+            set_relay_status("abgeschaltet", Some("switched off by hand"));
+            wait_until_on(GRANT_POLL_INTERVAL);
             continue;
         }
 
-        // 2 ─ Freigabe nachführen. Nur der Dienst schreibt `auto`.
-        let freigabe = freigabe_fragen(&connection);
-        let vorher = matches!(stand_jetzt(), Stand::Automatisch);
+        // 2 ─ Track the grant. Only the service writes `auto`.
+        let grant = ask_grant(&connection);
+        let before = matches!(state_now(), SwitchState::Automatic);
 
-        match &freigabe {
-            Some((an, channels)) => {
-                auto_setzen(*an);
-                lage_freigaben(channels);
+        match &grant {
+            Some((on, channels)) => {
+                set_auto(*on);
+                set_relay_grants(channels);
 
-                if *an && !vorher {
-                    melden(&format!(
+                if *on && !before {
+                    log(&format!(
                         "This machine is granted: {} — the relay goes on automatically.",
                         if channels.is_empty() {
                             "yes".to_string()
@@ -1262,95 +1260,94 @@ fn dienst() -> Result<(), String> {
                     ));
                 }
             }
-            // Keine Auskunft heisst nicht „nein": `auto` bleibt, wie es war.
-            // Ein Netzausfall soll keine Leitung auflegen, die zu Recht stand.
+            // No answer does not mean "no": `auto` stays as it was. A network
+            // outage should not hang up a relay that was rightly up.
             //
-            // Gemeldet wird nur der ERSTE Ausfall und die Erholung, nicht jeder
-            // Versuch — dasselbe Muster wie beim Herzschlag und bei den
-            // Brain-Ausfällen des Bündlers. Alle fünf Minuten dieselbe Zeile
-            // macht das Protokoll genau dann unlesbar, wenn man darin nach
-            // einem echten Ereignis sucht.
+            // Only the FIRST outage and the recovery are logged, not every
+            // attempt (the same pattern as for the heartbeat and the bundler's
+            // Brain outages). The same line every five minutes makes the log
+            // unreadable exactly when you search it for a real event.
             None => {
-                if !STUMME_INSTANZ.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    melden("No answer about the grant — the switch stays as it is.");
+                if !INSTANCE_SILENT.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    log("No answer about the grant — the switch stays as it is.");
                 }
             }
         }
 
-        if freigabe.is_some() && STUMME_INSTANZ.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            melden("AI Brain answers again.");
+        if grant.is_some() && INSTANCE_SILENT.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            log("AI Brain answers again.");
         }
 
-        // 3 ─ An? Dann halten. Sonst warten und neu fragen.
-        if !schalter_gilt() {
-            lage_stand(
+        // 3 ─ On? Then hold. Otherwise wait and ask again.
+        if !switch_is_on() {
+            set_relay_status(
                 "wartet",
-                Some(match &freigabe {
+                Some(match &grant {
                     Some((false, _)) => "no channel has granted this machine",
                     Some((true, _)) => "the switch is off",
                     None => "AI Brain does not answer",
                 }),
             );
 
-            warten_bis_an(FREIGABE_TAKT);
+            wait_until_on(GRANT_POLL_INTERVAL);
             continue;
         }
 
-        // Ein endgültiges Nein (403: Besitz oder Recht fehlt) beendet den
-        // Dienst. Dagegen anzurennen würde die Antwort nicht ändern — und ein
-        // Autostart ohne KeepAlive bringt ihn beim nächsten Anmelden wieder.
-        halten(&connection)?;
+        // A final no (403: ownership or permission missing) ends the service.
+        // Running against it would not change the answer, and an autostart
+        // without KeepAlive brings it back at the next login.
+        hold(&connection)?;
     }
 }
 
-fn laufen() -> Result<(), String> {
-    if !schalter_gilt() {
+fn run() -> Result<(), String> {
+    if !switch_is_on() {
         return Err(
             "The relay is switched off. Switch it on: ai-brain-harness relay on [--duration 30m]"
                 .to_string(),
         );
     }
 
-    let _merker = merker_belegen()?;
+    let _pid_guard = claim_pid_file()?;
     let connection = config::load()?;
 
-    halten(&connection)
+    hold(&connection)
 }
 
-/// Die Leitung halten, bis der Schalter fällt oder Brain endgültig abweist.
+/// Holds the relay until the switch drops or Brain refuses for good.
 ///
-/// Setzt voraus, dass die PID-Datei schon belegt ist — darum kümmern sich
-/// {@see laufen} und {@see dienst}, und nur sie.
-fn halten(connection: &Connection) -> Result<(), String> {
-    lage_stand("verbindet", None);
+/// Assumes the PID file is already claimed; [`run`] and [`service`] take
+/// care of that, and only they.
+fn hold(connection: &Connection) -> Result<(), String> {
+    set_relay_status("verbindet", None);
 
-    let mut steuerung = Steuerung::neu(connection.clone());
+    let mut control = Control::new(connection.clone());
     let mut pause = 1;
 
-    let ergebnis = loop {
-        if !schalter_gilt() {
-            melden("Switch off or expired — hanging up.");
+    let result = loop {
+        if !switch_is_on() {
+            log("Switch off or expired — hanging up.");
             break Ok(());
         }
 
-        match sitzung(connection, &mut steuerung, &mut pause) {
+        match run_session(connection, &mut control, &mut pause) {
             Ok(()) => {
-                melden("Switch off or expired — hanging up.");
+                log("Switch off or expired — hanging up.");
                 break Ok(());
             }
-            Err(Abbruch::Endgueltig(grund)) => {
-                melden(&grund);
-                lage_stand("aufgelegt", Some(&grund));
-                break Err(grund);
+            Err(Abort::Fatal(reason)) => {
+                log(&reason);
+                set_relay_status("aufgelegt", Some(&reason));
+                break Err(reason);
             }
-            Err(Abbruch::Wieder(grund)) => {
-                melden(&format!("{grund} — retrying in {pause} s."));
-                lage_stand("getrennt", Some(&grund));
+            Err(Abort::Retry(reason)) => {
+                log(&format!("{reason} — retrying in {pause} s."));
+                set_relay_status("getrennt", Some(&reason));
 
-                // In Sekundenschritten, damit ein Ausschalten auch während der
-                // Pause sofort greift.
+                // In one-second steps so switching off takes effect at once,
+                // also during the pause.
                 for _ in 0..pause {
-                    if !schalter_gilt() {
+                    if !switch_is_on() {
                         break;
                     }
                     std::thread::sleep(Duration::from_secs(1));
@@ -1361,177 +1358,182 @@ fn halten(connection: &Connection) -> Result<(), String> {
         }
     };
 
-    steuerung.alles_beenden();
+    control.end_all();
 
-    // Ein endgültiges Auflegen bleibt stehen, damit der Tray den Grund zeigt;
-    // ein Ausschalten räumt auf.
-    if ergebnis.is_ok() {
-        let _ = std::fs::remove_file(ablage(ZUSTAND_DATEI)?);
+    // A final hang-up stays so the tray shows the reason; switching off
+    // cleans up.
+    if result.is_ok() {
+        let _ = std::fs::remove_file(store_path(STATE_FILE)?);
     }
 
-    ergebnis
+    result
 }
 
-/// Eine Verbindung von Aufbau bis Abbruch. `Ok` heisst: der Schalter fiel.
-fn sitzung(c: &Connection, st: &mut Steuerung, pause: &mut u64) -> Result<(), Abbruch> {
-    let roh = anfrage(c, "GET", "geraete/kanal", None).map_err(HttpFehler::abbruch)?;
-    let kanal: KanalInfo = serde_json::from_str(&roh)
-        .map_err(|e| Abbruch::Wieder(format!("Cannot read the channel info: {e}")))?;
+/// One connection from setup to drop. `Ok` means: the switch dropped.
+fn run_session(c: &Connection, st: &mut Control, pause: &mut u64) -> Result<(), Abort> {
+    let raw = request(c, "GET", "geraete/kanal", None).map_err(HttpError::into_abort)?;
+    let channel: ChannelInfo = serde_json::from_str(&raw)
+        .map_err(|e| Abort::Retry(format!("Cannot read the channel info: {e}")))?;
 
-    let mut verbindung = Verbindung::oeffnen(&pusher::url(
-        &kanal.scheme,
-        &kanal.host,
-        kanal.port,
-        &kanal.app_key,
+    let mut conn = Verbindung::oeffnen(&pusher::url(
+        &channel.scheme,
+        &channel.host,
+        channel.port,
+        &channel.app_key,
     ))
-    .map_err(Abbruch::Wieder)?;
+    .map_err(Abort::Retry)?;
 
-    let signatur = anfrage(
+    let signature = request(
         c,
         "POST",
         "geraete/kanal/auth",
         Some(
             &serde_json::json!({
-                "socket_id": verbindung.socket_id,
-                "channel_name": kanal.kanal_eingabe,
+                "socket_id": conn.socket_id,
+                "channel_name": channel.input_channel,
             })
             .to_string(),
         ),
     )
-    .map_err(HttpFehler::abbruch)?;
+    .map_err(HttpError::into_abort)?;
 
-    let auth = serde_json::from_str::<serde_json::Value>(&signatur)
+    let auth = serde_json::from_str::<serde_json::Value>(&signature)
         .ok()
         .and_then(|v| v.get("auth").and_then(|a| a.as_str()).map(str::to_string))
-        .ok_or_else(|| Abbruch::Wieder("Signature answer without auth.".to_string()))?;
+        .ok_or_else(|| Abort::Retry("Signature answer without auth.".to_string()))?;
 
-    verbindung
-        .abonnieren(&kanal.kanal_eingabe, &auth)
-        .map_err(Abbruch::Wieder)?;
+    conn.abonnieren(&channel.input_channel, &auth)
+        .map_err(Abort::Retry)?;
 
-    melden(&format!("connected, listening on {}", kanal.kanal_eingabe));
-    lage_stand("verbunden", None);
+    log(&format!(
+        "connected, listening on {}",
+        channel.input_channel
+    ));
+    set_relay_status("verbunden", None);
     *pause = 1;
 
     {
         let c = c.clone();
-        let e = st.endgueltig.clone();
-        std::thread::spawn(move || seite_wenn_neu(&c, &e));
+        let e = st.fatal.clone();
+        std::thread::spawn(move || send_page_if_new(&c, &e));
     }
 
-    // Je Verbindung neu: nach einem Neuaufbau zählt die Gegenseite womöglich
-    // anders weiter, und ein alter Puffer hielte dann Ereignisse fest.
-    let mut ordner = Ordner::neu();
-    let mut letzter_schlag: Option<Instant> = None;
+    // New per connection: after a reconnect the other side may count on
+    // differently, and an old buffer would then hold on to events.
+    let mut order = InputOrder::new();
+    let mut last_beat: Option<Instant> = None;
 
     loop {
-        if !schalter_gilt() {
-            st.alles_beenden();
-            verbindung.schliessen();
+        if !switch_is_on() {
+            st.end_all();
+            conn.schliessen();
             return Ok(());
         }
 
-        if letzter_schlag.is_none_or(|t| t.elapsed() >= HERZSCHLAG_TAKT) {
-            let erster = letzter_schlag.is_none();
-            letzter_schlag = Some(Instant::now());
+        if last_beat.is_none_or(|t| t.elapsed() >= HEARTBEAT_INTERVAL) {
+            let first = last_beat.is_none();
+            last_beat = Some(Instant::now());
             let c = c.clone();
-            let e = st.endgueltig.clone();
-            std::thread::spawn(move || herzschlag(&c, &e, erster));
+            let e = st.fatal.clone();
+            std::thread::spawn(move || heartbeat(&c, &e, first));
         }
 
-        st.aufraeumen();
+        st.clean_up();
 
-        if let Some(grund) = st.endgueltig.lock().ok().and_then(|mut g| g.take()) {
-            st.alles_beenden();
-            verbindung.schliessen();
-            return Err(Abbruch::Endgueltig(grund));
+        if let Some(reason) = st.fatal.lock().ok().and_then(|mut g| g.take()) {
+            st.end_all();
+            conn.schliessen();
+            return Err(Abort::Fatal(reason));
         }
 
-        for daten in ordner.takt(Instant::now()) {
-            st.verarbeiten(&daten);
+        for data in order.tick(Instant::now()) {
+            st.process(&data);
         }
 
-        match verbindung.naechster() {
-            Ok(Some(rahmen))
-                if rahmen.ereignis == "geraet.eingabe"
-                    && rahmen.kanal.as_deref() == Some(kanal.kanal_eingabe.as_str()) =>
+        match conn.naechster() {
+            Ok(Some(frame))
+                if frame.ereignis == "geraet.eingabe"
+                    && frame.kanal.as_deref() == Some(channel.input_channel.as_str()) =>
             {
-                for daten in ordner.eingang(rahmen.daten, Instant::now()) {
-                    st.verarbeiten(&daten);
+                for data in order.arrive(frame.daten, Instant::now()) {
+                    st.process(&data);
                 }
             }
-            // Nur Name und Kanal, nie die Nutzlast: ein Ereignis, das hier
-            // ankommt und still verpufft, sähe sonst aus wie eines, das nie kam.
-            Ok(Some(rahmen)) => melden(&format!(
+            // Only name and channel, never the payload: an event that arrives
+            // here and silently fizzles would otherwise look like one that
+            // never came.
+            Ok(Some(frame)) => log(&format!(
                 "unexpected event “{}” on {} — ignored",
-                rahmen.ereignis,
-                rahmen.kanal.as_deref().unwrap_or("(no channel)")
+                frame.ereignis,
+                frame.kanal.as_deref().unwrap_or("(no channel)")
             )),
             Ok(None) => {}
-            Err(grund) => return Err(Abbruch::Wieder(grund)),
+            Err(reason) => return Err(Abort::Retry(reason)),
         }
     }
 }
 
 #[derive(Deserialize)]
-struct KanalInfo {
+struct ChannelInfo {
     app_key: String,
     host: String,
     port: u16,
     scheme: String,
-    kanal_eingabe: String,
+    #[serde(rename = "kanal_eingabe")]
+    input_channel: String,
     #[allow(dead_code)]
-    kanal_ausgabe: String,
+    #[serde(rename = "kanal_ausgabe")]
+    output_channel: String,
 }
 
 // ---------------------------------------------------------------------------
-// HTTP zu Brain
+// HTTP to Brain
 // ---------------------------------------------------------------------------
 
 #[derive(Debug)]
-enum HttpFehler {
-    /// 403: Besitz oder Recht fehlt. Nicht im Kreis neu versuchen.
-    Verboten(String),
-    /// 409: Brain hat den Tap beendet — neu beginnen, mit Vollbild.
-    Vorbei,
-    /// 404: unbekannt, abgelaufen, fremd oder schon erledigt.
-    Unbekannt(String),
-    /// 422: Block zu gross (dann mit `grenze` und `gewicht`) — oder eine
-    /// abgelehnte Nutzlast (Laravel-Validierung, ohne die beiden).
-    ZuGross {
-        grund: String,
-        grenze: Option<u64>,
-        gewicht: Option<u64>,
+enum HttpError {
+    /// 403: ownership or permission missing. Do not retry in circles.
+    Forbidden(String),
+    /// 409: Brain ended the tap; start over, with a full screen.
+    Gone,
+    /// 404: unknown, expired, foreign or already done.
+    NotFound(String),
+    /// 422: block too large (then with `grenze` and `gewicht`), or a refused
+    /// payload (Laravel validation, without the two).
+    TooLarge {
+        reason: String,
+        limit: Option<u64>,
+        weight: Option<u64>,
     },
-    Sonst(String),
+    Other(String),
 }
 
-impl HttpFehler {
-    fn abbruch(self) -> Abbruch {
+impl HttpError {
+    fn into_abort(self) -> Abort {
         match self {
-            HttpFehler::Verboten(grund) => Abbruch::Endgueltig(format!(
-                "AI Brain refuses the relay: {grund} — hanging up, no retry."
+            HttpError::Forbidden(reason) => Abort::Fatal(format!(
+                "AI Brain refuses the relay: {reason} — hanging up, no retry."
             )),
-            HttpFehler::Vorbei => Abbruch::Wieder("AI Brain reports 409.".to_string()),
-            HttpFehler::ZuGross { grund, .. }
-            | HttpFehler::Unbekannt(grund)
-            | HttpFehler::Sonst(grund) => Abbruch::Wieder(grund),
+            HttpError::Gone => Abort::Retry("AI Brain reports 409.".to_string()),
+            HttpError::TooLarge { reason, .. }
+            | HttpError::NotFound(reason)
+            | HttpError::Other(reason) => Abort::Retry(reason),
         }
     }
 }
 
-fn api_url(c: &Connection, pfad: &str) -> String {
-    format!("{}/api/v1/{pfad}", c.base_url.trim_end_matches('/'))
+fn api_url(c: &Connection, path: &str) -> String {
+    format!("{}/api/v1/{path}", c.base_url.trim_end_matches('/'))
 }
 
-/// Was die Instanz als Grund nennt — `message` (Laravel) oder `fehler`.
-fn grund(antwort: ureq::Response) -> String {
-    grund_aus(&antwort.into_string().unwrap_or_default())
+/// What the instance names as the reason: `message` (Laravel) or `fehler`.
+fn reason(answer: ureq::Response) -> String {
+    reason_from(&answer.into_string().unwrap_or_default())
 }
 
-/// Der lesbare Teil einer Fehlerantwort. Eine HTML-Seite (etwa vom Proxy,
-/// während Brain neu startet) wird nicht ins Protokoll gekippt.
-fn grund_aus(text: &str) -> String {
+/// The readable part of an error answer. An HTML page (say from the proxy
+/// while Brain restarts) is not dumped into the log.
+fn reason_from(text: &str) -> String {
     if text.trim_start().starts_with('<') {
         return "HTML page instead of JSON (proxy or restart?)".to_string();
     }
@@ -1547,121 +1549,120 @@ fn grund_aus(text: &str) -> String {
         .unwrap_or_else(|| text.chars().take(300).collect())
 }
 
-/// Eine Anfrage an `/api/v1/…`, mit einem frischen Token bei 401.
+/// A request to `/api/v1/…`, with a fresh token on 401.
 ///
-/// Der Rumpf geht als fertige Zeichenkette: genau die, deren Gewicht der
-/// Bündler gemessen hat. `send_json` serialisierte neu — heute gleich, aber
-/// die Grenze hängt an diesem einen Byte-Zähler.
-fn anfrage(
+/// The body goes as a finished string: exactly the one whose weight the
+/// bundler measured. `send_json` would serialize again; the same today, but
+/// the limit hangs on this one byte counter.
+fn request(
     c: &Connection,
-    methode: &str,
-    pfad: &str,
-    rumpf: Option<&str>,
-) -> Result<String, HttpFehler> {
-    anfrage_frist(c, methode, pfad, rumpf, FRIST_HTTP)
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<String, HttpError> {
+    request_with_timeout(c, method, path, body, HTTP_TIMEOUT)
 }
 
-/// Dasselbe mit eigener Frist.
+/// The same with its own timeout.
 ///
-/// Fuer Aufrufe, die in einem Pfad liegen, der auf nichts warten darf: Der
-/// Tray liest `leitung status --json` im Zwei-Sekunden-Takt, und eine Instanz,
-/// die 15 s nicht antwortet, haette dort einen sichtbar haengenden Tray zur
-/// Folge.
-fn anfrage_frist(
+/// For calls on a path that must not wait for anything: the tray reads
+/// `leitung status --json` every two seconds, and an instance not answering
+/// for 15 s would leave a visibly hanging tray.
+fn request_with_timeout(
     c: &Connection,
-    methode: &str,
-    pfad: &str,
-    rumpf: Option<&str>,
-    frist: Duration,
-) -> Result<String, HttpFehler> {
-    for versuch in 0..2 {
-        let token = mcp::access_token(c).map_err(HttpFehler::Sonst)?;
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    timeout: Duration,
+) -> Result<String, HttpError> {
+    for attempt in 0..2 {
+        let token = mcp::access_token(c).map_err(HttpError::Other)?;
 
-        let anfrage = ureq::request(methode, &api_url(c, pfad))
-            .timeout(frist)
+        let request = ureq::request(method, &api_url(c, path))
+            .timeout(timeout)
             .set("Accept", "application/json")
             .set("Authorization", &format!("Bearer {token}"));
 
-        let antwort = match rumpf {
-            Some(r) => anfrage
+        let answer = match body {
+            Some(r) => request
                 .set("Content-Type", "application/json")
                 .send_string(r),
-            None => anfrage.call(),
+            None => request.call(),
         };
 
-        return match antwort {
+        return match answer {
             Ok(a) => Ok(a.into_string().unwrap_or_default()),
-            Err(ureq::Error::Status(401, _)) if versuch == 0 => {
+            Err(ureq::Error::Status(401, _)) if attempt == 0 => {
                 mcp::token_verwerfen();
                 continue;
             }
-            Err(ureq::Error::Status(403, a)) => Err(HttpFehler::Verboten(grund(a))),
-            Err(ureq::Error::Status(409, _)) => Err(HttpFehler::Vorbei),
+            Err(ureq::Error::Status(403, a)) => Err(HttpError::Forbidden(reason(a))),
+            Err(ureq::Error::Status(409, _)) => Err(HttpError::Gone),
             Err(ureq::Error::Status(404, a)) => {
-                Err(HttpFehler::Unbekannt(format!("{pfad}: 404 {}", grund(a))))
+                Err(HttpError::NotFound(format!("{path}: 404 {}", reason(a))))
             }
             Err(ureq::Error::Status(422, a)) => {
                 let text = a.into_string().unwrap_or_default();
-                let wert = serde_json::from_str::<serde_json::Value>(&text).ok();
-                let zahl = |feld: &str| wert.as_ref()?.get(feld)?.as_u64();
+                let value = serde_json::from_str::<serde_json::Value>(&text).ok();
+                let number = |field: &str| value.as_ref()?.get(field)?.as_u64();
 
-                Err(HttpFehler::ZuGross {
-                    grund: format!("{pfad}: 422 {text}"),
-                    grenze: zahl("grenze"),
-                    gewicht: zahl("gewicht"),
+                Err(HttpError::TooLarge {
+                    reason: format!("{path}: 422 {text}"),
+                    limit: number("grenze"),
+                    weight: number("gewicht"),
                 })
             }
             Err(ureq::Error::Status(code, a)) => {
-                Err(HttpFehler::Sonst(format!("{pfad}: {code} {}", grund(a))))
+                Err(HttpError::Other(format!("{path}: {code} {}", reason(a))))
             }
-            Err(e) => Err(HttpFehler::Sonst(format!("{pfad}: {e}"))),
+            Err(e) => Err(HttpError::Other(format!("{path}: {e}"))),
         };
     }
 
-    Err(HttpFehler::Sonst(format!(
-        "{pfad}: 401 even with a fresh token."
+    Err(HttpError::Other(format!(
+        "{path}: 401 even with a fresh token."
     )))
 }
 
 // ---------------------------------------------------------------------------
-// Eingabe aus Brain
+// Input from Brain
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum Eingabe {
-    /// Tastendrücke, base64 — so wie `imkr tap` sie nimmt.
-    Tasten {
+pub enum Input {
+    /// Keystrokes, base64, the way `imkr tap` takes them.
+    Keys {
         pane: String,
         b64: String,
     },
-    /// Größenwunsch des Browsers. Stufe 1: ignoriert, das Pane behält seine.
-    Groesse,
-    Erstbild {
+    /// The browser's size request. Ignored for now: the pane keeps its own.
+    Resize,
+    FirstFrame {
         pane: String,
     },
-    Befehl(Befehl),
-    Ende {
+    Command(PaneCommand),
+    End {
         pane: String,
     },
-    /// Herzschlag der Vollbild-Seite: solange er kommt, wird der Zustand geschoben.
-    Zuschauer,
-    /// Brain möchte die Seite von `imkr web page`.
-    Seite,
-    /// In ein Pane tippen, über `imkr web send`.
-    Senden(Senden),
-    /// Die letzten Zeilen eines Panes lesen, für einen Agenten.
-    Lesen(Lesen),
-    /// Sitzungen, Fenster und Panes auflisten, für einen Agenten.
-    Sitzungen(Sitzungen),
+    /// Heartbeat of the full-screen page: while it comes, the state is pushed.
+    Viewer,
+    /// Brain wants the page from `imkr web page`.
+    Page,
+    /// Type into a pane, via `imkr web send`.
+    Send(SendRequest),
+    /// Read a pane's last lines, for an agent.
+    Read(ReadRequest),
+    /// List sessions, windows and panes, for an agent.
+    Sessions(SessionsRequest),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Senden {
-    /// Brains UUID, unverändert zurückzugeben; ohne sie kein Ergebnis.
-    pub auftrag: Option<serde_json::Value>,
-    /// Brain schickt keinen; ein fremder Name wäre ein Fehler dort. Sonst
-    /// `null` oder ein Name DIESES Geräts. Brain leitet nach Gerät weiter und
-    /// setzt hier den Gerätenamen aus „Meine Geräte“, nicht den von imkr.
+pub struct SendRequest {
+    /// Brain's UUID, to be returned unchanged; without it no result.
+    pub job: Option<serde_json::Value>,
+    /// Brain sends none; a foreign name would be an error there. Otherwise
+    /// `null` or a name of THIS device. Brain routes by device and puts the
+    /// device name from "My devices" here, not imkr's.
     pub host: Option<String>,
     pub session: String,
     pub pane: u64,
@@ -1669,88 +1670,88 @@ pub struct Senden {
     pub enter: bool,
 }
 
-/// `art: lesen` — die letzten Zeilen eines Panes, für einen Agenten.
+/// `art: lesen`: a pane's last lines, for an agent.
 ///
-/// **Bewusst ohne Textfeld.** Ausgeführt wird ausschliesslich `imkr read
-/// <pane> --lines <zeilen>`, gebaut hier aus Adresse und Zahl. Könnte ein
-/// `lesen` je einen mitgeschickten Befehl ausführen, wäre „darf sehen“ nur ein
-/// anderes Wort für „darf befehlen“ — und diese Grenze hängt allein hier.
+/// **Deliberately without a text field.** Only `imkr read <pane> --lines
+/// <lines>` is run, built here from address and number. If a `lesen` could run
+/// a command sent along, "may see" would just be another word for "may
+/// command", and that line is drawn here alone.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Lesen {
+pub struct ReadRequest {
     pub pane: String,
-    pub zeilen: u64,
-    pub frist: u64,
-    pub auftrag: serde_json::Value,
+    pub lines: u64,
+    pub timeout: u64,
+    pub job: serde_json::Value,
 }
 
-const LESEN_ZEILEN_VORGABE: u64 = 50;
-const LESEN_ZEILEN_HOECHST: u64 = 2000;
+const READ_LINES_DEFAULT: u64 = 50;
+const READ_LINES_MAX: u64 = 2000;
 
-/// `art: sitzungen` — welche Sitzungen, Fenster und Panes es hier gibt.
+/// `art: sitzungen`: which sessions, windows and panes exist here.
 ///
-/// **Die Nutzlast trägt nichts als Auftrag und Frist.** Noch eine Stufe
-/// strenger als [`Lesen`]: Dort ist eine Zahl im Spiel, hier nicht einmal
-/// das. Ausgeführt wird allein `imkr ls --json`, gebaut in [`sitzungen_zeile`]
-/// aus nichts als der Art. Es gibt kein Feld, über das der Aufrufer die
-/// Befehlszeile beeinflussen könnte — auch keine Option, kein `--all`, keinen
-/// Rechnernamen. Ein `--all` würde über ssh fremde Rechner befragen, und der
-/// Harness bleibt strikt lokal.
+/// **The payload carries nothing but job and timeout.** One step stricter than
+/// [`ReadRequest`]: there a number is involved, here not even that. Only
+/// `imkr ls --json` is run, built in [`sessions_command_line`] from nothing but the
+/// kind. There is no field through which the caller could influence the
+/// command line: no option, no `--all`, no machine name. An `--all` would
+/// query other machines over ssh, and the harness stays strictly local.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Sitzungen {
-    pub frist: u64,
-    pub auftrag: serde_json::Value,
+pub struct SessionsRequest {
+    pub timeout: u64,
+    pub job: serde_json::Value,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Befehl {
+pub struct PaneCommand {
     pub pane: String,
-    pub befehl: String,
-    pub frist: u64,
-    /// Geht unverändert zurück — Zahl oder Zeichenkette, wie Brain sie schickt.
-    pub auftrag: serde_json::Value,
+    pub command: String,
+    pub timeout: u64,
+    /// Goes back unchanged: number or string, as Brain sends it.
+    pub job: serde_json::Value,
 }
 
-/// Ist das eine Pane-Adresse auf DIESEM Rechner (`sitzung/nummer`)?
-pub fn pane_gueltig(pane: &str) -> bool {
-    let Some((sitzung, nummer)) = pane.split_once('/') else {
+/// Is this a pane address on THIS machine (`session/number`)?
+pub fn is_local_pane(pane: &str) -> bool {
+    let Some((session, number)) = pane.split_once('/') else {
         return false;
     };
 
-    // Kein führendes `-`: sonst läse imkr die Adresse als Option.
-    !sitzung.is_empty()
-        && !sitzung.starts_with('-')
-        && sitzung
+    // No leading `-`: otherwise imkr would read the address as an option.
+    !session.is_empty()
+        && !session.starts_with('-')
+        && session
             .chars()
             .all(|z| z.is_ascii_alphanumeric() || matches!(z, '-' | '_' | '.'))
-        && !nummer.is_empty()
-        && nummer.chars().all(|z| z.is_ascii_digit())
+        && !number.is_empty()
+        && number.chars().all(|z| z.is_ascii_digit())
 }
 
-/// Liest die Nutzlast eines `geraet.eingabe`.
-pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
-    let wert: serde_json::Value =
-        serde_json::from_str(daten).map_err(|e| format!("Cannot read the input: {e}"))?;
+/// Reads the payload of a `geraet.eingabe`.
+pub fn parse_input(data: &str) -> Result<Input, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(data).map_err(|e| format!("Cannot read the input: {e}"))?;
 
-    let art = wert
+    let kind = value
         .get("art")
         .and_then(|a| a.as_str())
         .ok_or("Input without art.")?;
 
-    match art {
-        "groesse" => return Ok(Eingabe::Groesse),
-        "zuschauer" => return Ok(Eingabe::Zuschauer),
-        "seite" => return Ok(Eingabe::Seite),
-        "senden" => return senden_lesen(&wert).map(Eingabe::Senden),
-        // Hier oben, weil es kein Pane HAT: Die Frage lautet „welche Panes
-        // gibt es". Ein Pane als Pflichtfeld wäre die Antwort in der Frage.
+    match kind {
+        "groesse" => return Ok(Input::Resize),
+        "zuschauer" => return Ok(Input::Viewer),
+        "seite" => return Ok(Input::Page),
+        "senden" => return parse_send(&value).map(Input::Send),
+        // Up here because it HAS no pane: the question is "which panes
+        // exist". A pane as a required field would be the answer in the
+        // question.
         "sitzungen" => {
-            return Ok(Eingabe::Sitzungen(Sitzungen {
-                frist: wert
+            return Ok(Input::Sessions(SessionsRequest {
+                timeout: value
                     .get("frist")
                     .and_then(serde_json::Value::as_u64)
-                    .unwrap_or(FRIST_BEFEHL_VORGABE)
-                    .clamp(1, FRIST_BEFEHL_HOECHST),
-                auftrag: wert
+                    .unwrap_or(COMMAND_TIMEOUT_DEFAULT)
+                    .clamp(1, COMMAND_TIMEOUT_MAX),
+                job: value
                     .get("auftrag")
                     .filter(|a| !a.is_null())
                     .cloned()
@@ -1760,12 +1761,12 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
         _ => {}
     }
 
-    let pane = wert
+    let pane = value
         .get("pane")
         .and_then(|p| p.as_str())
-        .ok_or_else(|| format!("Input “{art}” without pane."))?;
+        .ok_or_else(|| format!("Input “{kind}” without pane."))?;
 
-    if !pane_gueltig(pane) {
+    if !is_local_pane(pane) {
         return Err(format!(
             "Pane “{pane}” refused: only session/number on this machine."
         ));
@@ -1773,11 +1774,11 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
 
     let pane = pane.to_string();
 
-    match art {
+    match kind {
         "tasten" => {
-            let b64 = wert
+            let b64 = value
                 .get("b64")
-                .or_else(|| wert.get("tasten"))
+                .or_else(|| value.get("tasten"))
                 .and_then(|t| t.as_str())
                 .ok_or("Keys without b64.")?;
 
@@ -1785,136 +1786,137 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
                 .decode(b64)
                 .map_err(|_| "Keys are not valid base64.".to_string())?;
 
-            Ok(Eingabe::Tasten {
+            Ok(Input::Keys {
                 pane,
                 b64: b64.to_string(),
             })
         }
-        "erstbild" => Ok(Eingabe::Erstbild { pane }),
-        "ende" => Ok(Eingabe::Ende { pane }),
+        "erstbild" => Ok(Input::FirstFrame { pane }),
+        "ende" => Ok(Input::End { pane }),
         "befehl" => {
-            // Vertrag: `befehl{befehl,frist,auftrag}`. Flach geht auch, damit
-            // eine kleine Abweichung der Gegenseite nicht still verpufft.
-            let innen = wert
+            // Contract: `befehl{befehl,frist,auftrag}`. Flat works too, so a
+            // small deviation on the other side does not silently fizzle.
+            let inner = value
                 .get("befehl")
                 .filter(|b| b.is_object())
-                .unwrap_or(&wert);
+                .unwrap_or(&value);
 
-            let befehl = innen
+            let command = inner
                 .get("befehl")
                 .and_then(|b| b.as_str())
                 .filter(|b| !b.trim().is_empty())
                 .ok_or("Command without text.")?
                 .to_string();
 
-            let frist = innen
+            let timeout = inner
                 .get("frist")
                 .and_then(serde_json::Value::as_u64)
-                .unwrap_or(FRIST_BEFEHL_VORGABE)
-                .clamp(1, FRIST_BEFEHL_HOECHST);
+                .unwrap_or(COMMAND_TIMEOUT_DEFAULT)
+                .clamp(1, COMMAND_TIMEOUT_MAX);
 
-            let auftrag = innen
+            let job = inner
                 .get("auftrag")
-                .or_else(|| wert.get("auftrag"))
+                .or_else(|| value.get("auftrag"))
                 .filter(|a| !a.is_null())
                 .cloned()
                 .ok_or("Command without auftrag — the result would have no recipient.")?;
 
-            Ok(Eingabe::Befehl(Befehl {
+            Ok(Input::Command(PaneCommand {
                 pane,
-                befehl,
-                frist,
-                auftrag,
+                command,
+                timeout,
+                job,
             }))
         }
-        "lesen" => Ok(Eingabe::Lesen(Lesen {
+        "lesen" => Ok(Input::Read(ReadRequest {
             pane,
-            zeilen: wert
+            lines: value
                 .get("zeilen")
                 .and_then(serde_json::Value::as_u64)
-                .unwrap_or(LESEN_ZEILEN_VORGABE)
-                .clamp(1, LESEN_ZEILEN_HOECHST),
-            frist: wert
+                .unwrap_or(READ_LINES_DEFAULT)
+                .clamp(1, READ_LINES_MAX),
+            timeout: value
                 .get("frist")
                 .and_then(serde_json::Value::as_u64)
-                .unwrap_or(FRIST_BEFEHL_VORGABE)
-                .clamp(1, FRIST_BEFEHL_HOECHST),
-            auftrag: wert
+                .unwrap_or(COMMAND_TIMEOUT_DEFAULT)
+                .clamp(1, COMMAND_TIMEOUT_MAX),
+            job: value
                 .get("auftrag")
                 .filter(|a| !a.is_null())
                 .cloned()
                 .ok_or("Read without auftrag — the result would have no recipient.")?,
         })),
-        anders => Err(format!("Unknown input kind “{anders}”.")),
+        other => Err(format!("Unknown input kind “{other}”.")),
     }
 }
 
-/// Der `auftrag` eines `senden`-Ereignisses, auch wenn der Rest nicht taugt.
-fn senden_auftrag(daten: &str) -> Option<serde_json::Value> {
-    let wert: serde_json::Value = serde_json::from_str(daten).ok()?;
-    if wert.get("art")?.as_str()? != "senden" {
+/// The `auftrag` of a `senden` event, even if the rest is no good.
+fn send_job(data: &str) -> Option<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(data).ok()?;
+    if value.get("art")?.as_str()? != "senden" {
         return None;
     }
-    wert.get("auftrag").filter(|a| !a.is_null()).cloned()
+    value.get("auftrag").filter(|a| !a.is_null()).cloned()
 }
 
-/// Der `auftrag` eines abgelehnten `befehl` oder `lesen` — bei `befehl` auch
-/// verschachtelt, wie [`eingabe_lesen`] ihn annimmt.
-fn abgelehnter_auftrag(daten: &str) -> Option<serde_json::Value> {
-    let wert: serde_json::Value = serde_json::from_str(daten).ok()?;
-    let art = wert.get("art")?.as_str()?;
+/// The `auftrag` of a refused `befehl` or `lesen`; for `befehl` also nested,
+/// the way [`parse_input`] accepts it.
+fn refused_job(data: &str) -> Option<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_str(data).ok()?;
+    let kind = value.get("art")?.as_str()?;
 
-    if art != "befehl" && art != "lesen" && art != "sitzungen" {
+    if kind != "befehl" && kind != "lesen" && kind != "sitzungen" {
         return None;
     }
 
-    wert.get("auftrag")
-        .or_else(|| wert.get("befehl")?.get("auftrag"))
+    value
+        .get("auftrag")
+        .or_else(|| value.get("befehl")?.get("auftrag"))
         .filter(|a| !a.is_null())
         .cloned()
 }
 
-/// Liest ein `senden`. Das Pane kommt hier als Nummer plus Sitzung, wie
-/// `imkr web send` es nimmt — nicht als `sitzung/nummer`.
-fn senden_lesen(wert: &serde_json::Value) -> Result<Senden, String> {
-    let auftrag = wert.get("auftrag").filter(|a| !a.is_null()).cloned();
+/// Reads a `senden`. The pane comes as a number plus session here, the way
+/// `imkr web send` takes it, not as `session/number`.
+fn parse_send(value: &serde_json::Value) -> Result<SendRequest, String> {
+    let job = value.get("auftrag").filter(|a| !a.is_null()).cloned();
 
-    let session = wert
+    let session = value
         .get("session")
         .and_then(|s| s.as_str())
         .ok_or("Send without session.")?
         .to_string();
 
-    let pane = match wert.get("pane") {
+    let pane = match value.get("pane") {
         Some(serde_json::Value::Number(n)) => n.as_u64(),
         Some(serde_json::Value::String(t)) => t.parse().ok(),
         _ => None,
     }
     .ok_or("Send without a valid pane number.")?;
 
-    if !pane_gueltig(&format!("{session}/{pane}")) {
+    if !is_local_pane(&format!("{session}/{pane}")) {
         return Err(format!("Session “{session}” refused."));
     }
 
-    let host = match wert.get("host") {
+    let host = match value.get("host") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(h)) => Some(h.clone()),
         Some(_) => return Err("host is neither null nor a name.".to_string()),
     };
 
-    let text = wert
+    let text = value
         .get("text")
         .and_then(|t| t.as_str())
         .ok_or("Send without text.")?
         .to_string();
 
-    let enter = wert
+    let enter = value
         .get("enter")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
 
-    Ok(Senden {
-        auftrag,
+    Ok(SendRequest {
+        job,
         host,
         session,
         pane,
@@ -1924,33 +1926,33 @@ fn senden_lesen(wert: &serde_json::Value) -> Result<Senden, String> {
 }
 
 // ---------------------------------------------------------------------------
-// Die Web-Oberfläche von imkr (`imkr web page|state|send`)
+// imkr's web interface (`imkr web page|state|send`)
 // ---------------------------------------------------------------------------
 
-// Vertrag der AI-Brain-Seite vom 26.10.2026.
-const PFAD_ZUSTAND: &str = "geraete/zustand";
-const PFAD_SEITE: &str = "geraete/seite";
-/// `{auftrag, ok, error?}`; Brain zeigt `error` wortgleich an, also nur
-/// Sätze, die ein Mensch lesen kann. Gemeldet wird nur mit `auftrag`.
-const PFAD_SENDEN: &str = "geraete/senden-ergebnis";
+// The AI Brain side's contract.
+const STATE_PATH: &str = "geraete/zustand";
+const PAGE_PATH: &str = "geraete/seite";
+/// `{auftrag, ok, error?}`; Brain shows `error` verbatim, so only sentences a
+/// human can read. Reported only with an `auftrag`.
+const SEND_RESULT_PATH: &str = "geraete/senden-ergebnis";
 
-/// Was die Seite wiegen darf; Brain antwortet darüber mit 422.
-const GRENZE_SEITE: usize = 256_000;
+/// What the page may weigh; above that Brain answers 422.
+const PAGE_LIMIT: usize = 256_000;
 
-/// So oft wird der Zustand gelesen; geschoben wird bei Änderung …
-const ZUSTAND_PRUEFEN: Duration = Duration::from_secs(1);
-/// … und spätestens nach dieser Zeit auch ohne. Brain zählt ein Gerät als
-/// live, solange sein Zustand höchstens 15 s alt ist — 3 s lassen vier
-/// verpasste Läufe Luft.
-const ZUSTAND_TAKT: Duration = Duration::from_secs(3);
-/// Brain schlägt alle 10 s; nach 30 s Stille ist die Seite zu.
-const ZUSCHAUER_STILLE: Duration = Duration::from_secs(30);
+/// How often the state is read; it is pushed on change …
+const STATE_CHECK: Duration = Duration::from_secs(1);
+/// … and after this time at the latest even without one. Brain counts a
+/// device as live while its state is at most 15 s old; 3 s leaves room for
+/// four missed runs.
+const STATE_INTERVAL: Duration = Duration::from_secs(3);
+/// Brain beats every 10 s; after 30 s of silence the page is closed.
+const VIEWER_SILENCE: Duration = Duration::from_secs(30);
 
-/// Ruft `imkr web …` und gibt stdout zurück.
-fn imkr_web(was: &str, eingabe: Option<&str>) -> Result<String, String> {
-    let mut kind = Command::new("imkr")
-        .args(["web", was])
-        .stdin(if eingabe.is_some() {
+/// Runs `imkr web …` and returns stdout.
+fn imkr_web(what: &str, input: Option<&str>) -> Result<String, String> {
+    let mut child = Command::new("imkr")
+        .args(["web", what])
+        .stdin(if input.is_some() {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -1958,147 +1960,146 @@ fn imkr_web(was: &str, eingabe: Option<&str>) -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Could not start `imkr web {was}`: {e}"))?;
+        .map_err(|e| format!("Could not start `imkr web {what}`: {e}"))?;
 
-    if let (Some(text), Some(mut stdin)) = (eingabe, kind.stdin.take()) {
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
         let _ = stdin.write_all(text.as_bytes());
     }
 
-    let ausgang = kind
+    let output = child
         .wait_with_output()
-        .map_err(|e| format!("`imkr web {was}`: {e}"))?;
+        .map_err(|e| format!("`imkr web {what}`: {e}"))?;
 
-    let aus = String::from_utf8_lossy(&ausgang.stdout).to_string();
+    let out = String::from_utf8_lossy(&output.stdout).to_string();
 
-    if !ausgang.status.success() && aus.trim().is_empty() {
+    if !output.status.success() && out.trim().is_empty() {
         return Err(format!(
-            "`imkr web {was}` failed: {}",
-            String::from_utf8_lossy(&ausgang.stderr).trim()
+            "`imkr web {what}` failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
 
-    Ok(aus)
+    Ok(out)
 }
 
-/// Der Zustand, wie Brain ihn bekommt: ohne fremde Rechner.
+/// The state as Brain gets it: without other machines.
 ///
-/// `imkr web state` zeigt auch die Sitzungen der Rechner, die imkr von hier
-/// per SSH erreicht. Wer DIESES Gerät besitzt, hat damit aber keinen Zugriff
-/// auf jene — also verlassen sie den Rechner gar nicht erst (Stufe 1, mit
-/// so abgestimmt). Zurück kommt dazu der Name,
-/// unter dem imkr diesen Rechner kennt.
-pub fn zustand_filtern(roh: &str) -> Result<(String, String), String> {
-    let mut wert: serde_json::Value =
-        serde_json::from_str(roh).map_err(|e| format!("Cannot read the imkr state: {e}"))?;
+/// `imkr web state` also shows the sessions of machines imkr reaches from
+/// here over SSH. Owning THIS device grants no access to those, so they do not
+/// leave the machine at all. Also returned is the name imkr knows this
+/// machine by.
+pub fn filter_state(raw: &str) -> Result<(String, String), String> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("Cannot read the imkr state: {e}"))?;
 
-    let rechner = wert
+    let machine = value
         .get("machine")
         .and_then(|m| m.as_str())
         .ok_or("imkr state without machine.")?
         .to_string();
 
-    if let Some(obj) = wert.as_object_mut() {
+    if let Some(obj) = value.as_object_mut() {
         obj.insert("hosts".to_string(), serde_json::json!([]));
     }
 
-    Ok((rechner, wert.to_string()))
+    Ok((machine, value.to_string()))
 }
 
-/// Darf ein `senden` mit diesem host hier ausgeführt werden?
+/// May a `senden` with this host run here?
 ///
-/// Erlaubt sind nur Namen DIESES Geräts: der, unter dem imkr den Rechner
-/// kennt, und der Gerätename aus „Meine Geräte“ — bei Gleichnamigkeit hängt
-/// Brain die ersten Zeichen der Client-ID an. Brain stellt ohnehin nur
-/// Eigenes zu; geprüft wird trotzdem, denn hier endet die Leitung.
-pub fn host_erlaubt(host: Option<&str>, rechner: &str, geraet: &str, client_id: &str) -> bool {
+/// Only names of THIS device are allowed: the one imkr knows the machine by,
+/// and the device name from "My devices"; for duplicate names Brain appends
+/// the first characters of the client ID. Brain only delivers own things
+/// anyway; we check regardless, because the relay ends here.
+pub fn host_allowed(host: Option<&str>, machine: &str, device: &str, client_id: &str) -> bool {
     let Some(h) = host else {
         return true;
     };
 
-    if h == rechner || h == geraet {
+    if h == machine || h == device {
         return true;
     }
 
-    // `geraet` plus Kennung: die Zeichen danach (ohne Trenner) müssen der
-    // Anfang der Client-ID sein, mindestens vier.
-    let Some(rest) = h.strip_prefix(geraet) else {
+    // `geraet` plus suffix: the characters after it (without separators)
+    // must be the start of the client ID, at least four.
+    let Some(rest) = h.strip_prefix(device) else {
         return false;
     };
 
-    let kennung: String = rest.chars().filter(char::is_ascii_alphanumeric).collect();
+    let suffix: String = rest.chars().filter(char::is_ascii_alphanumeric).collect();
     let id: String = client_id
         .chars()
         .filter(char::is_ascii_alphanumeric)
         .collect();
 
-    kennung.len() >= 4 && id.starts_with(&kennung)
+    suffix.len() >= 4 && id.starts_with(&suffix)
 }
 
 /// `imkr 0.21.68` -> `0.21.68`.
 fn imkr_version() -> Option<String> {
-    let aus = Command::new("imkr").arg("version").output().ok()?;
-    let text = String::from_utf8_lossy(&aus.stdout);
+    let out = Command::new("imkr").arg("version").output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
 
     text.split_whitespace().last().map(str::to_string)
 }
 
-/// Die Seite an Brain — und merken, für welche imkr-Version sie dort liegt.
-fn seite_schieben(c: &Connection, endgueltig: &Arc<Mutex<Option<String>>>) {
+/// The page to Brain, and remember which imkr version it is there for.
+fn push_page(c: &Connection, fatal: &Arc<Mutex<Option<String>>>) {
     let Some(version) = imkr_version() else {
-        melden("imkr version unknown, page not sent.");
+        log("imkr version unknown, page not sent.");
         return;
     };
 
     let html = match imkr_web("page", None) {
         Ok(h) => h,
-        Err(grund) => {
-            melden(&grund);
+        Err(reason) => {
+            log(&reason);
             return;
         }
     };
 
-    let rumpf = serde_json::json!({ "html": html, "version": version }).to_string();
+    let body = serde_json::json!({ "html": html, "version": version }).to_string();
 
-    if rumpf.len() > GRENZE_SEITE {
-        melden(&format!(
+    if body.len() > PAGE_LIMIT {
+        log(&format!(
             "ERROR: the page weighs {} bytes, not sent.",
-            rumpf.len()
+            body.len()
         ));
         return;
     }
 
-    match anfrage(c, "POST", PFAD_SEITE, Some(&rumpf)) {
+    match request(c, "POST", PAGE_PATH, Some(&body)) {
         Ok(_) => {
-            melden(&format!(
+            log(&format!(
                 "Page for imkr {version} sent ({} bytes).",
-                rumpf.len()
+                body.len()
             ));
-            if let Ok(pfad) = ablage("leitung-seite.txt") {
-                let _ = std::fs::write(pfad, &version);
+            if let Ok(path) = store_path("leitung-seite.txt") {
+                let _ = std::fs::write(path, &version);
             }
         }
-        Err(HttpFehler::Verboten(grund)) => verbieten(endgueltig, &grund),
-        Err(e) => melden(&format!("Page not sent: {e:?}")),
+        Err(HttpError::Forbidden(reason)) => forbid(fatal, &reason),
+        Err(e) => log(&format!("Page not sent: {e:?}")),
     }
 }
 
-/// Beim Verbinden: die Seite nur dann, wenn Brain diese imkr-Version noch nicht hat.
-fn seite_wenn_neu(c: &Connection, endgueltig: &Arc<Mutex<Option<String>>>) {
-    let gemerkt = ablage("leitung-seite.txt")
+/// On connect: send the page only if Brain does not have this imkr version yet.
+fn send_page_if_new(c: &Connection, fatal: &Arc<Mutex<Option<String>>>) {
+    let remembered = store_path("leitung-seite.txt")
         .ok()
         .and_then(|p| std::fs::read_to_string(p).ok());
 
-    if imkr_version().is_some_and(|v| gemerkt.as_deref() != Some(v.as_str())) {
-        seite_schieben(c, endgueltig);
+    if imkr_version().is_some_and(|v| remembered.as_deref() != Some(v.as_str())) {
+        push_page(c, fatal);
     }
 }
 
-/// Herzschlag: solange die Leitung steht, unabhängig von Zuschauern.
-/// Daran sieht Brain, ob das Gerät für Agent-Befehle live ist.
-const PFAD_HERZSCHLAG: &str = "geraete/herzschlag";
-const HERZSCHLAG_TAKT: Duration = Duration::from_secs(60);
+/// Heartbeat: while the relay is up, regardless of viewers. Brain uses it to
+/// see whether the device is live for agent commands.
+const HEARTBEAT_PATH: &str = "geraete/herzschlag";
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(60);
 
-fn herzschlag_rumpf(imkr: Option<&str>, pane: Option<&str>) -> String {
+fn heartbeat_body(imkr: Option<&str>, pane: Option<&str>) -> String {
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
         "imkr": imkr,
@@ -2107,94 +2108,94 @@ fn herzschlag_rumpf(imkr: Option<&str>, pane: Option<&str>) -> String {
     .to_string()
 }
 
-/// Ob Brain den Herzschlag schon einmal mit 404 abgelehnt hat.
-static HERZSCHLAG_UNBEKANNT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// Whether Brain has refused the heartbeat with 404 before.
+static HEARTBEAT_UNKNOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Gemeldet wird nur der erste Schlag je Verbindung und jeder Fehler —
-/// sonst stünde das Protokoll jede Minute voll.
+/// Only the first beat per connection and every error are logged; otherwise
+/// the log would fill up every minute.
 ///
-/// **404 ist kein Fehler.** Es heisst: diese Brain-Instanz kennt den
-/// Herzschlag noch nicht. Brain bleibt fail-closed und schickt Befehle
-/// trotzdem mit Frist los; der Schlag macht die Meldung nur freundlicher.
-/// Deshalb einmal erwähnen und still weiterschlagen, statt jemanden suchen
-/// zu lassen.
-fn herzschlag(c: &Connection, endgueltig: &Arc<Mutex<Option<String>>>, erster: bool) {
+/// **404 is not an error.** It means this Brain instance does not know the
+/// heartbeat yet. Brain stays fail-closed and sends commands with a timeout
+/// anyway; the beat only makes the message friendlier. So mention it once and
+/// keep beating quietly instead of sending someone searching.
+fn heartbeat(c: &Connection, fatal: &Arc<Mutex<Option<String>>>, first: bool) {
     use std::sync::atomic::Ordering;
 
-    let pane = LAGE.lock().ok().and_then(|l| l.as_ref()?.pane.clone());
-    let rumpf = herzschlag_rumpf(imkr_version().as_deref(), pane.as_deref());
+    let pane = RELAY_STATE
+        .lock()
+        .ok()
+        .and_then(|l| l.as_ref()?.pane.clone());
+    let body = heartbeat_body(imkr_version().as_deref(), pane.as_deref());
 
-    match anfrage(c, "POST", PFAD_HERZSCHLAG, Some(&rumpf)) {
-        Ok(antwort) => {
-            if erster || HERZSCHLAG_UNBEKANNT.swap(false, Ordering::Relaxed) {
-                melden("Heartbeat accepted, continuing every 60 s.");
+    match request(c, "POST", HEARTBEAT_PATH, Some(&body)) {
+        Ok(answer) => {
+            if first || HEARTBEAT_UNKNOWN.swap(false, Ordering::Relaxed) {
+                log("Heartbeat accepted, continuing every 60 s.");
             }
 
-            freigabe_aus_schlag(&antwort);
+            grant_from_beat(&answer);
         }
-        Err(HttpFehler::Unbekannt(_)) => {
-            if !HERZSCHLAG_UNBEKANNT.swap(true, Ordering::Relaxed) {
-                melden("Brain does not know the heartbeat yet (404) — beating on quietly.");
+        Err(HttpError::NotFound(_)) => {
+            if !HEARTBEAT_UNKNOWN.swap(true, Ordering::Relaxed) {
+                log("Brain does not know the heartbeat yet (404) — beating on quietly.");
             }
         }
-        Err(HttpFehler::Verboten(grund)) => verbieten(endgueltig, &grund),
-        Err(e) => melden(&format!("Heartbeat not accepted: {e:?}")),
+        Err(HttpError::Forbidden(reason)) => forbid(fatal, &reason),
+        Err(e) => log(&format!("Heartbeat not accepted: {e:?}")),
     }
 }
 
-/// Was der Schlag über die Freigabe sagt — der Rückweg für einen ENTZUG.
+/// What the beat says about the grant: the way back for a REVOCATION.
 ///
-/// **Ohne diesen Rückweg bliebe eine automatische Leitung offen, bis jemand
-/// den Rechner neu startet.** Der Haken fällt in AI Brain, und der Rechner
-/// erfährt es nie — der Herzschlag war bis zum 27.10.2026 ein reines
-/// Einbahn-Signal.
+/// **Without this way back an automatic relay would stay open until someone
+/// restarts the machine.** The checkbox drops in AI Brain, and the machine
+/// never learns of it; the heartbeat used to be a one-way signal.
 ///
-/// Fällt der Haken, verschwindet `auto`, und die Leitung sieht ihren Schalter
-/// binnen einer Sekunde fallen und legt selbst auf — derselbe Weg wie beim
-/// Ablauf des Hand-Schalters, also einer statt zweier.
+/// When the checkbox drops, `auto` disappears, and the relay sees its switch
+/// drop within a second and hangs up by itself: the same way as when the
+/// manual switch expires, so one way instead of two.
 ///
-/// **Eine Antwort OHNE das Feld ändert nichts.** Eine ältere Instanz
-/// antwortet 204 ohne Rumpf; das heisst „ich kann die Frage nicht
-/// beantworten" und nicht „nein". Hier `auto` zu löschen hiesse, eine Leitung
-/// wegen fehlenden Wissens aufzulegen, die eben noch zu Recht stand.
-fn freigabe_aus_schlag(antwort: &str) {
-    let Some(freigabe) = freigabe_im_schlag(antwort) else {
+/// **An answer WITHOUT the field changes nothing.** An older instance answers
+/// 204 without a body; that means "I cannot answer the question", not "no".
+/// Clearing `auto` here would hang up a relay that was rightly up, for lack of
+/// knowledge.
+fn grant_from_beat(answer: &str) {
+    let Some(grant) = grant_in_beat(answer) else {
         return;
     };
 
-    if !freigabe && matches!(stand_jetzt(), Stand::Automatisch) {
-        melden("This machine is no longer granted — hanging up the automatic relay.");
+    if !grant && matches!(state_now(), SwitchState::Automatic) {
+        log("This machine is no longer granted — hanging up the automatic relay.");
     }
 
-    auto_setzen(freigabe);
+    set_auto(grant);
 
-    // Die Namen für die Leiste, und zwar HIER und nicht nur beim Aufbau der
-    // Leitung: Ein zweiter Haken, der dazukommt, während sie steht, macht die
-    // Anzeige sonst still unvollständig — und „wer sieht mit?" ist genau die
-    // Frage, für die sie da ist. Eine ältere Instanz schickt das Feld nicht
-    // mit; dann bleibt die Liste, wie sie war, statt leer zu werden.
-    if let Some(channels) = channels_im_schlag(antwort) {
-        lage_freigaben(&channels);
+    // The names for the bar, HERE and not only when the relay is set up: a
+    // second checkbox added while it is up would otherwise leave the display
+    // silently incomplete, and "who is watching?" is exactly the question it
+    // is for. An older instance does not send the field; then the list stays
+    // as it was instead of going empty.
+    if let Some(channels) = channels_in_beat(answer) {
+        set_relay_grants(&channels);
     }
 }
 
-/// Was im Rumpf einer Herzschlag-Antwort steht. `None` = keine Aussage.
-pub fn freigabe_im_schlag(antwort: &str) -> Option<bool> {
-    serde_json::from_str::<serde_json::Value>(antwort)
+/// What the body of a heartbeat answer says. `None` = no statement.
+pub fn grant_in_beat(answer: &str) -> Option<bool> {
+    serde_json::from_str::<serde_json::Value>(answer)
         .ok()?
         .get("freigabe")?
         .as_bool()
 }
 
-/// Die Channel-Namen aus derselben Antwort. `None` = das Feld fehlt.
+/// The channel names from the same answer. `None` = the field is missing.
 ///
-/// Der Unterschied zu einer leeren Liste ist der Punkt: Eine ältere
-/// Instanz sagt nichts über die Namen, und dann soll die Anzeige behalten, was
-/// sie hat. Eine leere Liste dagegen heisst „derzeit keine".
-pub fn channels_im_schlag(antwort: &str) -> Option<Vec<String>> {
+/// The difference to an empty list is the point: an older instance says
+/// nothing about the names, and then the display should keep what it has. An
+/// empty list instead means "none right now".
+pub fn channels_in_beat(answer: &str) -> Option<Vec<String>> {
     Some(
-        serde_json::from_str::<serde_json::Value>(antwort)
+        serde_json::from_str::<serde_json::Value>(answer)
             .ok()?
             .get("channels")?
             .as_array()?
@@ -2204,123 +2205,125 @@ pub fn channels_im_schlag(antwort: &str) -> Option<Vec<String>> {
     )
 }
 
-fn verbieten(endgueltig: &Arc<Mutex<Option<String>>>, grund: &str) {
-    if let Ok(mut g) = endgueltig.lock() {
-        *g = Some(format!("AI Brain refuses: {grund} — hanging up, no retry."));
+fn forbid(fatal: &Arc<Mutex<Option<String>>>, reason: &str) {
+    if let Ok(mut g) = fatal.lock() {
+        *g = Some(format!(
+            "AI Brain refuses: {reason} — hanging up, no retry."
+        ));
     }
 }
 
-/// Der Faden, der den Zustand schiebt, solange Herzschläge kommen.
-struct Zuschauer {
-    herzschlag: Arc<Mutex<Instant>>,
+/// The thread that pushes the state while heartbeats come.
+struct Viewer {
+    heartbeat: Arc<Mutex<Instant>>,
     halt: Arc<std::sync::atomic::AtomicBool>,
-    faden: JoinHandle<()>,
+    handle: JoinHandle<()>,
 }
 
-impl Zuschauer {
-    fn starten(c: &Connection, endgueltig: Arc<Mutex<Option<String>>>) -> Zuschauer {
-        let herzschlag = Arc::new(Mutex::new(Instant::now()));
+impl Viewer {
+    fn start(c: &Connection, fatal: Arc<Mutex<Option<String>>>) -> Viewer {
+        let heartbeat = Arc::new(Mutex::new(Instant::now()));
         let halt = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
         let c = c.clone();
-        let h = herzschlag.clone();
-        let stopp = halt.clone();
+        let h = heartbeat.clone();
+        let stop_flag = halt.clone();
 
-        let faden = std::thread::spawn(move || {
-            // imkr kann sich unter einer laufenden Leitung erneuern; wer jetzt
-            // zusieht, soll die Seite der Fassung bekommen, die antwortet.
-            seite_wenn_neu(&c, &endgueltig);
+        let handle = std::thread::spawn(move || {
+            // imkr can update itself under a running relay; whoever watches
+            // now should get the page of the version that answers.
+            send_page_if_new(&c, &fatal);
 
-            let mut zuletzt: Option<(Instant, String)> = None;
-            // Brain startet mal neu; dann zählt der erste Fehler und die Erholung,
-            // nicht jede Sekunde dazwischen.
-            let mut gestoert = false;
+            let mut last_sent: Option<(Instant, String)> = None;
+            // Brain restarts now and then; then the first error and the
+            // recovery count, not every second in between.
+            let mut failing = false;
 
             loop {
-                let still = h.lock().map_or(ZUSCHAUER_STILLE, |z| z.elapsed());
+                let silent = h.lock().map_or(VIEWER_SILENCE, |z| z.elapsed());
 
-                if stopp.load(std::sync::atomic::Ordering::Relaxed)
-                    || still >= ZUSCHAUER_STILLE
-                    || !schalter_gilt()
+                if stop_flag.load(std::sync::atomic::Ordering::Relaxed)
+                    || silent >= VIEWER_SILENCE
+                    || !switch_is_on()
                 {
                     break;
                 }
 
-                match imkr_web("state", None).and_then(|roh| zustand_filtern(&roh)) {
-                    Ok((_, zustand)) => {
-                        let faellig = zuletzt.as_ref().is_none_or(|(wann, alt)| {
-                            *alt != zustand || wann.elapsed() >= ZUSTAND_TAKT
+                match imkr_web("state", None).and_then(|raw| filter_state(&raw)) {
+                    Ok((_, state)) => {
+                        let due = last_sent.as_ref().is_none_or(|(when, old)| {
+                            *old != state || when.elapsed() >= STATE_INTERVAL
                         });
 
-                        if faellig {
-                            let rumpf = serde_json::json!({ "zustand": serde_json::from_str::<serde_json::Value>(&zustand).unwrap_or_default() }).to_string();
+                        if due {
+                            let body = serde_json::json!({ "zustand": serde_json::from_str::<serde_json::Value>(&state).unwrap_or_default() }).to_string();
 
-                            match anfrage(&c, "POST", PFAD_ZUSTAND, Some(&rumpf)) {
+                            match request(&c, "POST", STATE_PATH, Some(&body)) {
                                 Ok(_) => {
-                                    if gestoert {
-                                        melden("State accepted again.");
-                                        gestoert = false;
+                                    if failing {
+                                        log("State accepted again.");
+                                        failing = false;
                                     }
-                                    if zuletzt.is_none() {
-                                        melden(&format!("State accepted ({} bytes).", rumpf.len()));
+                                    if last_sent.is_none() {
+                                        log(&format!("State accepted ({} bytes).", body.len()));
                                     }
-                                    zuletzt = Some((Instant::now(), zustand));
+                                    last_sent = Some((Instant::now(), state));
                                 }
-                                Err(HttpFehler::Verboten(grund)) => {
-                                    verbieten(&endgueltig, &grund);
+                                Err(HttpError::Forbidden(reason)) => {
+                                    forbid(&fatal, &reason);
                                     break;
                                 }
                                 Err(e) => {
-                                    if !gestoert {
-                                        melden(&format!(
+                                    if !failing {
+                                        log(&format!(
                                             "State not sent: {e:?} — will report only the recovery."
                                         ));
                                     }
-                                    gestoert = true;
+                                    failing = true;
                                 }
                             }
                         }
                     }
-                    Err(grund) => melden(&grund),
+                    Err(reason) => log(&reason),
                 }
 
-                std::thread::sleep(ZUSTAND_PRUEFEN);
+                std::thread::sleep(STATE_CHECK);
             }
 
-            melden("Viewer gone — no longer pushing the state.");
+            log("Viewer gone — no longer pushing the state.");
         });
 
-        melden("Viewer present — pushing the state.");
+        log("Viewer present — pushing the state.");
 
-        Zuschauer {
-            herzschlag,
+        Viewer {
+            heartbeat,
             halt,
-            faden,
+            handle,
         }
     }
 
-    fn schlag(&self) {
-        if let Ok(mut z) = self.herzschlag.lock() {
+    fn beat(&self) {
+        if let Ok(mut z) = self.heartbeat.lock() {
             *z = Instant::now();
         }
     }
 
-    fn lebt(&self) -> bool {
-        !self.faden.is_finished()
+    fn alive(&self) -> bool {
+        !self.handle.is_finished()
     }
 
-    fn beenden(self) {
+    fn stop(self) {
         self.halt.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = self.faden.join();
+        let _ = self.handle.join();
     }
 }
 
-/// Tippt per `imkr web send` und meldet das Ergebnis an Brain.
-fn senden_melden(c: &Connection, s: &Senden) {
-    let ergebnis = (|| -> Result<(), String> {
-        let (eigener, _) = zustand_filtern(&imkr_web("state", None)?)?;
+/// Types via `imkr web send` and reports the result to Brain.
+fn send_and_report(c: &Connection, s: &SendRequest) {
+    let result = (|| -> Result<(), String> {
+        let (own, _) = filter_state(&imkr_web("state", None)?)?;
 
-        if !host_erlaubt(s.host.as_deref(), &eigener, &c.device_name, &c.client_id) {
+        if !host_allowed(s.host.as_deref(), &own, &c.device_name, &c.client_id) {
             return Err(format!(
                 "Foreign machine “{}”: this relay only shows “{}”.",
                 s.host.as_deref().unwrap_or_default(),
@@ -2328,366 +2331,359 @@ fn senden_melden(c: &Connection, s: &Senden) {
             ));
         }
 
-        // host immer null: der eigene Rechner, ohne dass imkr ihn als
-        // Fernrechner per SSH anspricht.
-        let auftrag = serde_json::json!({
+        // host always null: the own machine, without imkr addressing it as a
+        // remote machine over SSH.
+        let job = serde_json::json!({
             "host": null, "session": s.session, "pane": s.pane,
             "text": s.text, "enter": s.enter,
         })
         .to_string();
 
-        let antwort = imkr_web("send", Some(&auftrag))?;
-        let wert: serde_json::Value = serde_json::from_str(antwort.trim()).map_err(|_| {
+        let answer = imkr_web("send", Some(&job))?;
+        let value: serde_json::Value = serde_json::from_str(answer.trim()).map_err(|_| {
             format!(
                 "`imkr web send` gave an unreadable answer: {}",
-                antwort.trim()
+                answer.trim()
             )
         })?;
 
-        match wert.get("error").and_then(|e| e.as_str()) {
-            Some(fehler) => Err(fehler.to_string()),
+        match value.get("error").and_then(|e| e.as_str()) {
+            Some(err) => Err(err.to_string()),
             None => Ok(()),
         }
     })();
 
-    senden_ergebnis(c, s.auftrag.as_ref(), &ergebnis);
+    report_send_result(c, s.job.as_ref(), &result);
 }
 
-/// Meldet Brain, ob ein `senden` ankam. Ohne `auftrag` fragt niemand danach.
-fn senden_ergebnis(
+/// Reports to Brain whether a `senden` arrived. Without `auftrag` nobody asks.
+fn report_send_result(
     c: &Connection,
-    auftrag: Option<&serde_json::Value>,
-    ergebnis: &Result<(), String>,
+    job: Option<&serde_json::Value>,
+    result: &Result<(), String>,
 ) {
-    let Some(auftrag) = auftrag else {
-        if let Err(fehler) = ergebnis {
-            melden(&format!("Send failed: {fehler}"));
+    let Some(job) = job else {
+        if let Err(err) = result {
+            log(&format!("Send failed: {err}"));
         }
         return;
     };
 
-    let rumpf = match ergebnis {
-        Ok(()) => serde_json::json!({ "auftrag": auftrag, "ok": true }),
-        Err(fehler) => serde_json::json!({ "auftrag": auftrag, "ok": false, "error": fehler }),
+    let body = match result {
+        Ok(()) => serde_json::json!({ "auftrag": job, "ok": true }),
+        Err(err) => serde_json::json!({ "auftrag": job, "ok": false, "error": err }),
     }
     .to_string();
 
-    // Der Text steht nie im Protokoll — nur, ob es ging.
-    match anfrage(c, "POST", PFAD_SENDEN, Some(&rumpf)) {
-        Ok(_) => melden(&format!(
-            "Send for job {auftrag} reported ({}).",
-            if ergebnis.is_ok() { "ok" } else { "error" }
+    // The text never goes into the log, only whether it worked.
+    match request(c, "POST", SEND_RESULT_PATH, Some(&body)) {
+        Ok(_) => log(&format!(
+            "Send for job {job} reported ({}).",
+            if result.is_ok() { "ok" } else { "error" }
         )),
-        Err(e) => melden(&format!(
-            "Send result for job {auftrag} not reported: {e:?}"
-        )),
+        Err(e) => log(&format!("Send result for job {job} not reported: {e:?}")),
     }
 }
 
 // ---------------------------------------------------------------------------
-// Die Reihenfolge der Eingaben
+// The order of inputs
 // ---------------------------------------------------------------------------
 
-/// Das Feld, in dem Brain jedes Eingabe-Ereignis nummeriert.
-const EINGABE_SEQ: &str = "seq";
+/// The field in which Brain numbers each input event.
+const INPUT_SEQ: &str = "seq";
 
-/// So lange wird auf ein fehlendes Ereignis gewartet, bevor es übersprungen wird.
-const LUECKE_WARTEN: Duration = Duration::from_millis(300);
+/// How long to wait for a missing event before it is skipped.
+const GAP_WAIT: Duration = Duration::from_millis(300);
 
-/// Ordnet Eingabe-Ereignisse nach ihrer `seq`.
+/// Orders input events by their `seq`.
 ///
-/// **Warum.** Im ersten echten Test (26.10.2026) kam „echo hallo-äöü-e2e“ als
-/// „ech ohllao-äöüe-2e“ an: Brain broadcastete jede Taste in einer eigenen
-/// Anfrage, und parallele Anfragen überholen sich. Die Leitung selbst
-/// vertauscht nichts — aber sie ist die letzte Stelle, die es richten kann.
+/// **Why.** In the first real test "echo hallo-äöü-e2e" arrived as
+/// "ech ohllao-äöüe-2e": Brain broadcast every key in its own request, and
+/// parallel requests overtake each other. The relay itself swaps nothing, but
+/// it is the last place that can set it right.
 ///
-/// Fehlt eine Nummer, wird [`LUECKE_WARTEN`] gewartet und dann weitergemacht:
-/// ein verlorenes Ereignis darf das Terminal nicht anhalten. Was danach noch
-/// eintrifft, geht sofort durch statt verloren — eine Taste zu spät ist
-/// besser als eine verschluckte. Alles außer `tasten` geht ungeordnet
-/// durch, auch mit `seq`.
-pub struct Ordner {
-    naechste: Option<u64>,
-    puffer: BTreeMap<u64, String>,
-    /// Seit wann der Puffer auf eine fehlende Nummer wartet.
-    seit: Option<Instant>,
+/// If a number is missing, we wait [`GAP_WAIT`] and then carry on: a lost
+/// event must not stop the terminal. What arrives after that goes through at
+/// once instead of being lost; a key too late beats a swallowed one.
+/// Everything except `tasten` goes through unordered, even with `seq`.
+pub struct InputOrder {
+    next_seq: Option<u64>,
+    buffer: BTreeMap<u64, String>,
+    /// Since when the buffer has been waiting for a missing number.
+    since: Option<Instant>,
 }
 
-impl Ordner {
-    pub fn neu() -> Self {
-        Ordner {
-            naechste: None,
-            puffer: BTreeMap::new(),
-            seit: None,
+impl InputOrder {
+    pub fn new() -> Self {
+        InputOrder {
+            next_seq: None,
+            buffer: BTreeMap::new(),
+            since: None,
         }
     }
 
-    /// Ein Ereignis kommt an; zurück kommt, was jetzt verarbeitet werden kann.
-    pub fn eingang(&mut self, daten: String, jetzt: Instant) -> Vec<String> {
-        // Nur Tasten zählen auf derselben Folge; `seite` hat einen eigenen
-        // Zähler je Gerät und würde sonst Lücken vortäuschen.
-        let seq = serde_json::from_str::<serde_json::Value>(&daten)
+    /// An event arrives; returned is what can be processed now.
+    pub fn arrive(&mut self, data: String, now: Instant) -> Vec<String> {
+        // Only keys count on the same sequence; `seite` has its own counter
+        // per device and would otherwise fake gaps.
+        let seq = serde_json::from_str::<serde_json::Value>(&data)
             .ok()
             .filter(|v| v.get("art").and_then(|a| a.as_str()) == Some("tasten"))
-            .and_then(|v| v.get(EINGABE_SEQ)?.as_u64());
+            .and_then(|v| v.get(INPUT_SEQ)?.as_u64());
 
         let Some(seq) = seq else {
-            return vec![daten];
+            return vec![data];
         };
 
-        let naechste = *self.naechste.get_or_insert(seq);
+        let next_seq = *self.next_seq.get_or_insert(seq);
 
-        if seq < naechste {
-            // Eine Zählung von vorn (neu geöffnete Ansicht): erst alles
-            // Gepufferte hinaus, dann ab hier weiter.
-            if seq == 0 || naechste - seq > 100 {
-                let mut aus = self.alles();
-                aus.push(daten);
-                self.naechste = Some(seq + 1);
-                return aus;
+        if seq < next_seq {
+            // A count from the start (freshly opened view): first flush
+            // everything buffered, then carry on from here.
+            if seq == 0 || next_seq - seq > 100 {
+                let mut out = self.drain_all();
+                out.push(data);
+                self.next_seq = Some(seq + 1);
+                return out;
             }
 
-            // Ein Nachzügler nach übersprungener Lücke.
-            return vec![daten];
+            // A straggler after a skipped gap.
+            return vec![data];
         }
 
-        self.puffer.insert(seq, daten);
-        let aus = self.reife();
-        self.uhr(jetzt, !aus.is_empty());
+        self.buffer.insert(seq, data);
+        let out = self.ready();
+        self.clock(now, !out.is_empty());
 
-        aus
+        out
     }
 
-    /// Nach Ablauf der Wartezeit die Lücke überspringen.
-    pub fn takt(&mut self, jetzt: Instant) -> Vec<String> {
-        let Some(seit) = self.seit else {
+    /// Skips the gap once the wait is over.
+    pub fn tick(&mut self, now: Instant) -> Vec<String> {
+        let Some(since) = self.since else {
             return Vec::new();
         };
 
-        if jetzt.duration_since(seit) < LUECKE_WARTEN {
+        if now.duration_since(since) < GAP_WAIT {
             return Vec::new();
         }
 
-        self.naechste = self.puffer.keys().next().copied();
-        let aus = self.reife();
-        self.uhr(jetzt, true);
+        self.next_seq = self.buffer.keys().next().copied();
+        let out = self.ready();
+        self.clock(now, true);
 
-        aus
+        out
     }
 
-    fn reife(&mut self) -> Vec<String> {
-        let mut aus = Vec::new();
+    fn ready(&mut self) -> Vec<String> {
+        let mut out = Vec::new();
 
-        while let Some(naechste) = self.naechste {
-            let Some(daten) = self.puffer.remove(&naechste) else {
+        while let Some(next_seq) = self.next_seq {
+            let Some(data) = self.buffer.remove(&next_seq) else {
                 break;
             };
 
-            aus.push(daten);
-            self.naechste = Some(naechste + 1);
+            out.push(data);
+            self.next_seq = Some(next_seq + 1);
         }
 
-        aus
+        out
     }
 
-    /// Die Wartezeit läuft ab der ersten Lücke — und neu, sobald es voranging.
-    fn uhr(&mut self, jetzt: Instant, voran: bool) {
-        if self.puffer.is_empty() {
-            self.seit = None;
-        } else if voran || self.seit.is_none() {
-            self.seit = Some(jetzt);
+    /// The wait runs from the first gap, and anew as soon as there was progress.
+    fn clock(&mut self, now: Instant, progressed: bool) {
+        if self.buffer.is_empty() {
+            self.since = None;
+        } else if progressed || self.since.is_none() {
+            self.since = Some(now);
         }
     }
 
-    fn alles(&mut self) -> Vec<String> {
-        self.seit = None;
-        std::mem::take(&mut self.puffer).into_values().collect()
+    fn drain_all(&mut self) -> Vec<String> {
+        self.since = None;
+        std::mem::take(&mut self.buffer).into_values().collect()
     }
 }
 
 // ---------------------------------------------------------------------------
-// Die Steuerung: welches Pane, welcher Tap
+// The control: which pane, which tap
 // ---------------------------------------------------------------------------
 
-struct Steuerung {
+struct Control {
     c: Connection,
     tap: Option<Tap>,
-    zuschauer: Option<Zuschauer>,
-    /// Setzt ein Bündler bei 403 — die Hauptschleife legt dann auf.
-    endgueltig: Arc<Mutex<Option<String>>>,
+    viewer: Option<Viewer>,
+    /// Set by a bundler on 403; the main loop then hangs up.
+    fatal: Arc<Mutex<Option<String>>>,
 }
 
-impl Steuerung {
-    fn neu(c: Connection) -> Self {
-        Steuerung {
+impl Control {
+    fn new(c: Connection) -> Self {
+        Control {
             c,
             tap: None,
-            zuschauer: None,
-            endgueltig: Arc::new(Mutex::new(None)),
+            viewer: None,
+            fatal: Arc::new(Mutex::new(None)),
         }
     }
 
-    fn verarbeiten(&mut self, daten: &str) {
-        let eingabe = match eingabe_lesen(daten) {
+    fn process(&mut self, data: &str) {
+        let input = match parse_input(data) {
             Ok(e) => e,
-            Err(grund) => {
-                melden(&grund);
-                // Ein unlesbares `senden` mit Auftrag bekommt trotzdem eine
-                // Antwort — sonst wartet der Browser vergeblich.
-                if let Some(auftrag) = senden_auftrag(daten) {
+            Err(reason) => {
+                log(&reason);
+                // An unreadable `senden` with a job still gets an answer;
+                // otherwise the browser waits in vain.
+                if let Some(job) = send_job(data) {
                     let c = self.c.clone();
-                    std::thread::spawn(move || senden_ergebnis(&c, Some(&auftrag), &Err(grund)));
-                } else if let Some(auftrag) = abgelehnter_auftrag(daten) {
-                    // Dasselbe für `befehl` und `lesen`: der Agent soll den
-                    // Grund lesen, statt bis zur Frist „keine Antwort“ zu sehen.
+                    std::thread::spawn(move || report_send_result(&c, Some(&job), &Err(reason)));
+                } else if let Some(job) = refused_job(data) {
+                    // The same for `befehl` and `lesen`: the agent should read
+                    // the reason instead of seeing "no answer" until the timeout.
                     let c = self.c.clone();
-                    std::thread::spawn(move || abgelehnt_melden(&c, &auftrag, &grund));
+                    std::thread::spawn(move || report_refusal(&c, &job, &reason));
                 }
                 return;
             }
         };
 
-        match eingabe {
-            Eingabe::Groesse => {}
-            Eingabe::Zuschauer => match &self.zuschauer {
-                Some(z) if z.lebt() => z.schlag(),
+        match input {
+            Input::Resize => {}
+            Input::Viewer => match &self.viewer {
+                Some(z) if z.alive() => z.beat(),
                 _ => {
-                    if let Some(alt) = self.zuschauer.take() {
-                        alt.beenden();
+                    if let Some(old) = self.viewer.take() {
+                        old.stop();
                     }
-                    self.zuschauer = Some(Zuschauer::starten(&self.c, self.endgueltig.clone()));
+                    self.viewer = Some(Viewer::start(&self.c, self.fatal.clone()));
                 }
             },
-            Eingabe::Seite => {
-                melden("Page requested.");
+            Input::Page => {
+                log("Page requested.");
                 let c = self.c.clone();
-                let e = self.endgueltig.clone();
-                std::thread::spawn(move || seite_schieben(&c, &e));
+                let e = self.fatal.clone();
+                std::thread::spawn(move || push_page(&c, &e));
             }
-            Eingabe::Senden(senden) => {
+            Input::Send(send_req) => {
                 let c = self.c.clone();
-                std::thread::spawn(move || senden_melden(&c, &senden));
+                std::thread::spawn(move || send_and_report(&c, &send_req));
             }
-            Eingabe::Tasten { pane, b64 } => {
-                if let Some((tap, _)) = self.tap_fuer(&pane) {
-                    tap.schreiben(&serde_json::json!({ "input": b64 }));
+            Input::Keys { pane, b64 } => {
+                if let Some((tap, _)) = self.tap_for(&pane) {
+                    tap.write_json(&serde_json::json!({ "input": b64 }));
                 }
             }
-            Eingabe::Erstbild { pane } => {
-                // Ein frischer Tap beginnt ohnehin mit einem Vollbild; ein
-                // zweites gleich dahinter wäre doppelte Last.
-                if let Some((tap, false)) = self.tap_fuer(&pane) {
-                    tap.schreiben(&serde_json::json!({ "screen": true }));
+            Input::FirstFrame { pane } => {
+                // A fresh tap starts with a full screen anyway; a second one
+                // right behind it would be double load.
+                if let Some((tap, false)) = self.tap_for(&pane) {
+                    tap.write_json(&serde_json::json!({ "screen": true }));
                 }
             }
-            Eingabe::Ende { pane } => {
+            Input::End { pane } => {
                 if self.tap.as_ref().is_some_and(|t| t.pane == pane) {
-                    self.tap_beenden("end from the browser");
+                    self.end_tap("end from the browser");
                 }
             }
-            Eingabe::Befehl(befehl) => {
-                melden(&format!(
+            Input::Command(command) => {
+                log(&format!(
                     "Command for job {} in {} (timeout {} s)",
-                    befehl.auftrag, befehl.pane, befehl.frist
+                    command.job, command.pane, command.timeout
                 ));
                 let c = self.c.clone();
-                std::thread::spawn(move || befehl_melden(&c, &befehl));
+                std::thread::spawn(move || run_and_report_command(&c, &command));
             }
-            Eingabe::Lesen(lesen) => {
-                melden(&format!(
+            Input::Read(req) => {
+                log(&format!(
                     "Read for job {}: {} lines from {}",
-                    lesen.auftrag, lesen.zeilen, lesen.pane
+                    req.job, req.lines, req.pane
                 ));
                 let c = self.c.clone();
-                std::thread::spawn(move || lesen_melden(&c, &lesen));
+                std::thread::spawn(move || report_read(&c, &req));
             }
-            Eingabe::Sitzungen(sitzungen) => {
-                melden(&format!(
+            Input::Sessions(sessions) => {
+                log(&format!(
                     "Sessions for job {} (timeout {} s)",
-                    sitzungen.auftrag, sitzungen.frist
+                    sessions.job, sessions.timeout
                 ));
                 let c = self.c.clone();
-                std::thread::spawn(move || sitzungen_melden(&c, &sitzungen));
+                std::thread::spawn(move || report_sessions(&c, &sessions));
             }
         }
     }
 
-    /// Der Tap für dieses Pane — gestartet, wenn es noch keinen gibt. Das
-    /// `bool` sagt, ob er gerade neu ist.
-    fn tap_fuer(&mut self, pane: &str) -> Option<(&mut Tap, bool)> {
+    /// The tap for this pane, started if there is none yet. The `bool` says
+    /// whether it is new.
+    fn tap_for(&mut self, pane: &str) -> Option<(&mut Tap, bool)> {
         if self.tap.as_ref().is_some_and(|t| t.pane != pane) {
-            self.tap_beenden(&format!("switch to {pane}"));
+            self.end_tap(&format!("switch to {pane}"));
         }
 
-        let neu = self.tap.is_none();
+        let new = self.tap.is_none();
 
-        if neu {
-            match Tap::starten(&self.c, pane, self.endgueltig.clone()) {
+        if new {
+            match Tap::start(&self.c, pane, self.fatal.clone()) {
                 Ok(tap) => {
-                    melden(&format!("showing {pane}"));
-                    lage_pane(Some(pane));
+                    log(&format!("showing {pane}"));
+                    set_relay_pane(Some(pane));
                     self.tap = Some(tap);
                 }
-                Err(grund) => {
-                    melden(&grund);
+                Err(reason) => {
+                    log(&reason);
                     return None;
                 }
             }
         }
 
-        self.tap.as_mut().map(|t| (t, neu))
+        self.tap.as_mut().map(|t| (t, new))
     }
 
-    /// Beendet den Tap und wartet, bis sein Endemarker bei Brain ist.
+    /// Ends the tap and waits until its end marker has reached Brain.
     ///
-    /// **Das Warten ist der Punkt.** Brain führt die Live-Sitzung je GERÄT,
-    /// nicht je Pane, und erzwingt „ein Pane je Gerät“ nicht selbst. Liefe
-    /// das `ende` des alten Taps erst nach dem ersten Vollbild des neuen ein,
-    /// schlösse es dessen Sitzung — und `geraet_live_begonnen` des neuen fiele
-    /// ins Leere, weil Brain die Sitzung zu dem Zeitpunkt noch offen sah.
-    /// Ein Pane-Wechsel kostet damit höchstens einen POST, und das ist es wert.
-    fn tap_beenden(&mut self, grund: &str) {
+    /// **The waiting is the point.** Brain keeps the live session per DEVICE,
+    /// not per pane, and does not enforce "one pane per device" itself. If the
+    /// old tap's `ende` arrived only after the new one's first full screen, it
+    /// would close that session, and the new one's `geraet_live_begonnen` would
+    /// go nowhere, because Brain still saw the session open at that point. A
+    /// pane switch costs at most one POST this way, and that is worth it.
+    fn end_tap(&mut self, reason: &str) {
         if let Some(tap) = self.tap.take() {
-            melden(&format!("ending {}: {grund}", tap.pane));
-            lage_pane(None);
+            log(&format!("ending {}: {reason}", tap.pane));
+            set_relay_pane(None);
 
-            if let Some(buendler) = tap.beenden() {
-                let _ = buendler.join();
+            if let Some(bundler) = tap.stop() {
+                let _ = bundler.join();
             }
         }
     }
 
-    /// Ein Tap, dessen Pane endete, wird weggeräumt.
-    fn aufraeumen(&mut self) {
-        if self.tap.as_mut().is_some_and(|t| !t.lebt()) {
-            self.tap_beenden("pane or tap ended");
+    /// A tap whose pane ended is cleared away.
+    fn clean_up(&mut self) {
+        if self.tap.as_mut().is_some_and(|t| !t.alive()) {
+            self.end_tap("pane or tap ended");
         }
     }
 
-    fn alles_beenden(&mut self) {
-        if let Some(z) = self.zuschauer.take() {
-            z.beenden();
+    fn end_all(&mut self) {
+        if let Some(z) = self.viewer.take() {
+            z.stop();
         }
 
-        self.tap_beenden("relay hangs up");
+        self.end_tap("relay hangs up");
     }
 }
 
 struct Tap {
     pane: String,
-    kind: Child,
-    /// Geteilt mit dem Bündler: nach einem 409 fordert er selbst ein Vollbild an.
-    eingabe: Arc<Mutex<Option<ChildStdin>>>,
-    buendler: Option<JoinHandle<()>>,
+    child: Child,
+    /// Shared with the bundler: after a 409 it requests a full screen itself.
+    input: Arc<Mutex<Option<ChildStdin>>>,
+    bundler: Option<JoinHandle<()>>,
 }
 
 impl Tap {
-    fn starten(
-        c: &Connection,
-        pane: &str,
-        endgueltig: Arc<Mutex<Option<String>>>,
-    ) -> Result<Tap, String> {
-        let mut kind = Command::new("imkr")
+    fn start(c: &Connection, pane: &str, fatal: Arc<Mutex<Option<String>>>) -> Result<Tap, String> {
+        let mut child = Command::new("imkr")
             .args(["tap", pane, "--max", TAP_MAX])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -2695,19 +2691,19 @@ impl Tap {
             .spawn()
             .map_err(|e| format!("Could not start `imkr tap {pane}`: {e}"))?;
 
-        let ausgabe = kind.stdout.take().ok_or("imkr tap without output.")?;
-        let eingabe = Arc::new(Mutex::new(kind.stdin.take()));
+        let output = child.stdout.take().ok_or("imkr tap without output.")?;
+        let input = Arc::new(Mutex::new(child.stdin.take()));
 
-        // Lesen und Senden getrennt: Während ein POST läuft, liest der eine
-        // Faden weiter, und imkr staut nicht. Der andere bündelt, was sich
-        // bis dahin angesammelt hat, zu einem Block.
+        // Reading and sending apart: while a POST runs, one thread keeps
+        // reading and imkr does not back up. The other bundles what has
+        // gathered by then into one block.
         let (tx, rx) = mpsc::channel();
 
         std::thread::spawn(move || {
-            for zeile in BufReader::new(ausgabe).lines() {
-                let Ok(zeile) = zeile else { break };
+            for line in BufReader::new(output).lines() {
+                let Ok(line) = line else { break };
 
-                if let Some(z) = tap_zeile(&zeile) {
+                if let Some(z) = parse_tap_line(&line) {
                     if tx.send(z).is_err() {
                         break;
                     }
@@ -2717,67 +2713,67 @@ impl Tap {
 
         let c = c.clone();
         let p = pane.to_string();
-        let e = eingabe.clone();
-        let buendler = std::thread::spawn(move || posten(&c, &p, rx, &e, &endgueltig));
+        let e = input.clone();
+        let bundler = std::thread::spawn(move || post_blocks(&c, &p, rx, &e, &fatal));
 
         Ok(Tap {
             pane: pane.to_string(),
-            kind,
-            eingabe,
-            buendler: Some(buendler),
+            child,
+            input,
+            bundler: Some(bundler),
         })
     }
 
-    fn schreiben(&self, wert: &serde_json::Value) {
-        if let Ok(mut eingabe) = self.eingabe.lock() {
-            if let Some(stdin) = eingabe.as_mut() {
-                let _ = writeln!(stdin, "{wert}");
+    fn write_json(&self, value: &serde_json::Value) {
+        if let Ok(mut input) = self.input.lock() {
+            if let Some(stdin) = input.as_mut() {
+                let _ = writeln!(stdin, "{value}");
                 let _ = stdin.flush();
             }
         }
     }
 
-    fn lebt(&mut self) -> bool {
-        matches!(self.kind.try_wait(), Ok(None))
+    fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 
-    /// SIGTERM an imkr tap; der Bündler läuft aus und schickt den Endemarker.
-    fn beenden(mut self) -> Option<JoinHandle<()>> {
-        if let Ok(mut eingabe) = self.eingabe.lock() {
-            eingabe.take();
+    /// SIGTERM to imkr tap; the bundler runs out and sends the end marker.
+    fn stop(mut self) -> Option<JoinHandle<()>> {
+        if let Ok(mut input) = self.input.lock() {
+            input.take();
         }
 
-        if self.lebt() {
-            signal_beenden(self.kind.id());
+        if self.alive() {
+            terminate(self.child.id());
 
-            let beginn = Instant::now();
-            while self.lebt() && beginn.elapsed() < Duration::from_secs(3) {
+            let start = Instant::now();
+            while self.alive() && start.elapsed() < Duration::from_secs(3) {
                 std::thread::sleep(Duration::from_millis(50));
             }
 
-            if self.lebt() {
-                let _ = self.kind.kill();
+            if self.alive() {
+                let _ = self.child.kill();
             }
         }
 
-        let _ = self.kind.wait();
+        let _ = self.child.wait();
 
-        self.buendler.take()
+        self.bundler.take()
     }
 }
 
-/// Der Bündler-Faden: nimmt Tap-Zeilen und schickt sie als Blöcke an Brain.
-fn posten(
+/// The bundler thread: takes tap lines and sends them to Brain as blocks.
+fn post_blocks(
     c: &Connection,
     pane: &str,
-    rx: mpsc::Receiver<TapZeile>,
-    eingabe: &Arc<Mutex<Option<ChildStdin>>>,
-    endgueltig: &Arc<Mutex<Option<String>>>,
+    rx: mpsc::Receiver<TapLine>,
+    input: &Arc<Mutex<Option<ChildStdin>>>,
+    fatal: &Arc<Mutex<Option<String>>>,
 ) {
-    let mut b = Buendler::neu(pane);
+    let mut b = Bundler::new(pane);
 
-    let vollbild_anfordern = || {
-        if let Ok(mut e) = eingabe.lock() {
+    let request_full_screen = || {
+        if let Ok(mut e) = input.lock() {
             if let Some(stdin) = e.as_mut() {
                 let _ = writeln!(stdin, "{}", serde_json::json!({ "screen": true }));
                 let _ = stdin.flush();
@@ -2785,78 +2781,78 @@ fn posten(
         }
     };
 
-    while !b.beendet {
-        let zeilen: Vec<TapZeile> = match rx.recv() {
-            Ok(erste) => std::iter::once(erste)
+    while !b.finished {
+        let lines: Vec<TapLine> = match rx.recv() {
+            Ok(first) => std::iter::once(first)
                 .chain(rx.try_iter().take(255))
                 .collect(),
             Err(_) => {
-                // imkr ist weg, ohne `exit` zu sagen (SIGTERM). Der Browser
-                // soll trotzdem wissen, dass hier Schluss ist.
-                vec![TapZeile::Ende]
+                // imkr is gone without saying `exit` (SIGTERM). The browser
+                // should still know that this is the end.
+                vec![TapLine::Exit]
             }
         };
 
-        for block in b.aufnehmen(zeilen) {
-            // Der Riegel vor dem Netz: Brain sagte sonst 422, Reverb gar nichts.
-            // Er verkleinert auch: sonst käme dasselbe Vollbild gleich schwer
-            // wieder, und die Leitung drehte sich im Kreis.
-            if block.json.len() > b.grenze {
-                melden(&format!(
+        for block in b.take_lines(lines) {
+            // The bolt before the network: Brain would say 422, Reverb nothing
+            // at all. It also shrinks: otherwise the same full screen would come
+            // again just as heavy, and the relay would go in circles.
+            if block.json.len() > b.limit {
+                log(&format!(
                     "ERROR: block of {} bytes not sent, bundling smaller.",
                     block.json.len()
                 ));
-                b.verkleinern(b.grenze as u64, block.json.len() as u64);
-                b.nicht_angenommen(&block);
-                b.verloren(block.json.len() as u64);
-                vollbild_anfordern();
+                b.shrink(b.limit as u64, block.json.len() as u64);
+                b.not_accepted(&block);
+                b.lost(block.json.len() as u64);
+                request_full_screen();
                 break;
             }
 
-            match anfrage(c, "POST", "geraete/ausgabe", Some(&block.json)) {
-                Ok(_) => b.zugestellt(&block),
-                Err(HttpFehler::Vorbei) => {
-                    melden(&format!(
+            match request(c, "POST", "geraete/ausgabe", Some(&block.json)) {
+                Ok(_) => b.delivered(&block),
+                Err(HttpError::Gone) => {
+                    log(&format!(
                         "{pane}: Brain ended the tap (409), starting over with a full frame."
                     ));
-                    b.neu_beginnen();
-                    vollbild_anfordern();
+                    b.restart();
+                    request_full_screen();
                     break;
                 }
-                Err(HttpFehler::Verboten(grund)) => {
-                    if let Ok(mut g) = endgueltig.lock() {
+                Err(HttpError::Forbidden(reason)) => {
+                    if let Ok(mut g) = fatal.lock() {
                         *g = Some(format!(
-                            "AI Brain refuses the output: {grund} — hanging up, no retry."
+                            "AI Brain refuses the output: {reason} — hanging up, no retry."
                         ));
                     }
                     return;
                 }
-                Err(HttpFehler::ZuGross {
-                    grund,
-                    grenze,
-                    gewicht,
+                Err(HttpError::TooLarge {
+                    reason,
+                    limit,
+                    weight,
                 }) => {
-                    // Bei richtiger Stückelung darf das nicht vorkommen —
-                    // also ein Fehler im Protokoll. Behandelt wird es
-                    // trotzdem: Block weg, kleiner bündeln, neues Vollbild.
-                    melden(&format!("ERROR: block refused — {grund}"));
+                    // With correct chunking this must not happen, so it is a
+                    // protocol error. It is handled anyway: drop the block,
+                    // bundle smaller, new full screen.
+                    log(&format!("ERROR: block refused — {reason}"));
 
-                    if let (Some(grenze), Some(gewicht)) = (grenze, gewicht) {
-                        b.verkleinern(grenze, gewicht);
+                    if let (Some(limit), Some(weight)) = (limit, weight) {
+                        b.shrink(limit, weight);
                     }
 
-                    b.nicht_angenommen(&block);
-                    b.verloren(block.json.len() as u64);
-                    vollbild_anfordern();
+                    b.not_accepted(&block);
+                    b.lost(block.json.len() as u64);
+                    request_full_screen();
                     break;
                 }
-                Err(HttpFehler::Sonst(grund) | HttpFehler::Unbekannt(grund)) => {
-                    // Ob Brain den Block noch bekam, ist unbekannt. Also nicht
-                    // dieselbe seq noch einmal, sondern neu aufsetzen: was bis
-                    // zum nächsten Vollbild kommt, ist ohnehin überholt.
-                    melden(&format!("{pane}: output not delivered — {grund}"));
-                    b.verloren(block.json.len() as u64);
-                    vollbild_anfordern();
+                Err(HttpError::Other(reason) | HttpError::NotFound(reason)) => {
+                    // Whether Brain still got the block is unknown. So not the
+                    // same seq again but a fresh start: whatever comes before
+                    // the next full screen is outdated anyway.
+                    log(&format!("{pane}: output not delivered — {reason}"));
+                    b.lost(block.json.len() as u64);
+                    request_full_screen();
                     break;
                 }
             }
@@ -2865,55 +2861,55 @@ fn posten(
 }
 
 // ---------------------------------------------------------------------------
-// Der Bündler (rein, ohne Netz)
+// The bundler (pure, no network)
 // ---------------------------------------------------------------------------
 
-/// Eine Zeile von `imkr tap`.
+/// One line of `imkr tap`.
 #[derive(Debug, PartialEq, Eq)]
-pub enum TapZeile {
-    Schirm {
+pub enum TapLine {
+    Screen {
         bytes: Vec<u8>,
         rows: u64,
         cols: u64,
     },
-    Aus(Vec<u8>),
-    Luecke(u64),
-    Ende,
+    Output(Vec<u8>),
+    Gap(u64),
+    Exit,
 }
 
-pub fn tap_zeile(zeile: &str) -> Option<TapZeile> {
-    let wert: serde_json::Value = serde_json::from_str(zeile).ok()?;
+pub fn parse_tap_line(line: &str) -> Option<TapLine> {
+    let value: serde_json::Value = serde_json::from_str(line).ok()?;
     let b64 = |s: &serde_json::Value| {
         base64::engine::general_purpose::STANDARD
             .decode(s.as_str()?)
             .ok()
     };
 
-    if let Some(schirm) = wert.get("screen") {
-        return Some(TapZeile::Schirm {
-            bytes: b64(schirm)?,
-            rows: wert.get("rows")?.as_u64()?,
-            cols: wert.get("cols")?.as_u64()?,
+    if let Some(screen) = value.get("screen") {
+        return Some(TapLine::Screen {
+            bytes: b64(screen)?,
+            rows: value.get("rows")?.as_u64()?,
+            cols: value.get("cols")?.as_u64()?,
         });
     }
 
-    if let Some(aus) = wert.get("out") {
-        return Some(TapZeile::Aus(b64(aus)?));
+    if let Some(out) = value.get("out") {
+        return Some(TapLine::Output(b64(out)?));
     }
 
-    if let Some(n) = wert.get("gap") {
-        return Some(TapZeile::Luecke(n.as_u64()?));
+    if let Some(n) = value.get("gap") {
+        return Some(TapLine::Gap(n.as_u64()?));
     }
 
-    wert.get("exit").map(|_| TapZeile::Ende)
+    value.get("exit").map(|_| TapLine::Exit)
 }
 
-/// Wie viele Bytes am Ende ein angebrochenes UTF-8-Zeichen sind.
+/// How many bytes at the end are an incomplete UTF-8 character.
 ///
-/// Die werden zurückgehalten und dem nächsten Block vorangestellt. Sonst
-/// wäre ein Block, der mitten in einem „ä“ endet, kein UTF-8 mehr und ginge
-/// als base64 — und der nächste ebenso.
-pub fn angebrochen_am_ende(bytes: &[u8]) -> usize {
+/// They are held back and put in front of the next block. Otherwise a block
+/// ending in the middle of an "ä" would no longer be UTF-8 and would go as
+/// base64, and so would the next one.
+pub fn incomplete_utf8_tail(bytes: &[u8]) -> usize {
     let n = bytes.len();
 
     for k in 1..=n.min(3) {
@@ -2923,50 +2919,49 @@ pub fn angebrochen_am_ende(bytes: &[u8]) -> usize {
             continue;
         }
 
-        let noetig = match b {
+        let needed = match b {
             0xF0.. => 4,
             0xE0.. => 3,
             0xC0.. => 2,
             _ => 1,
         };
 
-        return if noetig > k { k } else { 0 };
+        return if needed > k { k } else { 0 };
     }
 
     0
 }
 
-/// Teilt in Stücke von höchstens `roh` Bytes, nie mitten in einem
-/// UTF-8-Zeichen.
-pub fn stuecke(bytes: &[u8], roh: usize) -> Vec<&[u8]> {
-    let mut aus = Vec::new();
+/// Splits into pieces of at most `raw` bytes, never inside a UTF-8 character.
+pub fn split_utf8(bytes: &[u8], raw: usize) -> Vec<&[u8]> {
+    let mut out = Vec::new();
     let mut i = 0;
 
     while i < bytes.len() {
-        let mut ende = (i + roh).min(bytes.len());
+        let mut end = (i + raw).min(bytes.len());
 
-        if ende < bytes.len() {
-            while ende > i && bytes[ende] & 0xC0 == 0x80 {
-                ende -= 1;
+        if end < bytes.len() {
+            while end > i && bytes[end] & 0xC0 == 0x80 {
+                end -= 1;
             }
 
-            if ende == i {
-                ende = (i + roh).min(bytes.len());
+            if end == i {
+                end = (i + raw).min(bytes.len());
             }
         }
 
-        aus.push(&bytes[i..ende]);
-        i = ende;
+        out.push(&bytes[i..end]);
+        i = end;
     }
 
-    aus
+    out
 }
 
-/// `text`, wenn das als JSON kürzer ist als base64 — sonst `b64`.
+/// `text` if that is shorter as JSON than base64, else `b64`.
 ///
-/// Terminal-Ausgabe ist voller ESC, und jedes wird in JSON zu sechs Zeichen.
-/// Für eine bunte Ausgabe ist base64 deshalb manchmal die kürzere Form.
-pub fn kodieren(bytes: &[u8]) -> (&'static str, String) {
+/// Terminal output is full of ESC, and each one becomes six characters in
+/// JSON. For colourful output base64 is therefore sometimes the shorter form.
+pub fn encode_bytes(bytes: &[u8]) -> (&'static str, String) {
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
 
     if let Ok(text) = std::str::from_utf8(bytes) {
@@ -2980,277 +2975,279 @@ pub fn kodieren(bytes: &[u8]) -> (&'static str, String) {
     ("b64", b64)
 }
 
-/// Eine fertige Nutzlast für `/geraete/ausgabe`.
+/// A finished payload for `/geraete/ausgabe`.
 #[derive(Debug)]
 pub struct Block {
     pub json: String,
     pub seq: u64,
-    pub vollbild: bool,
+    pub full_screen: bool,
 }
 
-pub struct Buendler {
+pub struct Bundler {
     pane: String,
     seq: u64,
     rest: Vec<u8>,
-    verworfen: u64,
-    wartet_auf_schirm: bool,
-    /// Kam für diesen Tap schon ein Vollbild bei Brain AN? Ohne das kein `ende`:
-    /// Brain kennt die Sitzung je Gerät, und ein `ende` ohne Anfang träfe im
-    /// Zweifel eine fremde.
-    begonnen: bool,
-    pub beendet: bool,
-    /// Rohbytes je Block; schrumpft, wenn Brain mit 422 und `grenze` antwortet.
-    roh: usize,
-    /// Was eine ganze Nutzlast wiegen darf — Brains `grenze`, sobald bekannt.
-    pub grenze: usize,
+    dropped: u64,
+    awaiting_screen: bool,
+    /// Has a full screen for this tap ARRIVED at Brain yet? Without it no
+    /// `ende`: Brain keeps the session per device, and an `ende` without a
+    /// start might hit someone else's.
+    started: bool,
+    pub finished: bool,
+    /// Raw bytes per block; shrinks when Brain answers 422 with `grenze`.
+    raw: usize,
+    /// What a whole payload may weigh: Brain's `grenze` once known.
+    pub limit: usize,
 }
 
-impl Buendler {
-    pub fn neu(pane: &str) -> Self {
-        Buendler {
+impl Bundler {
+    pub fn new(pane: &str) -> Self {
+        Bundler {
             pane: pane.to_string(),
             seq: 0,
             rest: Vec::new(),
-            verworfen: 0,
-            wartet_auf_schirm: true,
-            begonnen: false,
-            beendet: false,
-            roh: ROH_BLOCK,
-            grenze: GRENZE_BLOCK,
+            dropped: 0,
+            awaiting_screen: true,
+            started: false,
+            finished: false,
+            raw: RAW_BLOCK,
+            limit: BLOCK_LIMIT,
         }
     }
 
-    /// Nimmt eine Folge von Tap-Zeilen und gibt die fertigen Nutzlasten.
+    /// Takes a run of tap lines and returns the finished payloads.
     ///
-    /// Aufeinanderfolgende `out` werden zusammengelegt — das ist das Bündeln.
-    /// Alles vor dem ersten Vollbild (und nach einer Lücke bis zum nächsten)
-    /// wird nur gezählt: ohne Vollbild davor kann der Browser es nicht
-    /// einordnen.
-    pub fn aufnehmen(&mut self, zeilen: Vec<TapZeile>) -> Vec<Block> {
-        let mut aus = Vec::new();
-        let mut puffer = Vec::new();
+    /// Consecutive `out` lines are merged; that is the bundling. Everything
+    /// before the first full screen (and after a gap until the next one) is
+    /// only counted: without a full screen before it the browser cannot place
+    /// it.
+    pub fn take_lines(&mut self, lines: Vec<TapLine>) -> Vec<Block> {
+        let mut out = Vec::new();
+        let mut buffer = Vec::new();
 
-        for zeile in zeilen {
-            match zeile {
-                TapZeile::Aus(bytes) => {
-                    if self.wartet_auf_schirm {
-                        self.verworfen += bytes.len() as u64;
+        for line in lines {
+            match line {
+                TapLine::Output(bytes) => {
+                    if self.awaiting_screen {
+                        self.dropped += bytes.len() as u64;
                     } else {
-                        puffer.extend(bytes);
+                        buffer.extend(bytes);
                     }
                 }
-                TapZeile::Schirm { bytes, rows, cols } => {
-                    self.fliessend(&mut puffer, &mut aus);
-                    self.schirm(&bytes, rows, cols, &mut aus);
+                TapLine::Screen { bytes, rows, cols } => {
+                    self.flow(&mut buffer, &mut out);
+                    self.screen(&bytes, rows, cols, &mut out);
                 }
-                TapZeile::Luecke(n) => {
-                    self.fliessend(&mut puffer, &mut aus);
-                    self.verworfen += n + self.rest.len() as u64;
+                TapLine::Gap(n) => {
+                    self.flow(&mut buffer, &mut out);
+                    self.dropped += n + self.rest.len() as u64;
                     self.rest.clear();
-                    self.wartet_auf_schirm = true;
+                    self.awaiting_screen = true;
                 }
-                TapZeile::Ende => {
-                    self.fliessend(&mut puffer, &mut aus);
-                    self.beendet = true;
+                TapLine::Exit => {
+                    self.flow(&mut buffer, &mut out);
+                    self.finished = true;
 
-                    // Auch ein Vollbild aus DIESEM Schub zählt: es geht vor
-                    // dem `ende` hinaus und eröffnet die Sitzung.
-                    if self.begonnen || aus.iter().any(|b| b.vollbild) {
-                        aus.push(self.ende());
+                    // A full screen from THIS batch counts too: it goes out
+                    // before the `ende` and opens the session.
+                    if self.started || out.iter().any(|b| b.full_screen) {
+                        out.push(self.end_block());
                     }
 
-                    return aus;
+                    return out;
                 }
             }
         }
 
-        self.fliessend(&mut puffer, &mut aus);
+        self.flow(&mut buffer, &mut out);
 
-        aus
+        out
     }
 
-    /// Nach 409: von vorn, seq 0, erst wieder ab einem Vollbild.
+    /// After 409: from the start, seq 0, again only from a full screen on.
     ///
-    /// `beendet` fällt mit zurück: ging der Endemarker im selben Schub
-    /// verloren, schickt der Faden ihn neu, sobald imkr weg ist.
-    pub fn neu_beginnen(&mut self) {
+    /// `finished` resets too: if the end marker got lost in the same batch, the
+    /// thread sends it again as soon as imkr is gone.
+    pub fn restart(&mut self) {
         self.seq = 0;
-        self.begonnen = false;
-        self.beendet = false;
+        self.started = false;
+        self.finished = false;
         self.rest.clear();
-        self.wartet_auf_schirm = true;
+        self.awaiting_screen = true;
     }
 
-    /// Brain hat den Block sicher NICHT angenommen (422, oder der eigene
-    /// Riegel): seine seq und alle danach gelten als nie vergeben.
+    /// Brain surely did NOT accept the block (422, or our own bolt): its seq
+    /// and all after it count as never assigned.
     ///
-    /// Sonst begänne die nächste angenommene Folge mit einer Lücke, und der
-    /// Browser hielte das für verlorene Ausgabe. Bei einem Netzfehler gilt
-    /// das NICHT — da ist offen, ob Brain den Block bekam.
-    pub fn nicht_angenommen(&mut self, block: &Block) {
+    /// Otherwise the next accepted run would start with a gap, and the browser
+    /// would take that for lost output. This does NOT apply on a network
+    /// error: there it is open whether Brain got the block.
+    pub fn not_accepted(&mut self, block: &Block) {
         self.seq = self.seq.min(block.seq);
     }
 
-    /// Brain hat den Block angenommen.
-    pub fn zugestellt(&mut self, block: &Block) {
-        if block.vollbild {
-            self.begonnen = true;
+    /// Brain accepted the block.
+    pub fn delivered(&mut self, block: &Block) {
+        if block.full_screen {
+            self.started = true;
         }
     }
 
-    /// Brain meldet 422 mit `grenze` und `gewicht`: künftig kleiner bündeln.
+    /// Brain reports 422 with `grenze` and `gewicht`: bundle smaller from now on.
     ///
-    /// Das Verhältnis aus beiden sagt, wie stark der Block über der Grenze
-    /// lag; zehn Prozent Abschlag dazu, damit nicht der nächste Block gerade
-    /// wieder knapp darüber liegt. Nie unter 1 KB — kleiner hilft nicht, nur
-    /// mehr Anfragen.
-    pub fn verkleinern(&mut self, grenze: u64, gewicht: u64) {
-        self.grenze = self.grenze.min(grenze as usize);
+    /// The ratio of the two says how far the block was over the limit; ten
+    /// percent off on top, so the next block is not just barely over again.
+    /// Never below 1 KB: smaller does not help, it only means more requests.
+    pub fn shrink(&mut self, limit: u64, weight: u64) {
+        self.limit = self.limit.min(usize::try_from(limit).unwrap_or(usize::MAX));
 
-        if gewicht > 0 {
-            let neu =
-                (self.roh as u128 * u128::from(grenze) * 9 / (u128::from(gewicht) * 10)) as usize;
-            self.roh = neu.clamp(1024, self.roh.max(1024));
+        if weight > 0 {
+            let raw = u128::try_from(self.raw).unwrap_or(u128::MAX);
+            let new =
+                raw.saturating_mul(u128::from(limit)).saturating_mul(9) / (u128::from(weight) * 10);
+            let new = usize::try_from(new).unwrap_or(usize::MAX);
+            self.raw = new.clamp(1024, self.raw.max(1024));
         }
     }
 
-    /// Ein Block kam nicht an: zählen und auf das nächste Vollbild warten.
-    pub fn verloren(&mut self, bytes: u64) {
-        self.verworfen += bytes;
-        self.beendet = false;
+    /// A block did not arrive: count it and wait for the next full screen.
+    pub fn lost(&mut self, bytes: u64) {
+        self.dropped += bytes;
+        self.finished = false;
         self.rest.clear();
-        self.wartet_auf_schirm = true;
+        self.awaiting_screen = true;
     }
 
-    fn fliessend(&mut self, puffer: &mut Vec<u8>, aus: &mut Vec<Block>) {
-        if puffer.is_empty() {
+    fn flow(&mut self, buffer: &mut Vec<u8>, out: &mut Vec<Block>) {
+        if buffer.is_empty() {
             return;
         }
 
         let mut bytes = std::mem::take(&mut self.rest);
-        bytes.append(puffer);
+        bytes.append(buffer);
 
-        let halt = angebrochen_am_ende(&bytes);
+        let halt = incomplete_utf8_tail(&bytes);
         self.rest = bytes.split_off(bytes.len() - halt);
 
-        for stueck in stuecke(&bytes, self.roh) {
-            aus.push(self.block(stueck, false, None));
+        for piece in split_utf8(&bytes, self.raw) {
+            out.push(self.block(piece, false, None));
         }
     }
 
-    fn schirm(&mut self, bytes: &[u8], rows: u64, cols: u64, aus: &mut Vec<Block>) {
-        // Ein Vollbild ersetzt alles davor — auch ein angebrochenes Zeichen.
-        self.verworfen += self.rest.len() as u64;
+    fn screen(&mut self, bytes: &[u8], rows: u64, cols: u64, out: &mut Vec<Block>) {
+        // A full screen replaces everything before it, an incomplete
+        // character too.
+        self.dropped += self.rest.len() as u64;
         self.rest.clear();
-        self.wartet_auf_schirm = false;
+        self.awaiting_screen = false;
 
-        let teile = stuecke(bytes, self.roh);
-        let teile: Vec<&[u8]> = if teile.is_empty() {
+        let pieces = split_utf8(bytes, self.raw);
+        let pieces: Vec<&[u8]> = if pieces.is_empty() {
             vec![&[][..]]
         } else {
-            teile
+            pieces
         };
 
-        for (i, stueck) in teile.into_iter().enumerate() {
-            let groesse = (i == 0).then_some((rows, cols));
-            aus.push(self.block(stueck, i == 0, groesse));
+        for (i, piece) in pieces.into_iter().enumerate() {
+            let size = (i == 0).then_some((rows, cols));
+            out.push(self.block(piece, i == 0, size));
         }
     }
 
-    fn ende(&mut self) -> Block {
+    fn end_block(&mut self) -> Block {
         let rest = std::mem::take(&mut self.rest);
 
-        let mut block = self.roh_block(&rest, false, None);
+        let mut block = self.raw_block(&rest, false, None);
         block.insert("ende".to_string(), true.into());
 
         Block {
             json: serde_json::Value::Object(block).to_string(),
             seq: self.seq - 1,
-            vollbild: false,
+            full_screen: false,
         }
     }
 
-    fn block(&mut self, bytes: &[u8], vollbild: bool, groesse: Option<(u64, u64)>) -> Block {
-        let json = serde_json::Value::Object(self.roh_block(bytes, vollbild, groesse)).to_string();
+    fn block(&mut self, bytes: &[u8], full_screen: bool, size: Option<(u64, u64)>) -> Block {
+        let json = serde_json::Value::Object(self.raw_block(bytes, full_screen, size)).to_string();
 
         Block {
             json,
             seq: self.seq - 1,
-            vollbild,
+            full_screen,
         }
     }
 
-    fn roh_block(
+    fn raw_block(
         &mut self,
         bytes: &[u8],
-        vollbild: bool,
-        groesse: Option<(u64, u64)>,
+        full_screen: bool,
+        size: Option<(u64, u64)>,
     ) -> serde_json::Map<String, serde_json::Value> {
         let mut m = serde_json::Map::new();
         m.insert("pane".to_string(), self.pane.clone().into());
         m.insert("seq".to_string(), self.seq.into());
         self.seq += 1;
 
-        if vollbild {
+        if full_screen {
             m.insert("vollbild".to_string(), true.into());
             m.insert(
                 "verworfen".to_string(),
-                std::mem::take(&mut self.verworfen).into(),
+                std::mem::take(&mut self.dropped).into(),
             );
         }
 
-        if let Some((rows, cols)) = groesse {
+        if let Some((rows, cols)) = size {
             m.insert(
                 "groesse".to_string(),
                 serde_json::json!({ "rows": rows, "cols": cols }),
             );
         }
 
-        let (feld, wert) = kodieren(bytes);
-        m.insert(feld.to_string(), wert.into());
+        let (field, value) = encode_bytes(bytes);
+        m.insert(field.to_string(), value.into());
 
         m
     }
 }
 
 // ---------------------------------------------------------------------------
-// Befehle
+// Commands
 // ---------------------------------------------------------------------------
 
-/// Kürzt auf höchstens `grenze` Bytes und behält das ENDE — bei einem Befehl
-/// steht dort, was schiefging.
+/// Cuts to at most `limit` bytes and keeps the END: for a command, that is
+/// where it says what went wrong.
 ///
-/// **Gemessen wird, was auf dem Draht steht: die JSON-Form.** Brain lehnt ein
-/// Ergebnis über 40 000 Bytes ab, und Befehlsausgabe ist oft bunt — jedes ESC
-/// wird in JSON zu sechs Zeichen. 16 KB Rohbytes wären so bis zu 96 KB.
-/// Das `bool` sagt, ob gekürzt wurde (`gekuerzt` im Ergebnis).
-pub fn kuerzen(bytes: &[u8], grenze: usize) -> (String, bool) {
+/// **What is measured is what goes on the wire: the JSON form.** Brain refuses
+/// a result above 40 000 bytes, and command output is often colourful; every
+/// ESC becomes six characters in JSON. 16 KB of raw bytes could so become up
+/// to 96 KB. The `bool` says whether it was cut (`gekuerzt` in the result).
+pub fn truncate_tail(bytes: &[u8], limit: usize) -> (String, bool) {
     let text = String::from_utf8_lossy(bytes);
 
-    if json_laenge(&text) <= grenze {
+    if json_len(&text) <= limit {
         return (text.into_owned(), false);
     }
 
-    let vermerk = format!("[… {} bytes cut]\n", text.len());
-    let mut platz = grenze.saturating_sub(json_laenge(&vermerk));
-    let mut ab = text.len();
+    let note = format!("[… {} bytes cut]\n", text.len());
+    let mut room = limit.saturating_sub(json_len(&note));
+    let mut start = text.len();
 
     for (i, z) in text.char_indices().rev() {
-        let gewicht = json_zeichen(z);
+        let weight = json_char_len(z);
 
-        if gewicht > platz {
+        if weight > room {
             break;
         }
 
-        platz -= gewicht;
-        ab = i;
+        room -= weight;
+        start = i;
     }
 
-    (format!("{vermerk}{}", &text[ab..]), true)
+    (format!("{note}{}", &text[start..]), true)
 }
 
-/// So lang wird ein Zeichen in einer JSON-Zeichenkette (wie `serde_json` schreibt).
-fn json_zeichen(z: char) -> usize {
+/// How long a character becomes in a JSON string (the way `serde_json` writes).
+fn json_char_len(z: char) -> usize {
     match z {
         '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
         z if (z as u32) < 0x20 => 6,
@@ -3258,63 +3255,62 @@ fn json_zeichen(z: char) -> usize {
     }
 }
 
-fn json_laenge(text: &str) -> usize {
-    text.chars().map(json_zeichen).sum()
+fn json_len(text: &str) -> usize {
+    text.chars().map(json_char_len).sum()
 }
 
-/// Fährt einen Befehl und meldet das Ergebnis an Brain.
-fn befehl_melden(c: &Connection, befehl: &Befehl) {
-    let (exit, ausgabe, abgebrochen) = befehl_fahren(befehl);
-    ergebnis_melden(c, &befehl.auftrag, exit, &ausgabe, abgebrochen);
+/// Runs a command and reports the result to Brain.
+fn run_and_report_command(c: &Connection, command: &PaneCommand) {
+    let (exit, output, aborted) = run_command(command);
+    report_result(c, &command.job, exit, &output, aborted);
 }
 
-/// Die Befehlszeile für `lesen` — nur aus Adresse und Zahl gebaut.
-pub fn lesen_zeile(lesen: &Lesen) -> Vec<String> {
+/// The command line for `lesen`, built only from address and number.
+pub fn read_command_line(req: &ReadRequest) -> Vec<String> {
     vec![
         "read".into(),
-        lesen.pane.clone(),
+        req.pane.clone(),
         "--lines".into(),
-        lesen.zeilen.to_string(),
+        req.lines.to_string(),
     ]
 }
 
-/// Liest das Pane und meldet den Fensterinhalt auf demselben Weg wie ein
-/// Befehlsergebnis.
-fn lesen_melden(c: &Connection, lesen: &Lesen) {
-    let (exit, ausgabe, abgebrochen) =
-        imkr_mit_frist(&lesen_zeile(lesen), Duration::from_secs(lesen.frist));
-    ergebnis_melden(c, &lesen.auftrag, exit, &ausgabe, abgebrochen);
+/// Reads the pane and reports the window content the same way as a command
+/// result.
+fn report_read(c: &Connection, req: &ReadRequest) {
+    let (exit, output, aborted) =
+        imkr_with_timeout(&read_command_line(req), Duration::from_secs(req.timeout));
+    report_result(c, &req.job, exit, &output, aborted);
 }
 
-/// Die Befehlszeile für `sitzungen` — aus nichts als der Art gebaut.
+/// The command line for `sitzungen`, built from nothing but the kind.
 ///
-/// **Kein `--all`.** Das würde über ssh andere Rechner befragen; der Harness
-/// bleibt strikt lokal, und der Agent hat eine Freigabe für DIESEN Rechner,
-/// nicht für dessen Nachbarn.
-pub fn sitzungen_zeile() -> Vec<String> {
+/// **No `--all`.** That would query other machines over ssh; the harness stays
+/// strictly local, and the agent has a grant for THIS machine, not for its
+/// neighbours.
+pub fn sessions_command_line() -> Vec<String> {
     vec!["ls".into(), "--json".into()]
 }
 
-/// Die Felder, die aus `imkr ls --json` herausgehen — eine POSITIVLISTE.
+/// The fields that leave from `imkr ls --json`: an ALLOWLIST.
 ///
-/// **Warum eine Positivliste und nicht ein Verbot von `tail`.** `imkr ls
-/// --json` legt zu jedem Pane ein `tail` bei, nämlich den unteren Rand des
-/// Bildschirms — das ist Inhalt, und Inhalt gibt es nur über `lesen`, das ein
-/// eigenes Werkzeug mit eigenem Haken ist. Es per Sperrliste zu entfernen
-/// würde heute genauso wirken; der Unterschied kommt mit der nächsten
-/// imkr-Fassung. Legt die ein Feld dazu — eine Vorschau, eine Zwischenablage,
-/// einen Befehlsverlauf —, fährt es bei einer Sperrliste von selbst mit, und
-/// zwar still. Hier muss jemand dieses Feld erst hinschreiben.
+/// **Why an allowlist and not a ban on `tail`.** `imkr ls --json` attaches a
+/// `tail` to each pane, the bottom edge of the screen; that is content, and
+/// content is only available through `lesen`, which is its own tool with its
+/// own checkbox. Removing it via a denylist would work the same today; the
+/// difference comes with the next imkr version. If it adds a field (a
+/// preview, a clipboard, a command history), a denylist lets it through by
+/// itself, silently. Here someone has to write that field down first.
 ///
-/// Was durchgeht, ist deshalb genau das, was ein Agent zum Adressieren und
-/// Einordnen braucht: Adresse, Fenster, Programm, Zustand, Titel.
-fn pane_gefiltert(sitzung: &str, pane: &serde_json::Value) -> serde_json::Value {
-    let nummer = pane
+/// So what passes is exactly what an agent needs to address and place a pane:
+/// address, window, program, state, title.
+fn filtered_pane(session: &str, pane: &serde_json::Value) -> serde_json::Value {
+    let number = pane
         .get("pane")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
-    let text = |feld: &str| {
-        pane.get(feld)
+    let text = |field: &str| {
+        pane.get(field)
             .and_then(|w| w.as_str())
             .unwrap_or_default()
             .to_string()
@@ -3322,12 +3318,11 @@ fn pane_gefiltert(sitzung: &str, pane: &serde_json::Value) -> serde_json::Value 
 
     let mut m = serde_json::Map::new();
 
-    // Genau die Form, die `pane` in imkr-lesen und imkr-befehl erwartet. Sie
-    // steht hier fertig da, damit der Agent sie nicht zusammensetzen muss —
-    // eine selbstgebaute Adresse ist die Fehlerquelle, die dieses Werkzeug
-    // beseitigen soll.
-    m.insert("adresse".into(), format!("{sitzung}/{nummer}").into());
-    m.insert("pane".into(), nummer.into());
+    // Exactly the form `pane` expects in imkr-lesen and imkr-befehl. It is
+    // ready-made here so the agent need not assemble it; a self-built address
+    // is the source of mistakes this tool is meant to remove.
+    m.insert("adresse".into(), format!("{session}/{number}").into());
+    m.insert("pane".into(), number.into());
     m.insert(
         "fenster".into(),
         pane.get("workspace")
@@ -3335,8 +3330,8 @@ fn pane_gefiltert(sitzung: &str, pane: &serde_json::Value) -> serde_json::Value 
             .unwrap_or(0)
             .into(),
     );
-    // `dir` heisst in imkr der Fenstername, sonst der Verzeichnisname — das,
-    // was Agenten unterscheidet, die alle `claude` heissen.
+    // In imkr `dir` is the window name, else the directory name: what tells
+    // apart agents that are all called `claude`.
     m.insert("fenster_name".into(), text("dir").into());
     m.insert("programm".into(), text("program").into());
     m.insert("zustand".into(), text("state").into());
@@ -3353,49 +3348,47 @@ fn pane_gefiltert(sitzung: &str, pane: &serde_json::Value) -> serde_json::Value 
     serde_json::Value::Object(m)
 }
 
-/// Was die Sitzungsliste höchstens wiegen darf.
+/// The most the session list may weigh.
 ///
-/// **Der Grund ist kein Geschmack, sondern ein Fehler, der sonst still
-/// passiert.** Ein Ergebnis über [`GRENZE_ERGEBNIS`] geht durch
-/// [`kuerzen`] — und das behält das ENDE und setzt einen Vermerk davor. Bei
-/// einer Befehlsausgabe ist das richtig (dort steht unten, was schiefging);
-/// bei JSON ergibt es ein **ungültiges Dokument**, und der Agent bekommt
-/// etwas, das er nicht lesen kann, ohne zu erfahren warum.
+/// **The reason is not taste but a bug that would otherwise happen silently.**
+/// A result above [`RESULT_LIMIT`] goes through [`truncate_tail`], which keeps
+/// the END and puts a note in front. For command output that is right (the
+/// bottom says what went wrong); for JSON it yields an **invalid document**,
+/// and the agent gets something it cannot read, without learning why.
 ///
-/// Gemessen am 27.10.2026: 16 Sitzungen mit 10 Panes wogen kompakt 3,3 kB.
-/// Ein Rechner mit 16 LAUFENDEN Sitzungen à 5 Panes käme auf das Fünffache
-/// und läge damit drüber. Also vorher deckeln, nicht hinterher kürzen.
+/// Measured: 16 sessions with 10 panes weighed 3.3 kB compact. A machine with
+/// 16 RUNNING sessions of 5 panes each would come to five times that and be
+/// over. So cap beforehand, do not cut afterwards.
 ///
-/// Die Reserve ist für den Vermerk, der dann dazukommt.
-const SITZUNGEN_BUDGET: usize = GRENZE_ERGEBNIS - 512;
+/// The reserve is for the note that then gets added.
+const SESSIONS_BUDGET: usize = RESULT_LIMIT - 512;
 
-/// Setzt das Dokument zusammen; die letzten `ohne_liste` Sitzungen ohne Panes.
-fn sitzungen_dokument(sitzungen: &[serde_json::Value], ohne_liste: usize) -> String {
-    let grenze = sitzungen.len().saturating_sub(ohne_liste);
-    let mut aus = Vec::with_capacity(sitzungen.len());
+/// Assembles the document; the last `without_list` sessions without panes.
+fn sessions_document(sessions: &[serde_json::Value], without_list: usize) -> String {
+    let limit = sessions.len().saturating_sub(without_list);
+    let mut out = Vec::with_capacity(sessions.len());
 
-    for (i, sitzung) in sitzungen.iter().enumerate() {
-        let mut m = sitzung.as_object().cloned().unwrap_or_default();
+    for (i, session) in sessions.iter().enumerate() {
+        let mut m = session.as_object().cloned().unwrap_or_default();
 
-        if i >= grenze {
+        if i >= limit {
             m.remove("pane_liste");
-            // Ausdrücklich, nicht durch Abwesenheit: Ein fehlendes Feld sieht
-            // genauso aus wie eine Sitzung ohne Panes, und das ist eine
-            // andere Aussage.
+            // Explicitly, not by absence: a missing field looks just like a
+            // session without panes, and that is a different statement.
             m.insert("pane_liste_fehlt".into(), true.into());
         }
 
-        aus.push(serde_json::Value::Object(m));
+        out.push(serde_json::Value::Object(m));
     }
 
-    let mut wurzel = serde_json::Map::new();
-    wurzel.insert("sitzungen".into(), aus.into());
+    let mut root = serde_json::Map::new();
+    root.insert("sitzungen".into(), out.into());
 
-    if ohne_liste > 0 {
-        wurzel.insert(
+    if without_list > 0 {
+        root.insert(
             "gekuerzt".into(),
             serde_json::json!({
-                "sitzungen_ohne_pane_liste": ohne_liste,
+                "sitzungen_ohne_pane_liste": without_list,
                 "hinweis": "Too many panes for one answer. All sessions are listed, \
                             the last ones lack their pane list. The addresses of the others \
                             are unchanged.",
@@ -3403,24 +3396,24 @@ fn sitzungen_dokument(sitzungen: &[serde_json::Value], ohne_liste: usize) -> Str
         );
     }
 
-    // Kompakt und nicht eingerückt: Einrückung kostete bei der Messung oben
-    // 70 % mehr Bytes, und die gehen von den Panes ab, die noch hineinpassen.
-    serde_json::Value::Object(wurzel).to_string()
+    // Compact, not indented: indentation cost 70 % more bytes in the
+    // measurement above, and those come off the panes that still fit.
+    serde_json::Value::Object(root).to_string()
 }
 
-/// Projiziert die Antwort von `imkr ls --json` auf die Positivliste.
+/// Projects the answer of `imkr ls --json` onto the allowlist.
 ///
-/// Was hier nicht ausdrücklich abgeschrieben wird, verlässt den Rechner nicht.
-pub fn sitzungen_filtern(roh: &str) -> Result<String, String> {
-    let wert: serde_json::Value =
-        serde_json::from_str(roh).map_err(|e| format!("Cannot read imkr ls --json: {e}"))?;
+/// What is not explicitly copied here does not leave the machine.
+pub fn filter_sessions(raw: &str) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(raw).map_err(|e| format!("Cannot read imkr ls --json: {e}"))?;
 
-    let liste = wert.as_array().ok_or("imkr ls --json returned no list.")?;
+    let list = value.as_array().ok_or("imkr ls --json returned no list.")?;
 
-    let mut sitzungen = Vec::new();
+    let mut sessions = Vec::new();
 
-    for sitzung in liste {
-        let name = sitzung
+    for session in list {
+        let name = session
             .get("name")
             .and_then(|n| n.as_str())
             .unwrap_or_default()
@@ -3430,7 +3423,7 @@ pub fn sitzungen_filtern(roh: &str) -> Result<String, String> {
         m.insert("name".into(), name.clone().into());
         m.insert(
             "fenster".into(),
-            sitzung
+            session
                 .get("windows")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
@@ -3438,90 +3431,88 @@ pub fn sitzungen_filtern(roh: &str) -> Result<String, String> {
         );
         m.insert(
             "panes".into(),
-            sitzung
+            session
                 .get("panes")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0)
                 .into(),
         );
 
-        // Zustandszählung je Sitzung, so wie `imkr ls` sie zeigt.
-        if let Some(agenten) = sitzung.get("agents").filter(|a| a.is_object()) {
-            m.insert("agenten".into(), agenten.clone());
+        // State count per session, as `imkr ls` shows it.
+        if let Some(agents) = session.get("agents").filter(|a| a.is_object()) {
+            m.insert("agenten".into(), agents.clone());
         }
 
-        // Eine schlafende Sitzung hat keine Panes zum Lesen — das gehört
-        // dazugesagt, sonst sucht ein Agent Adressen, die es nicht gibt.
-        if let Some(ruht) = sitzung.get("dormant").and_then(|d| d.as_str()) {
-            m.insert("ruht".into(), ruht.into());
+        // A dormant session has no panes to read; that needs saying, otherwise
+        // an agent looks for addresses that do not exist.
+        if let Some(dormant) = session.get("dormant").and_then(|d| d.as_str()) {
+            m.insert("ruht".into(), dormant.into());
         }
 
-        let panes: Vec<serde_json::Value> = sitzung
+        let panes: Vec<serde_json::Value> = session
             .get("all_panes")
             .and_then(|p| p.as_array())
-            .map_or_default(|p| p.iter().map(|e| pane_gefiltert(&name, e)).collect());
+            .map_or_default(|p| p.iter().map(|e| filtered_pane(&name, e)).collect());
 
-        // `pane_liste` und nicht `fenster_panes`: Daneben steht `panes` als
-        // ZAHL, und „fenster_panes" liest sich wie „Panes je Fenster" — eine
-        // Gruppierung, die es hier nicht gibt. Die Liste ist flach, jeder
-        // Eintrag nennt sein Fenster selbst.
+        // `pane_liste` and not `fenster_panes`: next to it `panes` is a NUMBER,
+        // and "fenster_panes" reads like "panes per window", a grouping that
+        // does not exist here. The list is flat, each entry names its window.
         m.insert("pane_liste".into(), panes.into());
 
-        sitzungen.push(serde_json::Value::Object(m));
+        sessions.push(serde_json::Value::Object(m));
     }
 
-    // Von hinten Pane-Listen fallen lassen, bis es passt. Von hinten und
-    // nicht nach einer Rangfolge: Jede andere Wahl hiesse, hier zu entscheiden,
-    // welche Sitzung wichtiger ist — und das weiss der Agent, nicht wir.
-    for ohne_liste in 0..=sitzungen.len() {
-        let doc = sitzungen_dokument(&sitzungen, ohne_liste);
+    // Drop pane lists from the back until it fits. From the back and not by a
+    // ranking: any other choice would mean deciding here which session matters
+    // more, and the agent knows that, not we.
+    for without_list in 0..=sessions.len() {
+        let doc = sessions_document(&sessions, without_list);
 
-        if json_laenge(&doc) <= SITZUNGEN_BUDGET {
+        if json_len(&doc) <= SESSIONS_BUDGET {
             return Ok(doc);
         }
     }
 
-    // Selbst ohne jede Pane-Liste zu gross: dann gehen die Sitzungsnamen
-    // allein heraus. Mehr als eine Behauptung ueber die Zahl der Sitzungen
-    // bleibt nicht — aber sie ist wahr, und ungueltiges JSON waere es nicht.
-    Ok(sitzungen_dokument(&sitzungen, sitzungen.len()))
+    // Too big even without any pane list: then the session names go out alone.
+    // Not more than a statement about the number of sessions is left, but it
+    // is true, and invalid JSON would not be.
+    Ok(sessions_document(&sessions, sessions.len()))
 }
 
-/// Listet die Sitzungen und meldet die Liste auf demselben Weg wie ein
-/// Befehlsergebnis.
+/// Lists the sessions and reports the list the same way as a command result.
 ///
-/// **Gefiltert wird hier, nicht bei Brain.** Der Rechner ist die Stelle, an
-/// der entschieden werden muss, was ihn verlässt: Was einmal draussen ist,
-/// steht in einem Auftragsbuch und in einem Protokoll, und beides kann ein
-/// nachträglicher Filter nicht mehr einholen.
-fn sitzungen_melden(c: &Connection, sitzungen: &Sitzungen) {
-    let (exit, roh, abgebrochen) =
-        imkr_mit_frist(&sitzungen_zeile(), Duration::from_secs(sitzungen.frist));
+/// **The filtering happens here, not at Brain.** The machine is the place that
+/// must decide what leaves it: what is out once sits in a job book and in a
+/// log, and a later filter cannot catch up with either.
+fn report_sessions(c: &Connection, sessions: &SessionsRequest) {
+    let (exit, raw, aborted) = imkr_with_timeout(
+        &sessions_command_line(),
+        Duration::from_secs(sessions.timeout),
+    );
 
-    // Nur eine erfolgreiche Antwort wird gefiltert. Bei einem Fehlschlag steht
-    // in `roh` die Meldung von imkr und kein JSON — die geht unverändert
-    // durch, denn sie ist die Auskunft.
-    if exit != Some(0) || abgebrochen {
-        ergebnis_melden(c, &sitzungen.auftrag, exit, &roh, abgebrochen);
+    // Only a successful answer is filtered. On a failure `raw` holds imkr's
+    // message and no JSON; that goes through unchanged, because it is the
+    // answer.
+    if exit != Some(0) || aborted {
+        report_result(c, &sessions.job, exit, &raw, aborted);
         return;
     }
 
-    match sitzungen_filtern(&String::from_utf8_lossy(&roh)) {
-        Ok(liste) => ergebnis_melden(c, &sitzungen.auftrag, exit, liste.as_bytes(), false),
-        // Unlesbar heisst abgelehnt, nicht „dann eben ungefiltert": Eine
-        // Antwort, die wir nicht zerlegen können, können wir auch nicht
-        // säubern.
-        Err(grund) => abgelehnt_melden(c, &sitzungen.auftrag, &grund),
+    match filter_sessions(&String::from_utf8_lossy(&raw)) {
+        Ok(list) => report_result(c, &sessions.job, exit, list.as_bytes(), false),
+        // Unreadable means refused, not "then unfiltered": an answer we cannot
+        // take apart we cannot clean either.
+        Err(reason) => report_refusal(c, &sessions.job, &reason),
     }
 }
 
-/// Ein abgelehntes `befehl`/`lesen`: kein Exit-Code, der Grund als Ausgabe.
-/// Nichts davon ist gelaufen — auch nicht teilweise.
-pub fn abgelehnt_rumpf(auftrag: &serde_json::Value, grund: &str) -> String {
+/// A refused `befehl`/`lesen`: no exit code, the reason as output. None of it
+/// ran, not even partly.
+pub fn refusal_body(job: &serde_json::Value, reason: &str) -> String {
     serde_json::json!({
-        "auftrag": auftrag,
+        "auftrag": job,
         "exit": null,
-        "ausgabe": grund,
+        "ausgabe": reason,
         "gekuerzt": false,
         "abgebrochen": false,
         "abgelehnt": true,
@@ -3529,114 +3520,112 @@ pub fn abgelehnt_rumpf(auftrag: &serde_json::Value, grund: &str) -> String {
     .to_string()
 }
 
-fn abgelehnt_melden(c: &Connection, auftrag: &serde_json::Value, grund: &str) {
-    match anfrage(
+fn report_refusal(c: &Connection, job: &serde_json::Value, reason: &str) {
+    match request(
         c,
         "POST",
         "geraete/befehl-ergebnis",
-        Some(&abgelehnt_rumpf(auftrag, grund)),
+        Some(&refusal_body(job, reason)),
     ) {
-        Ok(_) => melden(&format!("Refusal for job {auftrag} reported.")),
-        Err(e) => melden(&format!("Refusal for job {auftrag} not reported: {e:?}")),
+        Ok(_) => log(&format!("Refusal for job {job} reported.")),
+        Err(e) => log(&format!("Refusal for job {job} not reported: {e:?}")),
     }
 }
 
-/// Meldet ein Ergebnis an `geraete/befehl-ergebnis` — für `befehl` und `lesen`.
-fn ergebnis_melden(
+/// Reports a result to `geraete/befehl-ergebnis`, for `befehl` and `lesen`.
+fn report_result(
     c: &Connection,
-    auftrag: &serde_json::Value,
+    job: &serde_json::Value,
     exit: Option<i32>,
-    ausgabe: &[u8],
-    abgebrochen: bool,
+    output: &[u8],
+    aborted: bool,
 ) {
-    let (ausgabe, gekuerzt) = kuerzen(ausgabe, GRENZE_ERGEBNIS);
+    let (output, truncated) = truncate_tail(output, RESULT_LIMIT);
 
-    // `exit` steht IMMER drin, auch als null (Vertrag): ein fehlendes Feld
-    // hiesse für Brain etwas anderes als „kein Exit-Code“.
-    let rumpf = serde_json::json!({
-        "auftrag": auftrag,
+    // `exit` is ALWAYS present, also as null (contract): a missing field would
+    // mean something else to Brain than "no exit code".
+    let body = serde_json::json!({
+        "auftrag": job,
         "exit": exit,
-        "ausgabe": ausgabe,
-        "gekuerzt": gekuerzt,
-        "abgebrochen": abgebrochen,
+        "ausgabe": output,
+        "gekuerzt": truncated,
+        "abgebrochen": aborted,
     })
     .to_string();
 
-    match anfrage(c, "POST", "geraete/befehl-ergebnis", Some(&rumpf)) {
-        Ok(_) => melden(&format!(
-            "Result for job {auftrag} reported (exit {exit:?})."
+    match request(c, "POST", "geraete/befehl-ergebnis", Some(&body)) {
+        Ok(_) => log(&format!("Result for job {job} reported (exit {exit:?}).")),
+        // Unknown, expired, foreign or already reported: a retry would get the
+        // same answer.
+        Err(HttpError::NotFound(reason)) => log(&format!(
+            "Brain does not know job {job} (any more) — dropped: {reason}"
         )),
-        // Unbekannt, abgelaufen, fremd oder schon gemeldet: ein Neuversuch
-        // träfe dieselbe Antwort.
-        Err(HttpFehler::Unbekannt(grund)) => melden(&format!(
-            "Brain does not know job {auftrag} (any more) — dropped: {grund}"
-        )),
-        Err(e) => melden(&format!("Result for job {auftrag} not reported: {e:?}")),
+        Err(e) => log(&format!("Result for job {job} not reported: {e:?}")),
     }
 }
 
-/// Die Befehlszeile: in die Shell des Panes, oder als Nachricht an den Agenten darin.
-pub fn befehl_zeile(befehl: &Befehl, ist_agent: bool) -> Vec<String> {
-    if ist_agent {
+/// The command line: into the pane's shell, or as a message to the agent in it.
+pub fn command_line(command: &PaneCommand, is_agent: bool) -> Vec<String> {
+    if is_agent {
         return vec![
             "msg".into(),
             "--wait".into(),
-            befehl.pane.clone(),
-            befehl.befehl.clone(),
+            command.pane.clone(),
+            command.command.clone(),
         ];
     }
 
-    let (sitzung, nummer) = befehl.pane.split_once('/').unwrap_or(("", &befehl.pane));
+    let (session, number) = command.pane.split_once('/').unwrap_or(("", &command.pane));
 
     vec![
         "-s".into(),
-        sitzung.into(),
+        session.into(),
         "run".into(),
         "--pane".into(),
-        nummer.into(),
+        number.into(),
         "--timeout".into(),
-        befehl.frist.to_string(),
+        command.timeout.to_string(),
         "--".into(),
-        format!("sh -c {}", sh_quote(&befehl.befehl)),
+        format!("sh -c {}", sh_quote(&command.command)),
     ]
 }
 
-/// Einfache Anführungszeichen für die Shell; ein `'` darin wird zu `'\''`.
+/// Single quotes for the shell; a `'` inside becomes `'\''`.
 ///
-/// **Nötig, weil `imkr run` die Wörter nach `--` ungequotet in das Pane
-/// tippt** (am 26.10.2026 nachgemessen: `-- echo "a b;echo ZWEI"` gab zwei
-/// Zeilen). Getrennt übergeben, liefe `sh -c ls; exit 3` in der Shell des
-/// Panes — und das `exit` schlösse das Pane. Darum geht der ganze Befehl als
-/// EIN fertig gequotetes Wort.
+/// **Needed because `imkr run` types the words after `--` unquoted into the
+/// pane** (measured: `-- echo "a b;echo ZWEI"` gave two lines). Passed
+/// separately, `sh -c ls; exit 3` would run in the pane's shell, and the
+/// `exit` would close the pane. So the whole command goes as ONE ready-quoted
+/// word.
 pub fn sh_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-fn befehl_fahren(befehl: &Befehl) -> (Option<i32>, Vec<u8>, bool) {
-    let ist_agent = imkr::zustand(&befehl.pane) != PaneZustand::Weg;
-    let beginn = Instant::now();
+fn run_command(command: &PaneCommand) -> (Option<i32>, Vec<u8>, bool) {
+    let is_agent = imkr::zustand(&command.pane) != PaneZustand::Weg;
+    let start = Instant::now();
 
-    // imkr run hat seine eigene Frist; unsere ist der Riegel dahinter,
-    // und `msg --wait` hat keine.
-    let (exit, ausgabe, mut abgebrochen) = imkr_mit_frist(
-        &befehl_zeile(befehl, ist_agent),
-        Duration::from_secs(befehl.frist + 5),
+    // imkr run has its own timeout; ours is the bolt behind it, and
+    // `msg --wait` has none.
+    let (exit, output, mut aborted) = imkr_with_timeout(
+        &command_line(command, is_agent),
+        Duration::from_secs(command.timeout + 5),
     );
 
-    // `imkr run` gibt nach seiner Frist auf, der Befehl im Pane läuft aber
-    // weiter (nachgesehen: `sleep 30` mit Frist 2 stand danach noch dort).
-    // Abgebrochen ist er erst mit einem Ctrl+C.
-    if !ist_agent && beginn.elapsed() >= Duration::from_secs(befehl.frist) {
-        abgebrochen = true;
+    // `imkr run` gives up after its timeout, but the command in the pane keeps
+    // running (checked: `sleep 30` with timeout 2 was still there afterwards).
+    // It is only aborted with a Ctrl+C.
+    if !is_agent && start.elapsed() >= Duration::from_secs(command.timeout) {
+        aborted = true;
 
-        if let Some((sitzung, nummer)) = befehl.pane.split_once('/') {
+        if let Some((session, number)) = command.pane.split_once('/') {
             let _ = Command::new("imkr")
                 .args([
                     "-s",
-                    sitzung,
+                    session,
                     "send",
                     "--pane",
-                    nummer,
+                    number,
                     "--no-enter",
                     "\u{3}",
                 ])
@@ -3646,12 +3635,12 @@ fn befehl_fahren(befehl: &Befehl) -> (Option<i32>, Vec<u8>, bool) {
         }
     }
 
-    (exit, ausgabe, abgebrochen)
+    (exit, output, aborted)
 }
 
-/// Ruft imkr mit einer Frist; nach ihr wird der Aufruf beendet.
-fn imkr_mit_frist(args: &[String], frist: Duration) -> (Option<i32>, Vec<u8>, bool) {
-    let mut kind = match Command::new("imkr")
+/// Calls imkr with a timeout; after it the call is ended.
+fn imkr_with_timeout(args: &[String], timeout: Duration) -> (Option<i32>, Vec<u8>, bool) {
+    let mut child = match Command::new("imkr")
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -3668,60 +3657,61 @@ fn imkr_mit_frist(args: &[String], frist: Duration) -> (Option<i32>, Vec<u8>, bo
         }
     };
 
-    // Beide Ströme in eigenen Fäden leeren: ein voller Pipe-Puffer hielte den
-    // Befehl an, und die Frist liefe ab, ohne dass er etwas falsch gemacht hätte.
-    let leeren = |mut quelle: Box<dyn Read + Send>| {
+    // Drain both streams in their own threads: a full pipe buffer would stall
+    // the command, and the timeout would run out without it doing anything
+    // wrong.
+    let drain = |mut source: Box<dyn Read + Send>| {
         std::thread::spawn(move || {
-            let mut puffer = Vec::new();
-            let _ = quelle.read_to_end(&mut puffer);
-            puffer
+            let mut buffer = Vec::new();
+            let _ = source.read_to_end(&mut buffer);
+            buffer
         })
     };
 
-    let aus = kind.stdout.take().map(|s| leeren(Box::new(s)));
-    let fehl = kind.stderr.take().map(|s| leeren(Box::new(s)));
+    let out = child.stdout.take().map(|s| drain(Box::new(s)));
+    let err_out = child.stderr.take().map(|s| drain(Box::new(s)));
 
-    let beginn = Instant::now();
-    let mut abgebrochen = false;
+    let start = Instant::now();
+    let mut aborted = false;
 
     let status = loop {
-        match kind.try_wait() {
+        match child.try_wait() {
             Ok(Some(s)) => break Some(s),
-            Ok(None) if beginn.elapsed() > frist => {
-                abgebrochen = true;
-                signal_beenden(kind.id());
+            Ok(None) if start.elapsed() > timeout => {
+                aborted = true;
+                terminate(child.id());
                 std::thread::sleep(Duration::from_millis(500));
-                let _ = kind.kill();
-                break kind.wait().ok();
+                let _ = child.kill();
+                break child.wait().ok();
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(_) => break None,
         }
     };
 
-    let mut ausgabe = aus.and_then(|h| h.join().ok()).unwrap_or_default();
-    ausgabe.extend(fehl.and_then(|h| h.join().ok()).unwrap_or_default());
+    let mut output = out.and_then(|h| h.join().ok()).unwrap_or_default();
+    output.extend(err_out.and_then(|h| h.join().ok()).unwrap_or_default());
 
-    (status.and_then(|s| s.code()), ausgabe, abgebrochen)
+    (status.and_then(|s| s.code()), output, aborted)
 }
 
 // ---------------------------------------------------------------------------
-// Kleinkram
+// Odds and ends
 // ---------------------------------------------------------------------------
 
-fn jetzt() -> i64 {
+fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-fn uhrzeit(unix: i64) -> String {
+fn clock_time(unix: i64) -> String {
     let s = unix.rem_euclid(86_400);
     format!("{:02}:{:02}", s / 3600, (s % 3600) / 60)
 }
 
-fn melden(text: &str) {
-    let s = jetzt().rem_euclid(86_400);
+fn log(text: &str) {
+    let s = now().rem_euclid(86_400);
     eprintln!(
         "[{:02}:{:02}:{:02}] leitung: {text}",
         s / 3600,
@@ -3733,148 +3723,137 @@ fn melden(text: &str) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn eine_fremde_pid_gilt_nicht_als_leitung() {
-        assert!(super::name_ist_harness("ai-brain-harness"));
-        assert!(super::name_ist_harness("ai-brain-harness (deleted)"));
-        assert!(!super::name_ist_harness("firefox"));
-        // Dieser Testprozess lebt, ist aber keine Leitung.
-        assert!(!super::prozess_lebt(std::process::id()));
+    fn foreign_pid_is_not_a_relay() {
+        assert!(super::is_harness_name("ai-brain-harness"));
+        assert!(super::is_harness_name("ai-brain-harness (deleted)"));
+        assert!(!super::is_harness_name("firefox"));
+        // This test process is alive but is no relay.
+        assert!(!super::relay_alive(std::process::id()));
     }
 
     #[test]
-    fn tasklist_vergleicht_die_ganze_pid() {
-        let zeile = "\"ai-brain-harness.exe\",\"123\",\"Console\",\"1\",\"9.000 K\"";
-        assert!(super::tasklist_trifft(zeile, 123));
-        assert!(!super::tasklist_trifft(zeile, 12));
-        assert!(!super::tasklist_trifft("\"notepad.exe\",\"123\"", 123));
+    fn tasklist_compares_the_whole_pid() {
+        let line = "\"ai-brain-harness.exe\",\"123\",\"Console\",\"1\",\"9.000 K\"";
+        assert!(super::tasklist_matches(line, 123));
+        assert!(!super::tasklist_matches(line, 12));
+        assert!(!super::tasklist_matches("\"notepad.exe\",\"123\"", 123));
     }
 
     use super::*;
 
     #[test]
-    fn abgelehntes_lesen_und_befehl_haben_einen_empfaenger() {
+    fn refused_read_and_command_have_a_recipient() {
         assert_eq!(
-            abgelehnter_auftrag(r#"{"art":"lesen","pane":"-s/0","auftrag":"a1"}"#),
+            refused_job(r#"{"art":"lesen","pane":"-s/0","auftrag":"a1"}"#),
             Some(serde_json::json!("a1"))
         );
         assert_eq!(
-            abgelehnter_auftrag(
-                r#"{"art":"befehl","pane":"x","befehl":{"befehl":"ls","auftrag":7}}"#
-            ),
+            refused_job(r#"{"art":"befehl","pane":"x","befehl":{"befehl":"ls","auftrag":7}}"#),
             Some(serde_json::json!(7))
         );
-        assert_eq!(
-            abgelehnter_auftrag(r#"{"art":"lesen","pane":"-s/0"}"#),
-            None
-        );
-        assert_eq!(
-            abgelehnter_auftrag(r#"{"art":"tasten","auftrag":"a1"}"#),
-            None
-        );
+        assert_eq!(refused_job(r#"{"art":"lesen","pane":"-s/0"}"#), None);
+        assert_eq!(refused_job(r#"{"art":"tasten","auftrag":"a1"}"#), None);
 
-        let r: serde_json::Value = serde_json::from_str(&abgelehnt_rumpf(
-            &serde_json::json!("a1"),
-            "Pane abgelehnt.",
-        ))
-        .unwrap();
+        let r: serde_json::Value =
+            serde_json::from_str(&refusal_body(&serde_json::json!("a1"), "Pane refused.")).unwrap();
         assert_eq!(r["exit"], serde_json::Value::Null);
         assert_eq!(r["abgelehnt"], true);
-        assert_eq!(r["ausgabe"], "Pane abgelehnt.");
+        assert_eq!(r["ausgabe"], "Pane refused.");
     }
 
     #[test]
-    fn lesen_fuehrt_nur_imkr_read_aus_egal_was_mitkommt() {
-        let Ok(Eingabe::Lesen(l)) = eingabe_lesen(
+    fn read_runs_only_imkr_read_whatever_comes_along() {
+        let Ok(Input::Read(l)) = parse_input(
             r#"{"art":"lesen","pane":"bau/2","auftrag":"a1","befehl":"rm -rf ~","text":"x"}"#,
         ) else {
-            panic!("lesen nicht erkannt");
+            panic!("lesen not recognised");
         };
-        assert_eq!(l.zeilen, LESEN_ZEILEN_VORGABE);
-        assert_eq!(l.frist, FRIST_BEFEHL_VORGABE);
-        assert_eq!(lesen_zeile(&l), vec!["read", "bau/2", "--lines", "50"]);
+        assert_eq!(l.lines, READ_LINES_DEFAULT);
+        assert_eq!(l.timeout, COMMAND_TIMEOUT_DEFAULT);
+        assert_eq!(
+            read_command_line(&l),
+            vec!["read", "bau/2", "--lines", "50"]
+        );
     }
 
     #[test]
-    fn lesen_deckelt_und_verlangt_auftrag() {
-        let Ok(Eingabe::Lesen(l)) = eingabe_lesen(
+    fn read_caps_and_requires_job() {
+        let Ok(Input::Read(l)) = parse_input(
             r#"{"art":"lesen","pane":"bau/2","zeilen":99999,"frist":99999,"auftrag":"a1"}"#,
         ) else {
-            panic!("lesen nicht erkannt");
+            panic!("lesen not recognised");
         };
-        assert_eq!(
-            (l.zeilen, l.frist),
-            (LESEN_ZEILEN_HOECHST, FRIST_BEFEHL_HOECHST)
-        );
+        assert_eq!((l.lines, l.timeout), (READ_LINES_MAX, COMMAND_TIMEOUT_MAX));
 
-        assert!(eingabe_lesen(r#"{"art":"lesen","pane":"bau/2"}"#).is_err());
-        assert!(eingabe_lesen(r#"{"art":"lesen","pane":"laptop:bau/2","auftrag":"a"}"#).is_err());
+        assert!(parse_input(r#"{"art":"lesen","pane":"bau/2"}"#).is_err());
+        assert!(parse_input(r#"{"art":"lesen","pane":"laptop:bau/2","auftrag":"a"}"#).is_err());
     }
 
-    // ── Sitzungen auflisten ─────────────────────────────────────────
+    // ── Listing sessions ────────────────────────────────────────────
 
     #[test]
-    fn sitzungen_fuehrt_nur_imkr_ls_json_aus_egal_was_mitkommt() {
-        // Alles, was ein Aufrufer unterschieben könnte, ist hier dabei: ein
-        // Befehl, ein Text, ein Pane, eine Option, ein Rechnername. Nichts
-        // davon darf die Befehlszeile erreichen — die steht in
-        // `sitzungen_zeile()` fest und kennt die Nutzlast gar nicht.
-        let Ok(Eingabe::Sitzungen(sz)) = eingabe_lesen(
+    fn sessions_runs_only_imkr_ls_json_whatever_comes_along() {
+        // Everything a caller could slip in is here: a command, a text, a
+        // pane, an option, a machine name. None of it may reach the command
+        // line; that is fixed in `sessions_command_line()` and does not even know
+        // the payload.
+        let Ok(Input::Sessions(sz)) = parse_input(
             r#"{"art":"sitzungen","auftrag":"a1","befehl":"rm -rf ~","text":"x",
                 "pane":"-s/0","args":["--all"],"host":"anderer"}"#,
         ) else {
-            panic!("sitzungen nicht erkannt");
+            panic!("sitzungen not recognised");
         };
-        assert_eq!(sz.frist, FRIST_BEFEHL_VORGABE);
-        assert_eq!(sitzungen_zeile(), vec!["ls", "--json"]);
-        // Und ausdrücklich: kein --all, auch nicht hinten dran.
-        assert!(!sitzungen_zeile().iter().any(|a| a == "--all"));
+        assert_eq!(sz.timeout, COMMAND_TIMEOUT_DEFAULT);
+        assert_eq!(sessions_command_line(), vec!["ls", "--json"]);
+        // And explicitly: no --all, not even at the end.
+        assert!(!sessions_command_line().iter().any(|a| a == "--all"));
     }
 
     #[test]
-    fn sitzungen_deckelt_die_frist_und_verlangt_einen_auftrag() {
-        let Ok(Eingabe::Sitzungen(sz)) =
-            eingabe_lesen(r#"{"art":"sitzungen","frist":99999,"auftrag":7}"#)
+    fn sessions_caps_timeout_and_requires_job() {
+        let Ok(Input::Sessions(sz)) =
+            parse_input(r#"{"art":"sitzungen","frist":99999,"auftrag":7}"#)
         else {
-            panic!("sitzungen nicht erkannt");
+            panic!("sitzungen not recognised");
         };
-        assert_eq!(sz.frist, FRIST_BEFEHL_HOECHST);
-        assert_eq!(sz.auftrag, serde_json::json!(7));
+        assert_eq!(sz.timeout, COMMAND_TIMEOUT_MAX);
+        assert_eq!(sz.job, serde_json::json!(7));
 
-        // Ohne Auftrag hätte die Liste keinen Empfänger.
-        assert!(eingabe_lesen(r#"{"art":"sitzungen"}"#).is_err());
-        assert!(eingabe_lesen(r#"{"art":"sitzungen","auftrag":null}"#).is_err());
+        // Without a job the list would have no recipient.
+        assert!(parse_input(r#"{"art":"sitzungen"}"#).is_err());
+        assert!(parse_input(r#"{"art":"sitzungen","auftrag":null}"#).is_err());
     }
 
     #[test]
-    fn sitzungen_braucht_kein_pane() {
-        // Die Pane-Pflicht der anderen Arten darf hier nicht greifen: Die
-        // Frage lautet „welche Panes gibt es".
-        assert!(eingabe_lesen(r#"{"art":"sitzungen","auftrag":"a1"}"#).is_ok());
-        // Gegenprobe, dass die Pflicht überhaupt noch da ist.
-        assert!(eingabe_lesen(r#"{"art":"lesen","auftrag":"a1"}"#).is_err());
+    fn sessions_needs_no_pane() {
+        // The other kinds' pane requirement must not apply here: the question
+        // is "which panes exist".
+        assert!(parse_input(r#"{"art":"sitzungen","auftrag":"a1"}"#).is_ok());
+        // Counter-check that the requirement is still there at all.
+        assert!(parse_input(r#"{"art":"lesen","auftrag":"a1"}"#).is_err());
     }
 
     #[test]
-    fn sitzungen_filter_laesst_den_bildschirminhalt_nicht_raus() {
-        // `tail` ist der untere Rand des Bildschirms. Inhalt gibt es nur über
-        // `lesen`, und das hängt an einem eigenen Haken.
-        let roh = r#"[{"name":"imkr","panes":2,"windows":1,
+    fn sessions_filter_keeps_screen_content_in() {
+        // `tail` is the bottom edge of the screen. Content is only available
+        // through `lesen`, which hangs on its own checkbox.
+        let raw = r#"[{"name":"imkr","panes":2,"windows":1,
             "agents":{"working":1,"idle":1},
             "all_panes":[
               {"pane":3,"program":"claude","workspace":1,"dir":"ai-brain",
                "state":"working","since":42,"meta":"opus 5 · 300k",
-               "tail":"GEHEIM: das Passwort lautet hunter2","title":"baut #8932"},
+               "tail":"SECRET: the password is hunter2","title":"builds the relay"},
               {"pane":0,"program":"bash","workspace":1,"dir":"ai-brain",
                "state":"","since":0}
             ]}]"#;
 
-        let gefiltert = sitzungen_filtern(roh).expect("filtern");
+        let filtered = filter_sessions(raw).expect("filtern");
         assert!(
-            !gefiltert.contains("hunter2") && !gefiltert.contains("tail"),
-            "Bildschirminhalt im Ergebnis: {gefiltert}"
+            !filtered.contains("hunter2") && !filtered.contains("tail"),
+            "screen content in the result: {filtered}"
         );
 
-        let v: serde_json::Value = serde_json::from_str(&gefiltert).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&filtered).unwrap();
         let s0 = &v["sitzungen"][0];
         assert_eq!(s0["name"], "imkr");
         assert_eq!(s0["fenster"], 1);
@@ -3882,102 +3861,96 @@ mod tests {
         assert_eq!(s0["agenten"]["working"], 1);
 
         let p0 = &s0["pane_liste"][0];
-        // Die Adresse steht fertig da — genau die Form, die imkr-lesen will.
+        // The address is ready-made: exactly the form imkr-lesen wants.
         assert_eq!(p0["adresse"], "imkr/3");
         assert_eq!(p0["programm"], "claude");
         assert_eq!(p0["zustand"], "working");
-        assert_eq!(p0["titel"], "baut #8932");
+        assert_eq!(p0["titel"], "builds the relay");
         assert_eq!(p0["fenster_name"], "ai-brain");
         assert_eq!(p0["seit"], 42);
         assert_eq!(p0["meta"], "opus 5 · 300k");
 
-        // Auch eine Shell ohne Agent wird aufgeführt: Ein Befehl soll dort
-        // laufen können, und ohne Adresse findet sie niemand.
+        // A shell without an agent is listed too: a command should be able to
+        // run there, and without an address nobody finds it.
         assert_eq!(s0["pane_liste"][1]["adresse"], "imkr/0");
         assert_eq!(s0["pane_liste"][1]["zustand"], "");
     }
 
     #[test]
-    fn sitzungen_filter_ist_eine_positivliste_und_keine_sperrliste() {
-        // Der eigentliche Grund für die Positivliste: ein Feld, das eine
-        // spätere imkr-Fassung dazulegt. Eine Sperrliste gegen `tail` hätte
-        // dieses hier still durchgelassen.
-        let roh = r#"[{"name":"x","panes":1,"windows":1,"geheimnis":"im Kopf",
-            "all_panes":[{"pane":1,"program":"bash","vorschau":"noch mehr Inhalt",
-                          "zwischenablage":"ein Token"}]}]"#;
+    fn sessions_filter_is_an_allowlist_not_a_denylist() {
+        // The actual reason for the allowlist: a field a later imkr version
+        // adds. A denylist against `tail` would have let this one through
+        // silently.
+        let raw = r#"[{"name":"x","panes":1,"windows":1,"secret":"in my head",
+            "all_panes":[{"pane":1,"program":"bash","preview":"more content",
+                          "clipboard":"a token"}]}]"#;
 
-        let gefiltert = sitzungen_filtern(roh).expect("filtern");
+        let filtered = filter_sessions(raw).expect("filtern");
 
-        for fremd in [
-            "geheimnis",
-            "im Kopf",
-            "vorschau",
-            "zwischenablage",
-            "ein Token",
-        ] {
+        for foreign in ["secret", "in my head", "preview", "clipboard", "a token"] {
             assert!(
-                !gefiltert.contains(fremd),
-                "\u{201e}{fremd}\u{201c} kam durch: {gefiltert}"
+                !filtered.contains(foreign),
+                "\u{201c}{foreign}\u{201d} got through: {filtered}"
             );
         }
     }
 
     #[test]
-    fn sitzungen_filter_nennt_eine_schlafende_sitzung_als_solche() {
-        let roh = r#"[{"name":"alt","panes":4,"windows":2,"dormant":"stopped",
+    fn sessions_filter_names_a_dormant_session() {
+        let raw = r#"[{"name":"alt","panes":4,"windows":2,"dormant":"stopped",
             "dormant_since":1700000000}]"#;
 
-        let v: serde_json::Value = serde_json::from_str(&sitzungen_filtern(roh).unwrap()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&filter_sessions(raw).unwrap()).unwrap();
 
         assert_eq!(v["sitzungen"][0]["ruht"], "stopped");
-        // Keine Adressen: Dort ist nichts zu lesen, und erfundene Adressen
-        // wären Arbeit, die ins Leere läuft.
+        // No addresses: there is nothing to read, and invented addresses
+        // would be work that goes nowhere.
         assert_eq!(v["sitzungen"][0]["pane_liste"].as_array().unwrap().len(), 0);
     }
 
     #[test]
-    fn sitzungen_filter_lehnt_unlesbares_ab_statt_es_durchzulassen() {
-        assert!(sitzungen_filtern("keine Sitzungen hier").is_err());
-        assert!(sitzungen_filtern(r#"{"name":"x"}"#).is_err());
-        // Leer ist in Ordnung: ein Rechner ohne Sitzung ist eine Auskunft.
-        let v: serde_json::Value = serde_json::from_str(&sitzungen_filtern("[]").unwrap()).unwrap();
+    fn sessions_filter_refuses_unreadable_input() {
+        assert!(filter_sessions("no sessions here").is_err());
+        assert!(filter_sessions(r#"{"name":"x"}"#).is_err());
+        // Empty is fine: a machine without a session is an answer.
+        let v: serde_json::Value = serde_json::from_str(&filter_sessions("[]").unwrap()).unwrap();
         assert_eq!(v["sitzungen"].as_array().unwrap().len(), 0);
     }
 
     #[test]
     #[allow(non_snake_case)]
-    fn sitzungen_filter_haelt_die_ECHTE_form_von_imkr_ls_json_fest() {
-        // Wortwörtlich aus `imkr ls --json` (Rechnername ersetzt),
-        // nur um ein `tail` ergänzt — das liefert imkr bei einem wartenden
-        // Agenten, und dieser Testlauf hatte gerade keinen.
+    fn sessions_filter_pins_the_REAL_form_of_imkr_ls_json() {
+        // Verbatim from `imkr ls --json` (machine name replaced), only with a
+        // `tail` added; imkr delivers one for a waiting agent, and this test
+        // run had none at the time.
         //
-        // **Gegen die Quelle, nicht gegen eine Beschreibung.** Beim Bau der
-        // eingebetteten Oberfläche war ein erfundenes Protokoll der
-        // teuerste Fehler des Tages. Ein Feld, das imkr umbenennt, fällt hier
-        // auf — und nicht erst daran, dass ein Agent leere Programmnamen liest.
-        let roh = r#"[{"name":"avatar-imkr","panes":2,"windows":2,
+        // **Against the source, not against a description.** When the
+        // embedded interface was built, an invented protocol was the most
+        // expensive mistake of the day. A field imkr renames shows up here,
+        // and not only when an agent reads empty program names.
+        let raw = r#"[{"name":"avatar-imkr","panes":2,"windows":2,
             "agents":{"working":1},
             "agent_panes":[{"pane":1,"program":"claude","workspace":2,"dir":"avatar",
               "state":"working","since":883,"meta":"opus 5 \u00b7 252k",
-              "tail":"Soll ich das Passwort nehmen?","title":"Avatar findet imkr-Sessions"}],
+              "tail":"Shall I use the password?","title":"Avatar finds imkr sessions"}],
             "all_panes":[
               {"pane":0,"program":"zsh","workspace":1,"dir":"agent-host","state":"",
                "since":0,"title":"agent-host@omarchy:~"},
               {"pane":1,"program":"claude","workspace":2,"dir":"avatar","state":"working",
                "since":883,"meta":"opus 5 \u00b7 252k",
-               "tail":"Soll ich das Passwort nehmen?","title":"Avatar findet imkr-Sessions"}]}]"#;
+               "tail":"Shall I use the password?","title":"Avatar finds imkr sessions"}]}]"#;
 
-        let gefiltert = sitzungen_filtern(roh).expect("filtern");
+        let filtered = filter_sessions(raw).expect("filtern");
 
-        // Das `tail` steckt hier in BEIDEN Listen. `agent_panes` ist eine
-        // Teilmenge von `all_panes`; der Filter liest nur die zweite, und
-        // damit kann die erste auch nichts durchlassen.
+        // The `tail` is in BOTH lists here. `agent_panes` is a subset of
+        // `all_panes`; the filter only reads the second, so the first cannot
+        // let anything through.
         assert!(
-            !gefiltert.contains("Passwort") && !gefiltert.contains("agent_panes"),
-            "{gefiltert}"
+            !filtered.contains("Passwort") && !filtered.contains("agent_panes"),
+            "{filtered}"
         );
 
-        let v: serde_json::Value = serde_json::from_str(&gefiltert).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&filtered).unwrap();
         let panes = v["sitzungen"][0]["pane_liste"].as_array().unwrap();
 
         assert_eq!(panes.len(), 2);
@@ -3985,162 +3958,157 @@ mod tests {
         assert_eq!(panes[0]["programm"], "zsh");
         assert_eq!(panes[1]["adresse"], "avatar-imkr/1");
         assert_eq!(panes[1]["programm"], "claude");
-        assert_eq!(panes[1]["titel"], "Avatar findet imkr-Sessions");
+        assert_eq!(panes[1]["titel"], "Avatar finds imkr sessions");
         assert_eq!(panes[1]["fenster"], 2);
     }
 
     #[test]
     #[allow(non_snake_case)]
-    fn sitzungen_filter_bleibt_unter_dem_deckel_und_liefert_GUELTIGES_json() {
-        // Der Fehler, den dieser Deckel verhindert: Ueber GRENZE_ERGEBNIS
-        // greift `kuerzen`, und das behaelt das ENDE mit einem Vermerk davor.
-        // Bei einer Befehlsausgabe ist das richtig; bei JSON ist es ein
-        // Dokument, das der Agent nicht lesen kann — und er erfaehrt nicht,
-        // warum.
-        let mut sitzungen = Vec::new();
+    fn sessions_filter_stays_under_the_cap_and_yields_VALID_json() {
+        // The bug this cap prevents: above RESULT_LIMIT `truncate_tail` kicks in,
+        // which keeps the END with a note in front. For command output that is
+        // right; for JSON it is a document the agent cannot read, and it does
+        // not learn why.
+        let mut sessions = Vec::new();
 
         for s in 0..40 {
             let panes: Vec<String> = (0..8)
                 .map(|p| {
                     format!(
                         r#"{{"pane":{p},"program":"claude","workspace":{p},
-                            "dir":"ein-ziemlich-langer-verzeichnisname-{s}",
+                            "dir":"a-rather-long-directory-name-{s}",
                             "state":"working","since":1234,
                             "meta":"opus 5 · 300k",
-                            "title":"ein Fenstertitel, der so lang ist wie echte Titel es sind {s}/{p}"}}"#
+                            "title":"a window title as long as real titles are {s}/{p}"}}"#
                     )
                 })
                 .collect();
 
-            sitzungen.push(format!(
+            sessions.push(format!(
                 r#"{{"name":"sitzung-nummer-{s}","panes":8,"windows":8,
                     "agents":{{"working":8}},"all_panes":[{}]}}"#,
                 panes.join(",")
             ));
         }
 
-        let roh = format!("[{}]", sitzungen.join(","));
-        let gefiltert = sitzungen_filtern(&roh).expect("filtern");
+        let raw = format!("[{}]", sessions.join(","));
+        let filtered = filter_sessions(&raw).expect("filtern");
 
-        // 1 ─ Es passt unter die Grenze, die `kuerzen` sonst anwendet.
+        // 1 ─ It fits under the limit `truncate_tail` would otherwise apply.
         assert!(
-            json_laenge(&gefiltert) <= GRENZE_ERGEBNIS,
-            "{} Zeichen",
-            json_laenge(&gefiltert)
+            json_len(&filtered) <= RESULT_LIMIT,
+            "{} characters",
+            json_len(&filtered)
         );
 
-        // 2 ─ Und es ist gueltiges JSON. Das ist der eigentliche Punkt.
-        let v: serde_json::Value = serde_json::from_str(&gefiltert).expect("gueltiges JSON");
+        // 2 ─ And it is valid JSON. That is the actual point.
+        let v: serde_json::Value = serde_json::from_str(&filtered).expect("valid JSON");
 
-        // 3 ─ JEDE Sitzung steht da, auch die ohne Pane-Liste. Ein Agent, der
-        //     nach einer Sitzung sucht, soll nicht erfahren, sie gaebe es nicht.
+        // 3 ─ EVERY session is there, also those without a pane list. An agent
+        //     looking for a session should not be told it does not exist.
         assert_eq!(v["sitzungen"].as_array().unwrap().len(), 40);
 
-        // 4 ─ Und es sagt, was fehlt — ausdruecklich, nicht durch Abwesenheit.
-        let fehlt = v["gekuerzt"]["sitzungen_ohne_pane_liste"].as_u64().unwrap();
-        assert!(fehlt > 0, "bei dieser Menge muss gekuerzt werden");
-        assert!(fehlt < 40, "nicht alles, es passt ja etwas");
+        // 4 ─ And it says what is missing: explicitly, not by absence.
+        let missing = v["gekuerzt"]["sitzungen_ohne_pane_liste"].as_u64().unwrap();
+        assert!(missing > 0, "this amount must be cut");
+        assert!(missing < 40, "not everything, something fits");
 
-        let ohne: Vec<_> = v["sitzungen"]
+        let without: Vec<_> = v["sitzungen"]
             .as_array()
             .unwrap()
             .iter()
             .filter(|s| s["pane_liste_fehlt"].as_bool() == Some(true))
             .collect();
 
-        assert_eq!(ohne.len() as u64, fehlt);
-        // Die weggelassenen stehen am ENDE, nicht verstreut: Wer hier eine
-        // Rangfolge einbaut, entscheidet, welche Sitzung wichtiger ist.
-        assert!(ohne[0]["pane_liste"].is_null());
-        assert!(!v["sitzungen"][0]["pane_liste"]
-            .as_array()
-            .unwrap()
-            .is_empty());
+        assert_eq!(without.len() as u64, missing);
+        // The omitted ones are at the END, not scattered: whoever builds in a
+        // ranking decides which session matters more.
+        assert!(without[0]["pane_liste"].is_null());
+        assert_ne!(v["sitzungen"][0]["pane_liste"], serde_json::json!([]));
     }
 
     #[test]
-    fn eine_kleine_sitzungsliste_wird_nicht_angefasst() {
-        // Gegenprobe: Der Deckel darf im Normalfall nichts tun. Sonst faellt
-        // nicht auf, wenn er zu scharf eingestellt ist.
-        let roh = r#"[{"name":"imkr","panes":1,"windows":1,
+    fn small_session_list_is_left_alone() {
+        // Counter-check: the cap must do nothing in the normal case. Otherwise
+        // nobody notices when it is set too tight.
+        let raw = r#"[{"name":"imkr","panes":1,"windows":1,
             "all_panes":[{"pane":0,"program":"zsh","workspace":1,"dir":"x","state":""}]}]"#;
 
-        let v: serde_json::Value = serde_json::from_str(&sitzungen_filtern(roh).unwrap()).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&filter_sessions(raw).unwrap()).unwrap();
 
-        assert!(v.get("gekuerzt").is_none(), "nichts zu kuerzen");
+        assert!(v.get("gekuerzt").is_none(), "nothing to cut");
         assert!(v["sitzungen"][0].get("pane_liste_fehlt").is_none());
         assert_eq!(v["sitzungen"][0]["pane_liste"][0]["adresse"], "imkr/0");
     }
 
     #[test]
-    fn eine_abgelehnte_sitzungsliste_findet_ihren_auftrag() {
+    fn refused_session_list_finds_its_job() {
         assert_eq!(
-            abgelehnter_auftrag(r#"{"art":"sitzungen","auftrag":"a1"}"#),
+            refused_job(r#"{"art":"sitzungen","auftrag":"a1"}"#),
             Some(serde_json::json!("a1"))
         );
     }
 
     #[test]
-    fn sitzung_mit_bindestrich_vorn_ist_keine_adresse() {
-        assert!(!pane_gueltig("-s/0"));
-        assert!(!pane_gueltig("--help/1"));
-        assert!(pane_gueltig("mein-bau/1"));
+    fn session_with_leading_dash_is_no_address() {
+        assert!(!is_local_pane("-s/0"));
+        assert!(!is_local_pane("--help/1"));
+        assert!(is_local_pane("mein-bau/1"));
     }
 
     #[test]
-    fn html_fehlerseite_landet_nicht_im_protokoll() {
+    fn html_error_page_stays_out_of_the_log() {
         assert_eq!(
-            grund_aus("<!doctype html>\n<html><title>NetBird Service</title>"),
+            reason_from("<!doctype html>\n<html><title>NetBird Service</title>"),
             "HTML page instead of JSON (proxy or restart?)"
         );
-        assert_eq!(grund_aus(r#"{"message":"zu gross"}"#), "zu gross");
-        assert_eq!(grund_aus(&"x".repeat(1000)).len(), 300);
+        assert_eq!(reason_from(r#"{"message":"too large"}"#), "too large");
+        assert_eq!(reason_from(&"x".repeat(1000)).len(), 300);
     }
 
     #[test]
-    fn herzschlag_ist_klein_und_nennt_fehlendes_als_null() {
-        let r: serde_json::Value = serde_json::from_str(&herzschlag_rumpf(None, None)).unwrap();
+    fn heartbeat_is_small_and_names_missing_as_null() {
+        let r: serde_json::Value = serde_json::from_str(&heartbeat_body(None, None)).unwrap();
         assert_eq!(r["imkr"], serde_json::Value::Null);
         assert_eq!(r["pane"], serde_json::Value::Null);
         assert_eq!(r["version"], env!("CARGO_PKG_VERSION"));
 
-        let r = herzschlag_rumpf(Some("0.21.70"), Some("default/0"));
+        let r = heartbeat_body(Some("0.21.70"), Some("default/0"));
         assert!(r.len() < 100);
     }
 
     #[test]
-    fn lage_zaehlt_nur_mit_prozess_ausser_aufgelegt() {
-        let lage = |stand: &str| Lage {
-            stand: stand.to_string(),
-            ..Lage::default()
+    fn state_counts_only_with_process_except_hung_up() {
+        let relay_state = |state: &str| RelayState {
+            state: state.to_string(),
+            ..RelayState::default()
         };
-        assert!(lage_gilt(&lage("verbunden"), true));
-        assert!(!lage_gilt(&lage("verbunden"), false));
-        assert!(lage_gilt(&lage("aufgelegt"), false));
+        assert!(state_counts(&relay_state("verbunden"), true));
+        assert!(!state_counts(&relay_state("verbunden"), false));
+        assert!(state_counts(&relay_state("aufgelegt"), false));
 
-        let json = serde_json::to_string(&lage("verbunden")).unwrap();
+        let json = serde_json::to_string(&relay_state("verbunden")).unwrap();
         assert!(!json.contains("grund") && !json.contains("pane"));
     }
 
     #[test]
-    fn seite_mit_eigener_seq_stoert_die_tasten_nicht() {
+    fn page_with_own_seq_does_not_disturb_keys() {
         let t = Instant::now();
-        let mut o = Ordner::neu();
-        let taste =
-            |n: u64| format!(r#"{{"art":"tasten","pane":"imkr/3","b64":"YQ==","seq":{n}}}"#);
-        assert_eq!(o.eingang(taste(0), t), vec![taste(0)]);
-        let seite = r#"{"art":"seite","seq":7}"#.to_string();
-        assert_eq!(o.eingang(seite.clone(), t), vec![seite]);
-        assert_eq!(o.eingang(taste(1), t), vec![taste(1)]);
+        let mut o = InputOrder::new();
+        let key = |n: u64| format!(r#"{{"art":"tasten","pane":"imkr/3","b64":"YQ==","seq":{n}}}"#);
+        assert_eq!(o.arrive(key(0), t), vec![key(0)]);
+        let page = r#"{"art":"seite","seq":7}"#.to_string();
+        assert_eq!(o.arrive(page.clone(), t), vec![page]);
+        assert_eq!(o.arrive(key(1), t), vec![key(1)]);
     }
 
     #[test]
-    fn auftrag_auch_aus_unlesbarem_senden() {
-        let daten = r#"{"art":"senden","pane":"","session":"bau","text":"x","enter":true,"auftrag":"9f1c"}"#;
-        assert!(eingabe_lesen(daten).is_err());
-        assert_eq!(senden_auftrag(daten), Some(serde_json::json!("9f1c")));
-        assert_eq!(senden_auftrag(r#"{"art":"senden","pane":1}"#), None);
-        assert_eq!(senden_auftrag(r#"{"art":"befehl","auftrag":"9f1c"}"#), None);
+    fn job_even_from_unreadable_send() {
+        let data = r#"{"art":"senden","pane":"","session":"bau","text":"x","enter":true,"auftrag":"9f1c"}"#;
+        assert!(parse_input(data).is_err());
+        assert_eq!(send_job(data), Some(serde_json::json!("9f1c")));
+        assert_eq!(send_job(r#"{"art":"senden","pane":1}"#), None);
+        assert_eq!(send_job(r#"{"art":"befehl","auftrag":"9f1c"}"#), None);
     }
 
     fn b64(bytes: &[u8]) -> String {
@@ -4151,83 +4119,82 @@ mod tests {
         serde_json::from_str(s).unwrap()
     }
 
-    /// Woran `leitung aus` erkennt, dass es nichts zu beenden gibt.
+    /// How `leitung aus` recognises that there is nothing to end.
     ///
-    /// Die Liste entscheidet darueber, ob ein Prozess SIGTERM bekommt. Sie
-    /// gehoert deshalb festgenagelt — und zwar in beide Richtungen: Ein
-    /// Stand, der faelschlich als „offen" gilt, kostet den Dienst (genau der
-    /// Fehler, der hier schon passiert ist); einer, der faelschlich als „zu" gilt, liesse eine
-    /// Leitung stehen, die jemand abgeschaltet hat.
+    /// The list decides whether a process gets SIGTERM. So it is pinned, in
+    /// both directions: a state wrongly counted as "open" costs the service
+    /// (exactly the bug that happened here once); one wrongly counted as
+    /// "closed" would leave a relay up that someone switched off.
     #[test]
-    fn nur_eine_offene_verbindung_ist_eine_offene_verbindung() {
-        // Offen — hier waere wirklich etwas aufzulegen.
-        assert!(lage_offen("verbindet"));
-        assert!(lage_offen("verbunden"));
-        // „getrennt" heisst „weg, ich versuche es wieder" — der Halter baut
-        // gleich erneut auf, und genau das soll das Veto verhindern.
-        assert!(lage_offen("getrennt"));
+    fn only_an_open_connection_is_open() {
+        // Open: here there really is something to hang up.
+        assert!(connection_open("verbindet"));
+        assert!(connection_open("verbunden"));
+        // "getrennt" means "gone, I am retrying": the holder reconnects right
+        // away, and that is exactly what the veto should prevent.
+        assert!(connection_open("getrennt"));
 
-        // Die Staende des Dienstes OHNE Leitung. Bis v0.5.0 wurde er dafuer
-        // nach acht Sekunden erschossen.
-        assert!(!lage_offen("wartet"));
-        assert!(!lage_offen("abgeschaltet"));
-        // Endgueltig aufgelegt (z. B. 403).
-        assert!(!lage_offen("aufgelegt"));
+        // The service's states WITHOUT a relay. It used to get shot for these
+        // after eight seconds.
+        assert!(!connection_open("wartet"));
+        assert!(!connection_open("abgeschaltet"));
+        // Hung up for good (e.g. 403).
+        assert!(!connection_open("aufgelegt"));
 
-        // Was wir nicht kennen, ist nicht „offen" — aber ohne Zustandsdatei
-        // bleibt es beim alten, vorsichtigen Weg. Siehe `aus`.
-        assert!(!lage_offen(""));
-        assert!(!lage_offen("irgendwas"));
+        // What we do not know is not "open"; but without a state file the
+        // old, careful way applies. See `switch_off`.
+        assert!(!connection_open(""));
+        assert!(!connection_open("anything"));
     }
 
     #[test]
-    fn schalter_ist_fail_closed() {
-        let jetzt = 1_000_000;
+    fn switch_is_fail_closed() {
+        let now = 1_000_000;
 
-        assert_eq!(schalter_stand(None, jetzt), Stand::Aus, "keine Datei = aus");
+        assert_eq!(switch_state(None, now), SwitchState::Off, "no file = off");
         assert_eq!(
-            schalter_stand(Some("kaputt"), jetzt),
-            Stand::Aus,
-            "unlesbar = aus"
+            switch_state(Some("broken"), now),
+            SwitchState::Off,
+            "unreadable = off"
         );
         assert_eq!(
-            schalter_stand(Some(r#"{"bis":999999}"#), jetzt),
-            Stand::Aus,
-            "abgelaufen = aus"
+            switch_state(Some(r#"{"bis":999999}"#), now),
+            SwitchState::Off,
+            "expired = off"
         );
         assert_eq!(
-            schalter_stand(Some(r#"{"bis":1000000}"#), jetzt),
-            Stand::Aus,
-            "genau jetzt = aus"
+            switch_state(Some(r#"{"bis":1000000}"#), now),
+            SwitchState::Off,
+            "exactly now = off"
         );
         assert_eq!(
-            schalter_stand(
-                Some(&format!(r#"{{"bis":{}}}"#, jetzt + HOECHSTDAUER + 1)),
-                jetzt
+            switch_state(
+                Some(&format!(r#"{{"bis":{}}}"#, now + MAX_DURATION + 1)),
+                now
             ),
-            Stand::Aus,
-            "jenseits der Höchstdauer = aus, nicht gekappt"
+            SwitchState::Off,
+            "beyond the maximum = off, not capped"
         );
         assert_eq!(
-            schalter_stand(Some(r#"{"bis":1001800}"#), jetzt),
-            Stand::VonHand(1_001_800)
+            switch_state(Some(r#"{"bis":1001800}"#), now),
+            SwitchState::Manual(1_001_800)
         );
     }
 
-    // ── Die Vorrangregel, ein Test je Zeile der Tabelle ─────────────
+    // ── The precedence rule, one test per table row ─────────────────
     //
-    // | veto | bis gültig | auto | Ergebnis |
+    // | veto | bis valid | auto | result |
     // |---|---|---|---|
-    // | ja   | —    | —    | Veto — AUS        |
-    // | nein | ja   | —    | VonHand — AN      |
-    // | nein | nein | ja   | Automatisch — AN  |
-    // | nein | nein | nein | Aus               |
+    // | yes  | —    | —    | Veto: OFF         |
+    // | no   | yes  | —    | VonHand: ON       |
+    // | no   | no   | yes  | Automatisch: ON   |
+    // | no   | no   | no   | Aus               |
 
-    /// Zeile 1: Das Veto schlägt ALLES. Auch eine gültige Hand-Frist, auch
-    /// eine Freigabe. Sonst wäre „aus" eine Bitte und keine Anweisung.
+    /// Row 1: the veto beats EVERYTHING. Also a valid manual period, also a
+    /// grant. Otherwise "off" would be a request and not an instruction.
     #[test]
-    fn zeile_1_das_veto_schlaegt_alles() {
-        let jetzt = 1_000_000;
+    fn row_1_veto_beats_everything() {
+        let now = 1_000_000;
 
         for datei in [
             r#"{"bis":0,"auto":false,"veto":true}"#,
@@ -4235,412 +4202,409 @@ mod tests {
             r#"{"bis":0,"auto":true,"veto":true}"#,
             r#"{"bis":1001800,"auto":true,"veto":true}"#,
         ] {
-            let stand = schalter_stand(Some(datei), jetzt);
+            let state = switch_state(Some(datei), now);
 
-            assert_eq!(stand, Stand::Veto, "{datei}");
-            assert!(!stand.an(), "{datei}");
+            assert_eq!(state, SwitchState::Veto, "{datei}");
+            assert!(!state.is_on(), "{datei}");
         }
     }
 
-    /// Zeile 2: Von Hand schlägt die Freigabe — und ist das Einzige mit Frist.
+    /// Row 2: manual beats the grant, and is the only thing with an expiry.
     #[test]
-    fn zeile_2_von_hand_gilt_und_hat_eine_frist() {
-        let jetzt = 1_000_000;
+    fn row_2_manual_holds_and_expires() {
+        let now = 1_000_000;
 
         assert_eq!(
-            schalter_stand(Some(r#"{"bis":1001800,"auto":false,"veto":false}"#), jetzt),
-            Stand::VonHand(1_001_800)
+            switch_state(Some(r#"{"bis":1001800,"auto":false,"veto":false}"#), now),
+            SwitchState::Manual(1_001_800)
         );
-        // Auch mit Freigabe daneben gewinnt die Hand: Sie nennt eine Frist,
-        // und wer sie gesetzt hat, soll sie in `status` wiederfinden.
+        // Even with a grant next to it the manual switch wins: it names an
+        // expiry, and whoever set it should find it again in `status`.
         assert_eq!(
-            schalter_stand(Some(r#"{"bis":1001800,"auto":true,"veto":false}"#), jetzt),
-            Stand::VonHand(1_001_800)
+            switch_state(Some(r#"{"bis":1001800,"auto":true,"veto":false}"#), now),
+            SwitchState::Manual(1_001_800)
         );
-        // Läuft die Hand-Frist ab, übernimmt die Freigabe — kein Loch.
+        // When the manual period expires, the grant takes over: no hole.
         assert_eq!(
-            schalter_stand(Some(r#"{"bis":999999,"auto":true,"veto":false}"#), jetzt),
-            Stand::Automatisch
+            switch_state(Some(r#"{"bis":999999,"auto":true,"veto":false}"#), now),
+            SwitchState::Automatic
         );
     }
 
-    /// Zeile 3: Automatisch an, ohne Frist. Die Bedingung steht in AI Brain.
+    /// Row 3: on automatically, without expiry. The condition lives in AI Brain.
     #[test]
-    fn zeile_3_automatisch_gilt_ohne_frist() {
-        let jetzt = 1_000_000;
-        let stand = schalter_stand(Some(r#"{"bis":0,"auto":true,"veto":false}"#), jetzt);
+    fn row_3_automatic_holds_without_expiry() {
+        let now = 1_000_000;
+        let state = switch_state(Some(r#"{"bis":0,"auto":true,"veto":false}"#), now);
 
-        assert_eq!(stand, Stand::Automatisch);
-        assert!(stand.an());
-        // Kein „bis": Eine erfundene Ablaufzeit wäre eine Zahl, auf die sich
-        // niemand verlassen könnte.
-        assert!(!matches!(stand, Stand::VonHand(_)));
-        // Und keine Höchstdauer, die sie nach 8 h fallen liesse: Das wäre
-        // „Harness installieren = alles läuft" mit einem Verfallsdatum.
+        assert_eq!(state, SwitchState::Automatic);
+        assert!(state.is_on());
+        // No "bis": an invented expiry would be a number nobody could rely on.
+        assert!(!matches!(state, SwitchState::Manual(_)));
+        // And no maximum duration that would drop it after 8 h: that would be
+        // "install the harness = everything runs" with an expiry date.
         assert_eq!(
-            schalter_stand(
+            switch_state(
                 Some(r#"{"bis":0,"auto":true,"veto":false}"#),
-                jetzt + 100 * HOECHSTDAUER
+                now + 100 * MAX_DURATION
             ),
-            Stand::Automatisch
+            SwitchState::Automatic
         );
     }
 
-    /// Zeile 4: Nichts gesetzt ist aus — und unterscheidbar vom Veto.
+    /// Row 4: nothing set is off, and distinguishable from the veto.
     #[test]
-    fn zeile_4_nichts_gesetzt_ist_aus_und_nicht_abgeschaltet() {
-        let jetzt = 1_000_000;
-        let stand = schalter_stand(Some(r#"{"bis":0,"auto":false,"veto":false}"#), jetzt);
+    fn row_4_nothing_set_is_off_not_vetoed() {
+        let now = 1_000_000;
+        let state = switch_state(Some(r#"{"bis":0,"auto":false,"veto":false}"#), now);
 
-        assert_eq!(stand, Stand::Aus);
-        assert!(!stand.an());
-        // Der Unterschied ist nicht kosmetisch: Beim Veto fragt der Dienst
-        // nicht einmal nach der Freigabe, bei „aus" fragt er.
-        assert_ne!(stand, Stand::Veto);
-        assert_eq!(stand.wort(), "aus");
-        assert_eq!(Stand::Veto.wort(), "abgeschaltet");
+        assert_eq!(state, SwitchState::Off);
+        assert!(!state.is_on());
+        // The difference is not cosmetic: under a veto the service does not
+        // even ask for the grant, under "off" it does.
+        assert_ne!(state, SwitchState::Veto);
+        assert_eq!(state.word(), "aus");
+        assert_eq!(SwitchState::Veto.word(), "abgeschaltet");
     }
 
-    /// Eine Datei aus der Zeit vor dem Veto liest sich unverändert.
+    /// A file from before the veto reads unchanged.
     #[test]
-    fn eine_alte_schalterdatei_gilt_weiter() {
-        // Genau so lag sie bis zum 27.10.2026 im Konfigurationsordner. Wer
-        // aktualisiert, soll seine laufende Leitung nicht verlieren.
+    fn old_switch_file_still_holds() {
+        // This is exactly how it used to sit in the config directory. Whoever
+        // updates should not lose their running relay.
         assert_eq!(
-            schalter_stand(Some(r#"{"bis":1001800}"#), 1_000_000),
-            Stand::VonHand(1_001_800)
+            switch_state(Some(r#"{"bis":1001800}"#), 1_000_000),
+            SwitchState::Manual(1_001_800)
         );
     }
 
-    // ── Die Auskunft von AI Brain ──────────────────────────────────
+    // ── AI Brain's answer ──────────────────────────────────────────
 
     #[test]
-    fn die_freigabe_steht_in_geraete_ich() {
-        let mit = r#"{"id":"a5","name":"Mein Laptop","besitzer":"Alice",
+    fn grant_is_in_geraete_ich() {
+        let with = r#"{"id":"a5","name":"My laptop","besitzer":"Alice",
             "imkr":{"freigegeben":true,"sehen":1,"befehlen":1,"channels":["avatar-1"]}}"#;
 
-        assert_eq!(freigabe_aus_ich(mit), Some(true));
-        assert_eq!(channels_aus_ich(mit), vec!["avatar-1".to_string()]);
+        assert_eq!(grant_from_me(with), Some(true));
+        assert_eq!(channels_from_me(with), vec!["avatar-1".to_string()]);
 
-        let ohne = r#"{"id":"a5","name":"Mein Laptop",
+        let without = r#"{"id":"a5","name":"My laptop",
             "imkr":{"freigegeben":false,"sehen":0,"befehlen":0,"channels":[]}}"#;
 
-        assert_eq!(freigabe_aus_ich(ohne), Some(false));
-        assert!(channels_aus_ich(ohne).is_empty());
+        assert_eq!(grant_from_me(without), Some(false));
+        assert_eq!(channels_from_me(without), Vec::<String>::new());
     }
 
     #[test]
     #[allow(non_snake_case)]
-    fn eine_instanz_ohne_das_feld_sagt_NICHT_nein() {
-        // Der Unterschied, an dem alles hängt: `None` heisst „keine Auskunft",
-        // und daraufhin öffnet die automatische Leitung nicht — aber sie legt
-        // auch keine auf, die zu Recht stand. Eine ältere Instanz antwortet
-        // genau so.
-        let alt = r#"{"id":"a5","name":"Mein Laptop","besitzer":"Alice"}"#;
+    fn instance_without_the_field_does_NOT_say_no() {
+        // The difference everything hangs on: `None` means "no answer", and
+        // then the automatic relay does not open; but it does not hang up one
+        // that was rightly up either. An older instance answers exactly like
+        // this.
+        let old = r#"{"id":"a5","name":"My laptop","besitzer":"Alice"}"#;
 
-        assert_eq!(freigabe_aus_ich(alt), None);
-        assert_eq!(freigabe_aus_ich("keine Antwort"), None);
-        assert_eq!(freigabe_aus_ich(r#"{"imkr":null}"#), None);
-        assert!(channels_aus_ich(alt).is_empty());
+        assert_eq!(grant_from_me(old), None);
+        assert_eq!(grant_from_me("no answer"), None);
+        assert_eq!(grant_from_me(r#"{"imkr":null}"#), None);
+        assert_eq!(channels_from_me(old), Vec::<String>::new());
     }
 
     #[test]
-    fn der_herzschlag_bringt_auch_die_namen_mit() {
-        let mit = r#"{"freigabe":true,"channels":["avatar-1","werkstatt"]}"#;
+    fn heartbeat_brings_the_names_too() {
+        let with = r#"{"freigabe":true,"channels":["avatar-1","workshop"]}"#;
 
         assert_eq!(
-            channels_im_schlag(mit),
-            Some(vec!["avatar-1".to_string(), "werkstatt".to_string()])
+            channels_in_beat(with),
+            Some(vec!["avatar-1".to_string(), "workshop".to_string()])
         );
-        // Leere Liste heisst „derzeit keine" …
+        // An empty list means "none right now" …
         assert_eq!(
-            channels_im_schlag(r#"{"freigabe":false,"channels":[]}"#),
+            channels_in_beat(r#"{"freigabe":false,"channels":[]}"#),
             Some(vec![])
         );
-        // … das FEHLENDE Feld heisst „keine Auskunft". Eine ältere Instanz
-        // sagt nichts dazu, und dann soll die Leiste behalten, was sie hat.
-        assert_eq!(channels_im_schlag(r#"{"freigabe":true}"#), None);
-        assert_eq!(channels_im_schlag(""), None);
+        // … the MISSING field means "no answer". An older instance says nothing
+        // about it, and then the bar should keep what it has.
+        assert_eq!(channels_in_beat(r#"{"freigabe":true}"#), None);
+        assert_eq!(channels_in_beat(""), None);
     }
 
     #[test]
-    fn der_herzschlag_bringt_die_freigabe_mit() {
-        assert_eq!(freigabe_im_schlag(r#"{"freigabe":true}"#), Some(true));
-        assert_eq!(freigabe_im_schlag(r#"{"freigabe":false}"#), Some(false));
-        // 204 ohne Rumpf: eine ältere Instanz. Keine Aussage, also keine
-        // Änderung am Schalter — sonst legte ein Teil-Ausrollen jede
-        // automatische Leitung auf.
-        assert_eq!(freigabe_im_schlag(""), None);
-        assert_eq!(freigabe_im_schlag("<html>502</html>"), None);
-        assert_eq!(freigabe_im_schlag(r#"{"freigabe":"ja"}"#), None);
+    fn heartbeat_brings_the_grant() {
+        assert_eq!(grant_in_beat(r#"{"freigabe":true}"#), Some(true));
+        assert_eq!(grant_in_beat(r#"{"freigabe":false}"#), Some(false));
+        // 204 without a body: an older instance. No statement, so no change to
+        // the switch; otherwise a partial rollout would hang up every
+        // automatic relay.
+        assert_eq!(grant_in_beat(""), None);
+        assert_eq!(grant_in_beat("<html>502</html>"), None);
+        assert_eq!(grant_in_beat(r#"{"freigabe":"ja"}"#), None);
     }
 
-    /// Und die neue Datei bleibt für einen ÄLTEREN Harness lesbar.
+    /// And the new file stays readable for an OLDER harness.
     #[test]
-    fn die_neue_schalterdatei_bricht_einen_aelteren_harness_nicht() {
-        // Der alte verlangte `bis` als Pflichtfeld. Deshalb schreibt
-        // `schalter_aendern` alle drei Felder, auch die leeren: Eine Datei
-        // ohne `bis` wäre für ihn unlesbar — was ihn zwar auf AUS stellt
-        // (richtig), aber er soll die Lage überhaupt beurteilen können.
+    fn new_switch_file_does_not_break_an_older_harness() {
+        // The old one required `bis`. That is why `change_switch` writes all
+        // three fields, even empty ones: a file without `bis` would be
+        // unreadable for it, which sets it to OFF (right), but it should be
+        // able to judge the state at all.
         #[derive(serde::Deserialize)]
-        struct Alt {
-            bis: i64,
+        struct Old {
+            #[serde(rename = "bis")]
+            until: i64,
         }
 
-        let neu = serde_json::to_string(&Schalter {
-            bis: 0,
+        let new = serde_json::to_string(&SwitchFile {
+            until: 0,
             auto: true,
             veto: false,
         })
         .unwrap();
 
-        let alt: Alt = serde_json::from_str(&neu).expect("der alte Harness liest die Datei");
+        let old: Old = serde_json::from_str(&new).expect("the old harness reads the file");
 
-        // Er sieht `bis: 0`, also „abgelaufen", also aus. Eine automatische
-        // Leitung geht einem alten Harness verloren — sie geht ihm nicht
-        // versehentlich an.
-        assert_eq!(alt.bis, 0);
+        // It sees `bis: 0`, so "expired", so off. An old harness loses an
+        // automatic relay; it does not switch one on by accident.
+        assert_eq!(old.until, 0);
     }
 
     #[test]
-    fn dauern() {
-        assert_eq!(dauer_lesen("30m"), Ok(1800));
-        assert_eq!(dauer_lesen("2h"), Ok(7200));
-        assert_eq!(dauer_lesen("90s"), Ok(90));
-        assert_eq!(dauer_lesen("15"), Ok(900));
-        assert!(dauer_lesen("9h").is_err());
-        assert!(dauer_lesen("0m").is_err());
-        assert!(dauer_lesen("bald").is_err());
+    fn durations() {
+        assert_eq!(parse_duration("30m"), Ok(1800));
+        assert_eq!(parse_duration("2h"), Ok(7200));
+        assert_eq!(parse_duration("90s"), Ok(90));
+        assert_eq!(parse_duration("15"), Ok(900));
+        assert!(parse_duration("9h").is_err());
+        assert!(parse_duration("0m").is_err());
+        assert!(parse_duration("soon").is_err());
     }
 
     #[test]
-    fn nur_panes_auf_diesem_rechner() {
-        assert!(pane_gueltig("imkr/3"));
-        assert!(pane_gueltig("ai-brain_2.x/10"));
-        assert!(!pane_gueltig("server:api/1"), "fremder Rechner");
-        assert!(!pane_gueltig("imkr"));
-        assert!(!pane_gueltig("imkr/"));
-        assert!(!pane_gueltig("/3"));
-        assert!(!pane_gueltig("imkr/3/4"));
+    fn only_panes_on_this_machine() {
+        assert!(is_local_pane("imkr/3"));
+        assert!(is_local_pane("ai-brain_2.x/10"));
+        assert!(!is_local_pane("server:api/1"), "foreign machine");
+        assert!(!is_local_pane("imkr"));
+        assert!(!is_local_pane("imkr/"));
+        assert!(!is_local_pane("/3"));
+        assert!(!is_local_pane("imkr/3/4"));
         assert!(
-            !pane_gueltig("imkr/claude"),
-            "nur Nummern — ein Name könnte wandern"
+            !is_local_pane("imkr/claude"),
+            "numbers only: a name could move"
         );
     }
 
     #[test]
-    fn eingaben_lesen() {
+    fn parse_inputs() {
         assert_eq!(
-            eingabe_lesen(r#"{"art":"erstbild","pane":"imkr/3"}"#),
-            Ok(Eingabe::Erstbild {
+            parse_input(r#"{"art":"erstbild","pane":"imkr/3"}"#),
+            Ok(Input::FirstFrame {
                 pane: "imkr/3".into()
             })
         );
         assert_eq!(
-            eingabe_lesen(r#"{"art":"tasten","pane":"imkr/3","b64":"bHMN"}"#),
-            Ok(Eingabe::Tasten {
+            parse_input(r#"{"art":"tasten","pane":"imkr/3","b64":"bHMN"}"#),
+            Ok(Input::Keys {
                 pane: "imkr/3".into(),
                 b64: "bHMN".into()
             })
         );
         assert_eq!(
-            eingabe_lesen(r#"{"art":"groesse","cols":80,"rows":24}"#),
-            Ok(Eingabe::Groesse)
+            parse_input(r#"{"art":"groesse","cols":80,"rows":24}"#),
+            Ok(Input::Resize)
         );
         assert_eq!(
-            eingabe_lesen(r#"{"art":"ende","pane":"imkr/3"}"#),
-            Ok(Eingabe::Ende {
+            parse_input(r#"{"art":"ende","pane":"imkr/3"}"#),
+            Ok(Input::End {
                 pane: "imkr/3".into()
             })
         );
-        assert!(eingabe_lesen(r#"{"art":"tasten","pane":"imkr/3","b64":"%%"}"#).is_err());
-        assert!(eingabe_lesen(r#"{"art":"erstbild","pane":"laptop:imkr/3"}"#).is_err());
-        assert!(eingabe_lesen(r#"{"art":"erstbild"}"#).is_err());
-        assert!(eingabe_lesen(r#"{"art":"loeschen","pane":"imkr/3"}"#).is_err());
+        assert!(parse_input(r#"{"art":"tasten","pane":"imkr/3","b64":"%%"}"#).is_err());
+        assert!(parse_input(r#"{"art":"erstbild","pane":"laptop:imkr/3"}"#).is_err());
+        assert!(parse_input(r#"{"art":"erstbild"}"#).is_err());
+        assert!(parse_input(r#"{"art":"loeschen","pane":"imkr/3"}"#).is_err());
     }
 
     #[test]
-    fn befehl_verschachtelt_und_flach() {
-        let erwartet = Eingabe::Befehl(Befehl {
+    fn command_nested_and_flat() {
+        let expected = Input::Command(PaneCommand {
             pane: "imkr/1".into(),
-            befehl: "ls".into(),
-            frist: 600,
-            auftrag: json("42"),
+            command: "ls".into(),
+            timeout: 600,
+            job: json("42"),
         });
 
         assert_eq!(
-            eingabe_lesen(
+            parse_input(
                 r#"{"art":"befehl","pane":"imkr/1","befehl":{"befehl":"ls","frist":9999,"auftrag":42}}"#
             ),
-            Ok(erwartet)
+            Ok(expected)
         );
 
-        let Ok(Eingabe::Befehl(flach)) =
-            eingabe_lesen(r#"{"art":"befehl","pane":"imkr/1","befehl":"ls","auftrag":"a-1"}"#)
+        let Ok(Input::Command(flat)) =
+            parse_input(r#"{"art":"befehl","pane":"imkr/1","befehl":"ls","auftrag":"a-1"}"#)
         else {
-            panic!("flacher Befehl nicht gelesen");
+            panic!("flat command not parsed");
         };
-        assert_eq!(flach.frist, FRIST_BEFEHL_VORGABE);
-        assert_eq!(flach.auftrag, json(r#""a-1""#));
+        assert_eq!(flat.timeout, COMMAND_TIMEOUT_DEFAULT);
+        assert_eq!(flat.job, json(r#""a-1""#));
 
         assert!(
-            eingabe_lesen(r#"{"art":"befehl","pane":"imkr/1","befehl":{"befehl":"ls"}}"#).is_err(),
-            "ohne auftrag gäbe es keinen Empfänger"
+            parse_input(r#"{"art":"befehl","pane":"imkr/1","befehl":{"befehl":"ls"}}"#).is_err(),
+            "without auftrag there would be no recipient"
         );
     }
 
-    fn ereignis(seq: u64, taste: &str) -> String {
-        format!(r#"{{"art":"tasten","pane":"default/0","b64":"{taste}","seq":{seq}}}"#)
+    fn event(seq: u64, key: &str) -> String {
+        format!(r#"{{"art":"tasten","pane":"default/0","b64":"{key}","seq":{seq}}}"#)
     }
 
-    fn tasten(aus: &[String]) -> String {
-        aus.iter()
+    fn keys(out: &[String]) -> String {
+        out.iter()
             .map(|d| json(d)["b64"].as_str().unwrap().to_string())
             .collect()
     }
 
     #[test]
-    fn eingaben_werden_geordnet() {
+    fn inputs_are_ordered() {
         let t0 = Instant::now();
-        let mut o = Ordner::neu();
+        let mut o = InputOrder::new();
 
-        assert_eq!(tasten(&o.eingang(ereignis(1, "e"), t0)), "e");
-        assert!(o.eingang(ereignis(3, "h"), t0).is_empty(), "2 fehlt noch");
-        assert_eq!(tasten(&o.eingang(ereignis(2, "c"), t0)), "ch");
-        assert_eq!(tasten(&o.eingang(ereignis(4, "o"), t0)), "o");
+        assert_eq!(keys(&o.arrive(event(1, "e"), t0)), "e");
+        assert!(o.arrive(event(3, "h"), t0).is_empty(), "2 still missing");
+        assert_eq!(keys(&o.arrive(event(2, "c"), t0)), "ch");
+        assert_eq!(keys(&o.arrive(event(4, "o"), t0)), "o");
         assert!(
-            o.takt(t0 + Duration::from_secs(5)).is_empty(),
-            "nichts offen"
+            o.tick(t0 + Duration::from_secs(5)).is_empty(),
+            "nothing open"
         );
     }
 
     #[test]
-    fn eine_luecke_haelt_hoechstens_300_ms_auf() {
+    fn gap_holds_at_most_300_ms() {
         let t0 = Instant::now();
-        let mut o = Ordner::neu();
+        let mut o = InputOrder::new();
 
-        o.eingang(ereignis(1, "a"), t0);
-        assert!(o.eingang(ereignis(3, "c"), t0).is_empty());
-        assert!(o
-            .eingang(ereignis(4, "d"), t0 + Duration::from_millis(100))
-            .is_empty());
-        assert!(
-            o.takt(t0 + Duration::from_millis(250)).is_empty(),
-            "noch warten"
-        );
-        assert_eq!(tasten(&o.takt(t0 + Duration::from_millis(300))), "cd");
-
-        // Der Nachzügler geht sofort durch, statt verloren zu gehen.
+        o.arrive(event(1, "a"), t0);
+        assert_eq!(o.arrive(event(3, "c"), t0), Vec::<String>::new());
         assert_eq!(
-            tasten(&o.eingang(ereignis(2, "b"), t0 + Duration::from_millis(400))),
+            o.arrive(event(4, "d"), t0 + Duration::from_millis(100)),
+            Vec::<String>::new()
+        );
+        assert!(
+            o.tick(t0 + Duration::from_millis(250)).is_empty(),
+            "keep waiting"
+        );
+        assert_eq!(keys(&o.tick(t0 + Duration::from_millis(300))), "cd");
+
+        // The straggler goes through at once instead of getting lost.
+        assert_eq!(
+            keys(&o.arrive(event(2, "b"), t0 + Duration::from_millis(400))),
             "b"
         );
         assert_eq!(
-            tasten(&o.eingang(ereignis(5, "e"), t0 + Duration::from_millis(400))),
+            keys(&o.arrive(event(5, "e"), t0 + Duration::from_millis(400))),
             "e"
         );
     }
 
     #[test]
-    fn ohne_seq_und_neue_zaehlung() {
+    fn without_seq_and_new_count() {
         let t0 = Instant::now();
-        let mut o = Ordner::neu();
+        let mut o = InputOrder::new();
 
-        let ohne = r#"{"art":"erstbild","pane":"default/0"}"#.to_string();
-        assert_eq!(o.eingang(ohne.clone(), t0), vec![ohne]);
+        let without = r#"{"art":"erstbild","pane":"default/0"}"#.to_string();
+        assert_eq!(o.arrive(without.clone(), t0), vec![without]);
 
-        o.eingang(ereignis(40, "x"), t0);
-        assert!(o.eingang(ereignis(42, "z"), t0).is_empty());
+        o.arrive(event(40, "x"), t0);
+        assert_eq!(o.arrive(event(42, "z"), t0), Vec::<String>::new());
 
-        // Neu geöffnete Ansicht zählt ab 0: das Gepufferte geht vorher hinaus.
-        assert_eq!(tasten(&o.eingang(ereignis(0, "n"), t0)), "zn");
-        assert_eq!(tasten(&o.eingang(ereignis(1, "e"), t0)), "e");
+        // A freshly opened view counts from 0: the buffered part goes out first.
+        assert_eq!(keys(&o.arrive(event(0, "n"), t0)), "zn");
+        assert_eq!(keys(&o.arrive(event(1, "e"), t0)), "e");
     }
 
     #[test]
-    fn web_eingaben() {
+    fn web_inputs() {
         assert_eq!(
-            eingabe_lesen(r#"{"art":"zuschauer","seq":3}"#),
-            Ok(Eingabe::Zuschauer)
+            parse_input(r#"{"art":"zuschauer","seq":3}"#),
+            Ok(Input::Viewer)
         );
-        assert_eq!(
-            eingabe_lesen(r#"{"art":"seite","seq":4}"#),
-            Ok(Eingabe::Seite)
-        );
+        assert_eq!(parse_input(r#"{"art":"seite","seq":4}"#), Ok(Input::Page));
 
-        let Ok(Eingabe::Senden(s)) = eingabe_lesen(
+        let Ok(Input::Send(s)) = parse_input(
             r#"{"art":"senden","seq":5,"auftrag":"s-1","host":null,"session":"default","pane":2,"text":"ls","enter":true}"#,
         ) else {
-            panic!("senden nicht gelesen");
+            panic!("senden not parsed");
         };
         assert_eq!(
             (s.session.as_str(), s.pane, s.enter, s.host),
             ("default", 2, true, None)
         );
 
-        let Ok(Eingabe::Senden(s)) = eingabe_lesen(
+        let Ok(Input::Send(s)) = parse_input(
             r#"{"art":"senden","auftrag":7,"host":"laptop","session":"imker","pane":"0","text":""}"#,
         ) else {
-            panic!("pane als Text nicht gelesen");
+            panic!("pane as text not parsed");
         };
         assert_eq!(
             (s.pane, s.enter, s.host.as_deref()),
             (0, false, Some("laptop"))
         );
 
-        let Ok(Eingabe::Senden(ohne)) =
-            eingabe_lesen(r#"{"art":"senden","session":"x","pane":"1","text":"a","enter":true}"#)
+        let Ok(Input::Send(without)) =
+            parse_input(r#"{"art":"senden","session":"x","pane":"1","text":"a","enter":true}"#)
         else {
-            panic!("senden ohne auftrag (Brain-Vertrag) nicht gelesen");
+            panic!("senden without auftrag (Brain contract) not parsed");
         };
-        assert_eq!(ohne.auftrag, None);
-        assert!(eingabe_lesen(
-            r#"{"art":"senden","auftrag":1,"session":"a b","pane":1,"text":"a"}"#
-        )
-        .is_err());
-        assert!(eingabe_lesen(
-            r#"{"art":"senden","auftrag":1,"session":"x","pane":-1,"text":"a"}"#
-        )
-        .is_err());
+        assert_eq!(without.job, None);
+        assert!(
+            parse_input(r#"{"art":"senden","auftrag":1,"session":"a b","pane":1,"text":"a"}"#)
+                .is_err()
+        );
+        assert!(
+            parse_input(r#"{"art":"senden","auftrag":1,"session":"x","pane":-1,"text":"a"}"#)
+                .is_err()
+        );
     }
 
     #[test]
-    fn fremde_rechner_bleiben_draussen() {
-        let roh = r#"{"machine":"laptop","version":"0.21.68","device":null,"sessions":[{"name":"imker"}],"hosts":[{"host":"agent-host","sessions":[]}]}"#;
-        let (rechner, zustand) = zustand_filtern(roh).unwrap();
-        let zustand = json(&zustand);
+    fn foreign_machines_stay_out() {
+        let raw = r#"{"machine":"laptop","version":"0.21.68","device":null,"sessions":[{"name":"imker"}],"hosts":[{"host":"agent-host","sessions":[]}]}"#;
+        let (machine, state) = filter_state(raw).unwrap();
+        let state = json(&state);
 
-        assert_eq!(rechner, "laptop");
-        assert_eq!(zustand["hosts"], json("[]"));
-        assert_eq!(zustand["sessions"][0]["name"], "imker", "Eigenes bleibt");
-        assert!(zustand_filtern("{}").is_err());
+        assert_eq!(machine, "laptop");
+        assert_eq!(state["hosts"], json("[]"));
+        assert_eq!(state["sessions"][0]["name"], "imker", "own stays");
+        assert!(filter_state("{}").is_err());
 
         let id = "011dbb98-3dee-4a43";
-        assert!(host_erlaubt(None, "laptop", "harness-probe", id));
-        assert!(host_erlaubt(Some("laptop"), "laptop", "harness-probe", id));
+        assert!(host_allowed(None, "laptop", "harness-probe", id));
+        assert!(host_allowed(Some("laptop"), "laptop", "harness-probe", id));
         assert!(
-            host_erlaubt(Some("harness-probe"), "laptop", "harness-probe", id),
-            "Gerätename aus Brain"
+            host_allowed(Some("harness-probe"), "laptop", "harness-probe", id),
+            "device name from Brain"
         );
         assert!(
-            host_erlaubt(Some("harness-probe 011d"), "laptop", "harness-probe", id),
-            "mit Kennung"
+            host_allowed(Some("harness-probe 011d"), "laptop", "harness-probe", id),
+            "with suffix"
         );
-        assert!(host_erlaubt(
+        assert!(host_allowed(
             Some("harness-probe·011dbb"),
             "laptop",
             "harness-probe",
             id
         ));
         assert!(
-            !host_erlaubt(Some("harness-probe 99ab"), "laptop", "harness-probe", id),
-            "fremde Kennung"
+            !host_allowed(Some("harness-probe 99ab"), "laptop", "harness-probe", id),
+            "foreign suffix"
         );
         assert!(
-            !host_erlaubt(Some("harness-probe-x"), "laptop", "harness-probe", id),
-            "zu kurz"
+            !host_allowed(Some("harness-probe-x"), "laptop", "harness-probe", id),
+            "too short"
         );
-        assert!(!host_erlaubt(
+        assert!(!host_allowed(
             Some("agent-host"),
             "laptop",
             "harness-probe",
@@ -4649,16 +4613,16 @@ mod tests {
     }
 
     #[test]
-    fn befehlszeilen() {
-        let b = Befehl {
+    fn command_lines() {
+        let b = PaneCommand {
             pane: "imkr/3".into(),
-            befehl: "echo 'a b'".into(),
-            frist: 30,
-            auftrag: json("1"),
+            command: "echo 'a b'".into(),
+            timeout: 30,
+            job: json("1"),
         };
 
         assert_eq!(
-            befehl_zeile(&b, false),
+            command_line(&b, false),
             [
                 "-s",
                 "imkr",
@@ -4668,66 +4632,66 @@ mod tests {
                 "--timeout",
                 "30",
                 "--",
-                r#"sh -c 'echo '\''a b'\'''"#
+                r"sh -c 'echo '\''a b'\'''"
             ]
         );
         assert_eq!(
-            befehl_zeile(&b, true),
+            command_line(&b, true),
             ["msg", "--wait", "imkr/3", "echo 'a b'"]
         );
     }
 
     #[test]
-    fn quoten() {
+    fn quoting() {
         assert_eq!(sh_quote("ls; exit 3"), "'ls; exit 3'");
-        assert_eq!(sh_quote("it's"), r#"'it'\''s'"#);
+        assert_eq!(sh_quote("it's"), r"'it'\''s'");
     }
 
     #[test]
-    fn tap_zeilen() {
+    fn tap_lines() {
         assert_eq!(
-            tap_zeile(&format!(
+            parse_tap_line(&format!(
                 r#"{{"screen":"{}","rows":24,"cols":80}}"#,
                 b64(b"hallo")
             )),
-            Some(TapZeile::Schirm {
+            Some(TapLine::Screen {
                 bytes: b"hallo".to_vec(),
                 rows: 24,
                 cols: 80
             })
         );
         assert_eq!(
-            tap_zeile(&format!(r#"{{"out":"{}"}}"#, b64(b"x"))),
-            Some(TapZeile::Aus(b"x".to_vec()))
+            parse_tap_line(&format!(r#"{{"out":"{}"}}"#, b64(b"x"))),
+            Some(TapLine::Output(b"x".to_vec()))
         );
         assert_eq!(
-            tap_zeile(r#"{"gap":412000}"#),
-            Some(TapZeile::Luecke(412_000))
+            parse_tap_line(r#"{"gap":412000}"#),
+            Some(TapLine::Gap(412_000))
         );
-        assert_eq!(tap_zeile(r#"{"exit":true}"#), Some(TapZeile::Ende));
-        assert_eq!(tap_zeile("kein json"), None);
+        assert_eq!(parse_tap_line(r#"{"exit":true}"#), Some(TapLine::Exit));
+        assert_eq!(parse_tap_line("not json"), None);
     }
 
     #[test]
-    fn angebrochenes_utf8() {
+    fn incomplete_utf8() {
         let ae = "ä".as_bytes(); // C3 A4
         let euro = "€".as_bytes(); // E2 82 AC
 
-        assert_eq!(angebrochen_am_ende(b"abc"), 0);
-        assert_eq!(angebrochen_am_ende(ae), 0);
-        assert_eq!(angebrochen_am_ende(&ae[..1]), 1);
-        assert_eq!(angebrochen_am_ende(&euro[..2]), 2);
-        assert_eq!(angebrochen_am_ende(&[b'a', euro[0]]), 1);
-        assert_eq!(angebrochen_am_ende(&[0xF0, 0x9F, 0x98]), 3);
-        assert_eq!(angebrochen_am_ende(&[]), 0);
+        assert_eq!(incomplete_utf8_tail(b"abc"), 0);
+        assert_eq!(incomplete_utf8_tail(ae), 0);
+        assert_eq!(incomplete_utf8_tail(&ae[..1]), 1);
+        assert_eq!(incomplete_utf8_tail(&euro[..2]), 2);
+        assert_eq!(incomplete_utf8_tail(&[b'a', euro[0]]), 1);
+        assert_eq!(incomplete_utf8_tail(&[0xF0, 0x9F, 0x98]), 3);
+        assert_eq!(incomplete_utf8_tail(&[]), 0);
     }
 
     #[test]
-    fn text_oder_b64() {
-        assert_eq!(kodieren(b"ls -la\r\n").0, "text");
-        // Lauter ESC: escaped sechsmal so lang, base64 nur 4/3.
-        assert_eq!(kodieren(&[0x1b; 30]).0, "b64");
-        assert_eq!(kodieren(&[0xff, 0xfe]).0, "b64", "kein UTF-8");
+    fn text_or_b64() {
+        assert_eq!(encode_bytes(b"ls -la\r\n").0, "text");
+        // All ESC: six times as long escaped, base64 only 4/3.
+        assert_eq!(encode_bytes(&[0x1b; 30]).0, "b64");
+        assert_eq!(encode_bytes(&[0xff, 0xfe]).0, "b64", "not UTF-8");
     }
 
     fn parse(blocks: &[Block]) -> Vec<serde_json::Value> {
@@ -4735,114 +4699,114 @@ mod tests {
     }
 
     #[test]
-    fn vor_dem_ersten_vollbild_wird_nur_gezaehlt() {
-        let mut b = Buendler::neu("imkr/3");
-        let aus = b.aufnehmen(vec![
-            TapZeile::Aus(b"vorher".to_vec()),
-            TapZeile::Schirm {
-                bytes: b"bild".to_vec(),
+    fn before_first_full_screen_only_counted() {
+        let mut b = Bundler::new("imkr/3");
+        let out = b.take_lines(vec![
+            TapLine::Output(b"before".to_vec()),
+            TapLine::Screen {
+                bytes: b"frame".to_vec(),
                 rows: 24,
                 cols: 80,
             },
-            TapZeile::Aus(b"a".to_vec()),
-            TapZeile::Aus(b"b".to_vec()),
+            TapLine::Output(b"a".to_vec()),
+            TapLine::Output(b"b".to_vec()),
         ]);
-        let aus = parse(&aus);
+        let out = parse(&out);
 
-        assert_eq!(aus.len(), 2, "zwei out zu einem Block gebündelt");
-        assert_eq!(aus[0]["seq"], 0);
-        assert_eq!(aus[0]["vollbild"], true);
-        assert_eq!(aus[0]["verworfen"], 6);
-        assert_eq!(aus[0]["groesse"], json(r#"{"rows":24,"cols":80}"#));
-        assert_eq!(aus[0]["text"], "bild");
-        assert_eq!(aus[1]["seq"], 1);
-        assert_eq!(aus[1]["text"], "ab");
-        assert!(aus[1].get("vollbild").is_none());
+        assert_eq!(out.len(), 2, "two out bundled into one block");
+        assert_eq!(out[0]["seq"], 0);
+        assert_eq!(out[0]["vollbild"], true);
+        assert_eq!(out[0]["verworfen"], 6);
+        assert_eq!(out[0]["groesse"], json(r#"{"rows":24,"cols":80}"#));
+        assert_eq!(out[0]["text"], "frame");
+        assert_eq!(out[1]["seq"], 1);
+        assert_eq!(out[1]["text"], "ab");
+        assert!(out[1].get("vollbild").is_none());
     }
 
     #[test]
-    fn luecke_verwirft_bis_zum_naechsten_vollbild() {
-        let mut b = Buendler::neu("imkr/3");
-        b.aufnehmen(vec![TapZeile::Schirm {
+    fn gap_drops_until_next_full_screen() {
+        let mut b = Bundler::new("imkr/3");
+        b.take_lines(vec![TapLine::Screen {
             bytes: b"x".to_vec(),
             rows: 1,
             cols: 1,
         }]);
 
-        let aus = parse(&b.aufnehmen(vec![
-            TapZeile::Luecke(1000),
-            TapZeile::Aus(b"weg".to_vec()),
-            TapZeile::Schirm {
+        let out = parse(&b.take_lines(vec![
+            TapLine::Gap(1000),
+            TapLine::Output(b"old".to_vec()),
+            TapLine::Screen {
                 bytes: b"neu".to_vec(),
                 rows: 1,
                 cols: 1,
             },
         ]));
 
-        assert_eq!(aus.len(), 1);
-        assert_eq!(aus[0]["seq"], 1, "seq bleibt lückenlos");
-        assert_eq!(aus[0]["verworfen"], 1003);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["seq"], 1, "seq stays gapless");
+        assert_eq!(out[0]["verworfen"], 1003);
     }
 
     #[test]
-    fn utf8_wird_ueber_blockgrenzen_zurueckgehalten() {
-        let mut b = Buendler::neu("imkr/3");
-        b.aufnehmen(vec![TapZeile::Schirm {
+    fn utf8_is_held_across_block_boundaries() {
+        let mut b = Bundler::new("imkr/3");
+        b.take_lines(vec![TapLine::Screen {
             bytes: vec![],
             rows: 1,
             cols: 1,
         }]);
 
         let ae = "ä".as_bytes();
-        let erst = parse(&b.aufnehmen(vec![TapZeile::Aus(vec![b'a', ae[0]])]));
-        let dann = parse(&b.aufnehmen(vec![TapZeile::Aus(vec![ae[1], b'b'])]));
+        let first_part = parse(&b.take_lines(vec![TapLine::Output(vec![b'a', ae[0]])]));
+        let then_part = parse(&b.take_lines(vec![TapLine::Output(vec![ae[1], b'b'])]));
 
-        assert_eq!(erst[0]["text"], "a");
-        assert_eq!(dann[0]["text"], "äb");
+        assert_eq!(first_part[0]["text"], "a");
+        assert_eq!(then_part[0]["text"], "äb");
     }
 
     #[test]
-    fn grosses_wird_gestueckelt_und_bleibt_unter_der_grenze() {
-        let mut b = Buendler::neu(&format!("{}/1", "s".repeat(100)));
+    fn large_is_chunked_and_stays_under_the_limit() {
+        let mut b = Bundler::new(&format!("{}/1", "s".repeat(100)));
 
-        // Der schlimmste Fall für text: lauter Steuerzeichen.
-        let schirm: Vec<u8> = (0..100_000u32).map(|i| (i % 32) as u8).collect();
-        let bunt: Vec<u8> = (0..150_000u32)
+        // The worst case for text: all control characters.
+        let screen: Vec<u8> = (0..100_000u32).map(|i| (i % 32) as u8).collect();
+        let colourful: Vec<u8> = (0..150_000u32)
             .map(|i| if i % 2 == 0 { 0x1b } else { b'[' })
             .collect();
-        let umlaute = "äöü€".repeat(30_000).into_bytes();
+        let umlauts = "äöü€".repeat(30_000).into_bytes();
 
-        let aus = b.aufnehmen(vec![
-            TapZeile::Schirm {
-                bytes: schirm,
+        let out = b.take_lines(vec![
+            TapLine::Screen {
+                bytes: screen,
                 rows: 1000,
                 cols: 1000,
             },
-            TapZeile::Aus(bunt),
-            TapZeile::Aus(umlaute.clone()),
+            TapLine::Output(colourful),
+            TapLine::Output(umlauts.clone()),
         ]);
 
-        assert!(aus.len() > 5);
-        for (i, block) in aus.iter().enumerate() {
+        assert!(out.len() > 5);
+        for (i, block) in out.iter().enumerate() {
             assert!(
-                block.json.len() <= GRENZE_BLOCK,
-                "Block {i} wiegt {}",
+                block.json.len() <= BLOCK_LIMIT,
+                "block {i} weighs {}",
                 block.json.len()
             );
         }
 
-        let aus = parse(&aus);
-        for (i, block) in aus.iter().enumerate() {
+        let out = parse(&out);
+        for (i, block) in out.iter().enumerate() {
             assert_eq!(block["seq"], i as u64);
         }
-        assert_eq!(aus[0]["vollbild"], true);
+        assert_eq!(out[0]["vollbild"], true);
         assert!(
-            aus[1].get("vollbild").is_none(),
-            "nur das erste Stück ist Vollbild"
+            out[1].get("vollbild").is_none(),
+            "only the first piece is a full screen"
         );
 
-        // Die Umlaute kommen als text an, nicht zerschnitten.
-        let text: String = aus
+        // The umlauts arrive as text, not cut apart.
+        let text: String = out
             .iter()
             .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
             .collect();
@@ -4850,151 +4814,151 @@ mod tests {
     }
 
     #[test]
-    fn ende_traegt_den_rest_und_den_marker() {
-        let mut b = Buendler::neu("imkr/3");
-        for block in b.aufnehmen(vec![TapZeile::Schirm {
+    fn end_carries_rest_and_marker() {
+        let mut b = Bundler::new("imkr/3");
+        for block in b.take_lines(vec![TapLine::Screen {
             bytes: b"x".to_vec(),
             rows: 1,
             cols: 1,
         }]) {
-            b.zugestellt(&block);
+            b.delivered(&block);
         }
-        let aus = parse(&b.aufnehmen(vec![TapZeile::Aus(b"tschuess".to_vec()), TapZeile::Ende]));
+        let out = parse(&b.take_lines(vec![TapLine::Output(b"bye".to_vec()), TapLine::Exit]));
 
-        assert_eq!(aus.len(), 2);
-        assert_eq!(aus[1]["ende"], true);
-        assert_eq!(aus[1]["seq"], 2);
-        assert!(b.beendet);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1]["ende"], true);
+        assert_eq!(out[1]["seq"], 2);
+        assert!(b.finished);
     }
 
     #[test]
-    fn kein_ende_ohne_anfang() {
-        let mut b = Buendler::neu("imkr/3");
-        let aus = b.aufnehmen(vec![TapZeile::Aus(b"vorher".to_vec()), TapZeile::Ende]);
+    fn no_end_without_start() {
+        let mut b = Bundler::new("imkr/3");
+        let out = b.take_lines(vec![TapLine::Output(b"before".to_vec()), TapLine::Exit]);
 
         assert!(
-            aus.is_empty(),
-            "ein ende ohne Vollbild träfe die Sitzung des ganzen Geräts"
+            out.is_empty(),
+            "an ende without a full screen would hit the whole device's session"
         );
-        assert!(b.beendet);
+        assert!(b.finished);
 
-        // Ein Vollbild, das nie ankam, eröffnet auch keine Sitzung.
-        let mut b = Buendler::neu("imkr/3");
-        b.aufnehmen(vec![TapZeile::Schirm {
+        // A full screen that never arrived opens no session either.
+        let mut b = Bundler::new("imkr/3");
+        b.take_lines(vec![TapLine::Screen {
             bytes: b"x".to_vec(),
             rows: 1,
             cols: 1,
         }]);
-        assert!(b.aufnehmen(vec![TapZeile::Ende]).is_empty());
+        assert!(b.take_lines(vec![TapLine::Exit]).is_empty());
 
-        // Im selben Schub zählt es: es geht vor dem ende hinaus.
-        let mut b = Buendler::neu("imkr/3");
-        let aus = parse(&b.aufnehmen(vec![
-            TapZeile::Schirm {
+        // In the same batch it counts: it goes out before the ende.
+        let mut b = Bundler::new("imkr/3");
+        let out = parse(&b.take_lines(vec![
+            TapLine::Screen {
                 bytes: b"x".to_vec(),
                 rows: 1,
                 cols: 1,
             },
-            TapZeile::Ende,
+            TapLine::Exit,
         ]));
-        assert_eq!(aus.len(), 2);
-        assert_eq!(aus[1]["ende"], true);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[1]["ende"], true);
     }
 
     #[test]
-    fn nach_422_kleiner_buendeln() {
-        let mut b = Buendler::neu("imkr/3");
-        b.verkleinern(20_000, 50_000);
+    fn after_422_bundle_smaller() {
+        let mut b = Bundler::new("imkr/3");
+        b.shrink(20_000, 50_000);
 
-        assert_eq!(b.grenze, 20_000);
-        assert_eq!(b.roh, ROH_BLOCK * 9 / 25);
+        assert_eq!(b.limit, 20_000);
+        assert_eq!(b.raw, RAW_BLOCK * 9 / 25);
 
-        let bunt: Vec<u8> = (0..100_000u32).map(|i| (i % 32) as u8).collect();
-        let aus = b.aufnehmen(vec![TapZeile::Schirm {
-            bytes: bunt,
+        let colourful: Vec<u8> = (0..100_000u32).map(|i| (i % 32) as u8).collect();
+        let out = b.take_lines(vec![TapLine::Screen {
+            bytes: colourful,
             rows: 1,
             cols: 1,
         }]);
 
-        assert!(aus.iter().all(|block| block.json.len() <= 20_000));
+        assert!(out.iter().all(|block| block.json.len() <= 20_000));
 
-        b.verkleinern(1, 1_000_000);
-        assert_eq!(b.roh, 1024, "nie unter 1 KB");
+        b.shrink(1, 1_000_000);
+        assert_eq!(b.raw, 1024, "never below 1 KB");
 
-        // Der abgelehnte Block gibt seine seq zurück: die nächste Folge
-        // beginnt dort, wo die abgelehnte begann.
-        let erster = aus.into_iter().next().unwrap();
-        b.nicht_angenommen(&erster);
-        b.verloren(0);
-        let neu = parse(&b.aufnehmen(vec![TapZeile::Schirm {
+        // The refused block gives its seq back: the next run starts where the
+        // refused one started.
+        let first = out.into_iter().next().unwrap();
+        b.not_accepted(&first);
+        b.lost(0);
+        let new = parse(&b.take_lines(vec![TapLine::Screen {
             bytes: b"y".to_vec(),
             rows: 1,
             cols: 1,
         }]));
-        assert_eq!(neu[0]["seq"], 0);
+        assert_eq!(new[0]["seq"], 0);
     }
 
     #[test]
-    fn nach_409_von_vorn() {
-        let mut b = Buendler::neu("imkr/3");
-        b.aufnehmen(vec![TapZeile::Schirm {
+    fn after_409_from_the_start() {
+        let mut b = Bundler::new("imkr/3");
+        b.take_lines(vec![TapLine::Screen {
             bytes: b"x".to_vec(),
             rows: 1,
             cols: 1,
         }]);
-        b.neu_beginnen();
+        b.restart();
 
-        let aus = parse(&b.aufnehmen(vec![
-            TapZeile::Aus(b"zu frueh".to_vec()),
-            TapZeile::Schirm {
+        let out = parse(&b.take_lines(vec![
+            TapLine::Output(b"too early".to_vec()),
+            TapLine::Screen {
                 bytes: b"y".to_vec(),
                 rows: 1,
                 cols: 1,
             },
         ]));
 
-        assert_eq!(aus.len(), 1);
-        assert_eq!(aus[0]["seq"], 0);
-        assert_eq!(aus[0]["vollbild"], true);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["seq"], 0);
+        assert_eq!(out[0]["vollbild"], true);
     }
 
     #[test]
-    fn kuerzen_behaelt_das_ende() {
-        assert_eq!(kuerzen(b"kurz", 100), ("kurz".to_string(), false));
+    fn truncate_keeps_the_end() {
+        assert_eq!(truncate_tail(b"short", 100), ("short".to_string(), false));
 
-        let lang = format!("{}ENDE", "ä".repeat(20_000));
-        let (k, gekuerzt) = kuerzen(lang.as_bytes(), GRENZE_ERGEBNIS);
+        let long = format!("{}ENDE", "ä".repeat(20_000));
+        let (k, truncated) = truncate_tail(long.as_bytes(), RESULT_LIMIT);
 
-        assert!(gekuerzt);
-        assert!(k.len() <= GRENZE_ERGEBNIS);
+        assert!(truncated);
+        assert!(k.len() <= RESULT_LIMIT);
         assert!(k.starts_with("[… "));
         assert!(k.ends_with("ENDE"));
     }
 
     #[test]
-    fn bunte_ausgabe_bleibt_unter_brains_grenze() {
-        // 16 KB lauter ESC wären roh klein, in JSON aber 96 KB.
-        let bunt = vec![0x1b_u8; 16 * 1024];
-        let (k, gekuerzt) = kuerzen(&bunt, GRENZE_ERGEBNIS);
+    fn colourful_output_stays_under_brains_limit() {
+        // 16 KB of ESC would be small raw, but 96 KB in JSON.
+        let colourful = vec![0x1b_u8; 16 * 1024];
+        let (k, truncated) = truncate_tail(&colourful, RESULT_LIMIT);
 
-        assert!(gekuerzt);
-        assert!(serde_json::to_string(&k).unwrap().len() - 2 <= GRENZE_ERGEBNIS);
+        assert!(truncated);
+        assert!(serde_json::to_string(&k).unwrap().len() - 2 <= RESULT_LIMIT);
 
-        let rumpf = serde_json::json!({
+        let body = serde_json::json!({
             "auftrag": "x".repeat(100), "exit": null, "ausgabe": k,
             "gekuerzt": true, "abgebrochen": false,
         })
         .to_string();
         assert!(
-            rumpf.len() <= 40_000,
-            "Brain lehnt über 40 000 Bytes ab: {}",
-            rumpf.len()
+            body.len() <= 40_000,
+            "Brain refuses above 40 000 bytes: {}",
+            body.len()
         );
 
-        // Die Messung stimmt mit serde_json überein.
+        // The measurement agrees with serde_json.
         for z in ["a", "\"", "\\", "\n", "\u{1}", "\u{7f}", "ä", "€", "😀"] {
             assert_eq!(
-                json_laenge(z),
+                json_len(z),
                 serde_json::to_string(z).unwrap().len() - 2,
                 "{z:?}"
             );

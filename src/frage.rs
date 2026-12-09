@@ -1,66 +1,65 @@
-//! Rückfragen — und die Regel, wann keine gestellt wird.
+//! Prompts, and the rule for when none is asked.
 //!
-//! Der wichtigste Teil ist nicht das Fragen, sondern das Schweigen: Läuft der
-//! ai-brain-harness ohne Terminal (Skript, Cron, Agent), darf **nie** gefragt werden.
-//! Eine Frage, die niemand sieht, hält den Lauf auf, bis das Zeitlimit greift —
-//! und was dann als Fehler gemeldet wird, sieht aus wie ein Ausfall der
-//! Instanz, obwohl nur jemand auf ein „j" gewartet hat.
+//! The important part is not asking but staying quiet: when ai-brain-harness
+//! runs without a terminal (script, cron, agent), it must **never** ask. A
+//! question nobody sees holds the run until the timeout hits, and the error
+//! that follows looks like an instance outage when someone only waited for a "y".
 //!
-//! Deshalb liegt die Prüfung hier und nicht an jeder Aufrufstelle: Wer eine
-//! Frage stellen will, kommt an {@link `darf_fragen`} nicht vorbei.
+//! That is why the check lives here and not at every call site: whoever wants
+//! to ask cannot get past [`darf_fragen`].
 
 use std::io::{IsTerminal, Write};
 
-/// Darf überhaupt gefragt werden?
+/// May we ask at all?
 ///
-/// `zugestimmt` ist das `--ja` des Aufrufers: Wer es setzt, hat im Voraus
-/// geantwortet und will nicht gefragt werden — auch am Terminal nicht.
-pub fn darf_fragen(zugestimmt: bool) -> bool {
-    !zugestimmt && std::io::stdin().is_terminal()
+/// `assume_yes` is the caller's `--yes`: whoever sets it has answered in
+/// advance and does not want to be asked, not even at a terminal.
+pub fn darf_fragen(assume_yes: bool) -> bool {
+    !assume_yes && std::io::stdin().is_terminal()
 }
 
-/// Ja/Nein mit ausdrücklicher Vorgabe.
+/// Yes/no with an explicit default.
 ///
-/// Die Vorgabe gilt bei blossem Enter und bei Eingabe-Ende (Strg-D). Sie wird
-/// im Text angezeigt, damit niemand raten muss, was Enter bedeutet.
-pub fn ja_nein(text: &str, vorgabe: bool) -> Result<bool, String> {
-    let hinweis = if vorgabe { "[Y/n]" } else { "[y/N]" };
+/// The default applies on a bare Enter and on end of input (Ctrl-D). It is
+/// shown in the text so nobody has to guess what Enter means.
+pub fn ja_nein(text: &str, default: bool) -> Result<bool, String> {
+    let hint = if default { "[Y/n]" } else { "[y/N]" };
 
-    print!("{text} {hinweis} ");
+    print!("{text} {hint} ");
     std::io::stdout()
         .flush()
         .map_err(|e| format!("cannot write output: {e}"))?;
 
-    let mut zeile = String::new();
+    let mut line = String::new();
     if std::io::stdin()
-        .read_line(&mut zeile)
+        .read_line(&mut line)
         .map_err(|e| format!("cannot read input: {e}"))?
         == 0
     {
         println!();
 
-        return Ok(vorgabe);
+        return Ok(default);
     }
 
-    Ok(match zeile.trim().to_lowercase().as_str() {
-        "" => vorgabe,
+    Ok(match line.trim().to_lowercase().as_str() {
+        "" => default,
         "j" | "ja" | "y" | "yes" => true,
         _ => false,
     })
 }
 
-/// Auswahl aus mehreren Möglichkeiten, jede durch einen Buchstaben benannt.
+/// Choice between several options, each named by a letter.
 ///
-/// Bei leerer Eingabe oder Eingabe-Ende gilt die Vorgabe. Eine unbekannte
-/// Eingabe wird nicht stillschweigend als Vorgabe gelesen, sondern erneut
-/// gefragt — sonst führt ein Vertipper zu etwas, das niemand gewollt hat.
-pub fn auswahl(text: &str, moeglichkeiten: &[(char, &str)], vorgabe: char) -> Result<char, String> {
+/// Empty input or end of input picks the default. Unknown input is not
+/// silently read as the default but asked again: otherwise a typo leads to
+/// something nobody wanted.
+pub fn auswahl(text: &str, options: &[(char, &str)], default: char) -> Result<char, String> {
     loop {
         println!("{text}");
 
-        for (taste, beschreibung) in moeglichkeiten {
-            let marke = if *taste == vorgabe { "*" } else { " " };
-            println!("  {marke} {taste}  {beschreibung}");
+        for (key, description) in options {
+            let mark = if *key == default { "*" } else { " " };
+            println!("  {mark} {key}  {description}");
         }
 
         print!("> ");
@@ -68,26 +67,26 @@ pub fn auswahl(text: &str, moeglichkeiten: &[(char, &str)], vorgabe: char) -> Re
             .flush()
             .map_err(|e| format!("cannot write output: {e}"))?;
 
-        let mut zeile = String::new();
+        let mut line = String::new();
         if std::io::stdin()
-            .read_line(&mut zeile)
+            .read_line(&mut line)
             .map_err(|e| format!("cannot read input: {e}"))?
             == 0
         {
             println!();
 
-            return Ok(vorgabe);
+            return Ok(default);
         }
 
-        let eingabe = zeile.trim().to_lowercase();
+        let input = line.trim().to_lowercase();
 
-        if eingabe.is_empty() {
-            return Ok(vorgabe);
+        if input.is_empty() {
+            return Ok(default);
         }
 
-        if let Some(zeichen) = eingabe.chars().next() {
-            if moeglichkeiten.iter().any(|(t, _)| *t == zeichen) {
-                return Ok(zeichen);
+        if let Some(first) = input.chars().next() {
+            if options.iter().any(|(k, _)| *k == first) {
+                return Ok(first);
             }
         }
 

@@ -1,45 +1,44 @@
-//! `status` — eine Antwort auf die Frage „haengt dieser Rechner?".
+//! `status`: one answer to "is this machine attached?".
 //!
-//! ## Warum es diesen Befehl zusaetzlich gibt
+//! ## Why this command exists besides the others
 //!
-//! Bis zum 29.10.2026 zeigte `status` die hinterlegte Verbindung und sonst
-//! nichts. Das ist eine Auskunft ueber eine **Datei**, nicht ueber eine
-//! Verbindung: Ein Rechner, dessen Zugang laengst entzogen war, las sich dort
-//! wie ein verbundener. Wer fragt, will aber wissen, ob es gerade traegt.
+//! `status` used to show the stored connection and nothing else. That is a
+//! statement about a **file**, not about a connection: a machine whose access
+//! had long been revoked read like a connected one. Whoever asks wants to know
+//! whether it carries right now.
 //!
-//! Dazu kommt, dass der Stand bisher auf vier Befehle verteilt war — `status`,
-//! `leitung status`, `tunnel status`, `taktgeber`. Eine Anzeige, die alle 30
-//! Sekunden eine Zeile schreiben soll, kann nicht vier Programme starten.
+//! On top of that the state was spread over four commands: `status`,
+//! `leitung status`, `tunnel status`, `taktgeber`. A display that writes a line
+//! every 30 seconds cannot start four programs.
 //!
-//! ## Was diesen Befehl billig haelt
+//! ## What keeps this command cheap
 //!
-//! Genau **eine** Anfrage an die Instanz (`GET geraete/ich`, drei Sekunden
-//! Frist), mit einem Token aus der Ablage — es wird keines nebenbei erneuert.
-//! Alles andere liest Dateien dieses Rechners, dazu ein `systemctl is-active`.
+//! Exactly **one** request to the instance (`GET geraete/ich`, three-second
+//! timeout), with a token from the store; none is refreshed on the side.
+//! Everything else reads files on this machine, plus one `systemctl is-active`.
 //!
-//! Das ist der Unterschied zu `leitung status --json`, das der Tray im
-//! **Zwei**-Sekunden-Takt liest: Dort waere eine HTTP-Anfrage Dauerlast, und
-//! deshalb steht dort bis heute nur der hinterlegte Zugang. Hier ist der Takt
-//! 30 Sekunden, und damit ist die echte Messung bezahlbar.
+//! That is the difference to `leitung status --json`, which the tray reads
+//! every **two** seconds: an HTTP request there would be constant load, which
+//! is why it still shows only the stored access. Here the interval is 30
+//! seconds, so a real measurement is affordable.
 
 use std::time::Duration;
 
 use crate::config::{self, Connection};
-use crate::leitung::{self, Erreichbar};
+use crate::leitung::{self, Reachability};
 use crate::register::{self, Zustand};
 use crate::taktgeber;
 use crate::tunnel;
 
-/// Wie lange auf die Instanz gewartet wird.
+/// How long to wait for the instance.
 ///
-/// Drei Sekunden: Die Anzeige, die das liest, hat 30 Sekunden Takt — eine
-/// Messung, die laenger braucht als ein Zehntel ihres Taktes, ist keine
-/// Anzeige mehr, sondern eine Warteschleife. Und „nicht erreichbar" ist nach
-/// drei Sekunden eine ehrliche Antwort: Eine Instanz, die laenger braucht,
-/// traegt keine Leitung.
-const FRIST: Duration = Duration::from_secs(3);
+/// Three seconds: the display reading this ticks every 30 seconds, and a
+/// measurement that takes longer than a tenth of its interval is a wait loop,
+/// not a display. And after three seconds "not reachable" is an honest
+/// answer: an instance that takes longer carries no relay.
+const TIMEOUT: Duration = Duration::from_secs(3);
 
-const HILFE: &str = "\
+const HELP: &str = "\
 Shows whether this machine is attached to its AI Brain instance.
 
   ai-brain-harness status            Connection, reachability, relay, tunnel, scheduler
@@ -51,87 +50,83 @@ The check is real: one short authenticated call to the instance
 
 pub fn zeigen(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        None => text(),
+        None => {
+            text();
+            Ok(())
+        }
         Some("--json") => {
             println!("{}", json()?);
             Ok(())
         }
         Some("--help" | "-h") => {
-            print!("{HILFE}");
+            print!("{HELP}");
             Ok(())
         }
-        Some(anders) => Err(format!("Unknown: status {anders}\n\n{HILFE}")),
+        Some(other) => Err(format!("Unknown: status {other}\n\n{HELP}")),
     }
 }
 
-/// Die drei Woerter, die `grund` kennt.
+/// The three words `grund` knows.
 ///
-/// **Es sind Woerter, keine Saetze.** Eine Anzeige vergleicht sie; ein Satz
-/// waere dort ein Textmuster, das bei jeder Umformulierung bricht. Der Satz
-/// steht daneben in `meldung`.
-fn wort(e: &Erreichbar) -> &'static str {
+/// **They are words, not sentences.** A display compares them; a sentence
+/// would be a text pattern there that breaks with every rewording. The
+/// sentence sits next to it in `meldung`.
+fn reason_word(e: &Reachability) -> &'static str {
     match e {
-        Erreichbar::Ja => "ok",
-        Erreichbar::Abgemeldet(_) => "abgemeldet",
-        Erreichbar::Nicht(_) => "nicht erreichbar",
+        Reachability::Yes => "ok",
+        Reachability::SignedOut(_) => "abgemeldet",
+        Reachability::Unreachable(_) => "nicht erreichbar",
     }
 }
 
-fn meldung(e: &Erreichbar) -> Option<&str> {
+fn message(e: &Reachability) -> Option<&str> {
     match e {
-        Erreichbar::Ja => None,
-        Erreichbar::Abgemeldet(m) | Erreichbar::Nicht(m) => Some(m),
+        Reachability::Yes => None,
+        Reachability::SignedOut(m) | Reachability::Unreachable(m) => Some(m),
     }
 }
 
-/// Wie viele Laeufe laufen, wie viele warten.
+/// How many runs are running, how many are waiting.
 ///
-/// Ein Fehler beim Lesen des Registers ist hier kein Abbruch: Die Frage dieses
-/// Befehls ist die Verbindung, und ein Rechner ohne Register (noch nie ein Lauf
-/// gestartet) ist der Normalfall, nicht ein Fehlerfall.
-fn laeufe() -> (usize, usize) {
-    let liste = register::liste().unwrap_or_default();
+/// A failure reading the register does not abort here: this command is about
+/// the connection, and a machine without a register (no run ever started) is
+/// the normal case, not an error.
+fn runs() -> (usize, usize) {
+    let list = register::liste().unwrap_or_default();
 
     (
-        liste
-            .iter()
-            .filter(|l| l.zustand == Zustand::Laeuft)
-            .count(),
-        liste
-            .iter()
-            .filter(|l| l.zustand == Zustand::Wartet)
-            .count(),
+        list.iter().filter(|l| l.zustand == Zustand::Laeuft).count(),
+        list.iter().filter(|l| l.zustand == Zustand::Wartet).count(),
     )
 }
 
-/// Die Messung, einmal — fuer Text und JSON dieselbe.
+/// The measurement, once: the same for text and JSON.
 ///
-/// Ohne hinterlegten Zugang gibt es nichts zu messen, und das ist „abgemeldet":
-/// Der Rechner ist nicht gekoppelt. Kein Abbruch mit Fehler — „nicht
-/// verbunden" ist eine Antwort auf die Frage, nicht ein Scheitern daran.
-fn messen() -> (Option<Connection>, Erreichbar) {
+/// Without stored access there is nothing to measure, and that is "signed
+/// out": the machine is not paired. No abort with an error: "not connected"
+/// is an answer to the question, not a failure to answer it.
+fn measure() -> (Option<Connection>, Reachability) {
     match config::load() {
         Ok(c) => {
-            let e = leitung::erreichbarkeit(&c, FRIST);
+            let e = leitung::reachability(&c, TIMEOUT);
             (Some(c), e)
         }
         Err(_) => (
             None,
-            // Einzeilig, und das ist kein Zierrat: Diese Meldung landet in einer
-            // Statuszeile von vielleicht dreissig Zeichen. Der Weg nach draussen
-            // steht trotzdem drin — ohne ihn ist „nicht gekoppelt" eine
-            // Feststellung ohne Ausweg.
-            Erreichbar::Abgemeldet(
+            // One line on purpose: this message ends up in a status line of
+            // maybe thirty characters. The way out is still in it; without it
+            // "not paired" is a finding with no exit.
+            Reachability::SignedOut(
                 "This machine is not paired — ai-brain-harness connect <domain>".to_string(),
             ),
         ),
     }
 }
 
-fn text() -> Result<(), String> {
-    let (verbindung, erreichbar) = messen();
+fn text() {
+    let (connection, reach) = measure();
 
-    match &verbindung {
+    match &connection {
         Some(c) => {
             println!("Instance      : {} ({})", c.instance_name, c.base_url);
             println!("Device        : {}", c.device_name);
@@ -141,55 +136,53 @@ fn text() -> Result<(), String> {
         None => println!("Instance      : not paired"),
     }
 
-    match &erreichbar {
-        Erreichbar::Ja => println!("Reachable     : yes"),
-        Erreichbar::Abgemeldet(_) => println!("Reachable     : no — signed out"),
-        Erreichbar::Nicht(_) => println!("Reachable     : no — not reachable"),
+    match &reach {
+        Reachability::Yes => println!("Reachable     : yes"),
+        Reachability::SignedOut(_) => println!("Reachable     : no — signed out"),
+        Reachability::Unreachable(_) => println!("Reachable     : no — not reachable"),
     }
 
-    // Der Grund unter die Zeile, eingerueckt, nicht in Klammern dahinter: Eine
-    // Fehlermeldung der Instanz ist mehrzeilig, sobald es ernst wird — und in
-    // Klammern gesetzt zerfaellt die Tabelle beim ersten Zeilenumbruch.
-    if let Some(m) = meldung(&erreichbar) {
-        for zeile in m.lines() {
-            println!("                {zeile}");
+    // The reason goes under the line, indented, not in brackets after it: an
+    // instance error is multi-line as soon as it gets serious, and in
+    // brackets the table falls apart at the first line break.
+    if let Some(m) = message(&reach) {
+        for line in m.lines() {
+            println!("                {line}");
         }
     }
 
-    let l = leitung::kurzstand();
+    let l = leitung::summary();
     println!(
         "Relay         : {}{}",
-        englisch(l.grund),
-        match &l.lage {
-            Some(lage) => format!(" — {}", englisch(&lage.stand)),
+        english(l.reason),
+        match &l.relay_state {
+            Some(state) => format!(" — {}", english(&state.state)),
             None => String::new(),
         }
     );
 
     let t = tunnel::kurzstand();
-    println!("Tunnel        : {} (port {})", englisch(t.grund), t.port);
+    println!("Tunnel        : {} (port {})", english(t.grund), t.port);
 
-    let takt = taktgeber::kurzstand();
+    let scheduler = taktgeber::kurzstand();
     println!(
         "Scheduler     : {}",
-        match (&takt.eingerichtet, &takt.aktiv) {
+        match (&scheduler.eingerichtet, &scheduler.aktiv) {
             (false, _) => "not installed".to_string(),
             (true, Some(a)) => a.clone(),
             (true, None) => "installed, no answer".to_string(),
         }
     );
 
-    let (laeuft, wartet) = laeufe();
-    println!("Runs          : {laeuft} running, {wartet} waiting");
-
-    Ok(())
+    let (running, waiting) = runs();
+    println!("Runs          : {running} running, {waiting} waiting");
 }
 
 /// The state words of relay and tunnel, for the text output.
 ///
 /// The JSON keeps the German words: displays compare them.
-fn englisch(wort: &str) -> &str {
-    match wort {
+fn english(word: &str) -> &str {
+    match word {
         "aus" => "off",
         "abgeschaltet" => "switched off",
         "von Hand" => "on by hand",
@@ -201,34 +194,33 @@ fn englisch(wort: &str) -> &str {
         "wartet" => "waiting",
         "laeuft" => "running",
         "halb" => "half up",
-        anders => anders,
+        other => other,
     }
 }
 
 fn json() -> Result<String, String> {
-    let (verbindung, erreichbar) = messen();
-    let (laeuft, wartet) = laeufe();
+    let (connection, reach) = measure();
+    let (running, waiting) = runs();
 
     serde_json::to_string(&serde_json::json!({
-        // Die eine Frage, als ein Wahrheitswert: Hat die Instanz gerade auf
-        // einen angemeldeten Aufruf dieses Rechners geantwortet?
-        "verbunden": matches!(erreichbar, Erreichbar::Ja),
-        // `ok`, `abgemeldet` oder `nicht erreichbar`.
-        "grund": wort(&erreichbar),
-        // Der Satz zum Grund — fuer Menschen, nicht zum Vergleichen.
-        "meldung": meldung(&erreichbar),
-        "instanz": verbindung.as_ref().map(|c| c.instance_name.clone()),
-        "basis": verbindung.as_ref().map(|c| c.base_url.clone()),
-        "geraet": verbindung.as_ref().map(|c| c.device_name.clone()),
-        "zugerechnet": verbindung.as_ref().map(|c| c.owner.clone()),
-        "leitung": leitung::kurzstand(),
+        // The one question as a boolean: did the instance just answer an
+        // authenticated call from this machine?
+        "verbunden": matches!(reach, Reachability::Yes),
+        // `ok`, `abgemeldet` or `nicht erreichbar`.
+        "grund": reason_word(&reach),
+        // The sentence for the reason: for people, not for comparing.
+        "meldung": message(&reach),
+        "instanz": connection.as_ref().map(|c| c.instance_name.clone()),
+        "basis": connection.as_ref().map(|c| c.base_url.clone()),
+        "geraet": connection.as_ref().map(|c| c.device_name.clone()),
+        "zugerechnet": connection.as_ref().map(|c| c.owner.clone()),
+        "leitung": leitung::summary(),
         "tunnel": tunnel::kurzstand(),
         "taktgeber": taktgeber::kurzstand(),
-        // Die Laeufe stehen hier mit, damit eine Anzeige nicht ZWEI Programme
-        // starten muss, um eine Zeile zu schreiben. Sie sind aber der Zusatz,
-        // nicht die Auskunft: `ai-brain-harness agents` bleibt der Ort, an dem
-        // Laeufe einzeln stehen.
-        "laeufe": { "laeuft": laeuft, "wartet": wartet },
+        // The runs are included so a display need not start TWO programs to
+        // write one line. They are the extra, not the answer:
+        // `ai-brain-harness agents` stays the place that lists runs one by one.
+        "laeufe": { "laeuft": running, "wartet": waiting },
     }))
     .map_err(|e| format!("Cannot write the status as JSON: {e}"))
 }
@@ -238,26 +230,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn die_drei_gruende_sind_woerter_und_bleiben_es() {
-        // Eine Anzeige vergleicht genau diese drei. Wer sie umformuliert,
-        // bricht die Anzeige still — deshalb stehen sie hier scharf.
-        assert_eq!(wort(&Erreichbar::Ja), "ok");
-        assert_eq!(wort(&Erreichbar::Abgemeldet(String::new())), "abgemeldet");
-        assert_eq!(wort(&Erreichbar::Nicht(String::new())), "nicht erreichbar");
+    fn the_three_reasons_are_words_and_stay_so() {
+        // A display compares exactly these three. Rewording them breaks the
+        // display silently, so they are pinned here.
+        assert_eq!(reason_word(&Reachability::Yes), "ok");
+        assert_eq!(
+            reason_word(&Reachability::SignedOut(String::new())),
+            "abgemeldet"
+        );
+        assert_eq!(
+            reason_word(&Reachability::Unreachable(String::new())),
+            "nicht erreichbar"
+        );
     }
 
     #[test]
-    fn nur_ja_ist_verbunden() {
+    fn only_yes_is_connected() {
         for e in [
-            Erreichbar::Abgemeldet("x".into()),
-            Erreichbar::Nicht("y".into()),
+            Reachability::SignedOut("x".into()),
+            Reachability::Unreachable("y".into()),
         ] {
-            assert!(!matches!(e, Erreichbar::Ja));
-            // Und der Satz geht nicht verloren: Wer „nicht erreichbar" liest,
-            // soll auch lesen koennen, woran es lag.
-            assert!(meldung(&e).is_some());
+            assert!(!matches!(e, Reachability::Yes));
+            // And the sentence is not lost: whoever reads "nicht erreichbar"
+            // should also read why.
+            assert!(message(&e).is_some());
         }
 
-        assert!(meldung(&Erreichbar::Ja).is_none());
+        assert!(message(&Reachability::Yes).is_none());
     }
 }

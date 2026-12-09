@@ -1,25 +1,24 @@
-//! `DevStacks` ohne Browser steuern.
+//! Control `DevStacks` without a browser.
 //!
-//! Bis hierher liess sich ein lokaler Dev-Stack nur ueber den Knopf unter
-//! `/command-center/development` starten — also nur mit angemeldetem Browser.
-//! Mehrere Agent-Sessions teilen sich aber EIN Fenster auf dem Rechner des
-//! Nutzers, dort springt der aktive Tab, und eine Session, die ihren
-//! UI-Nachweis erbringen wollte, kam deshalb nicht an ihren Stack.
+//! A local dev stack used to start only from the button under
+//! `/command-center/development`, so only with a logged-in browser. Several
+//! agent sessions share ONE window on the user's machine, the active tab
+//! jumps there, and a session that wanted to prove its work in the UI could
+//! not reach its stack.
 //!
-//! **Die Antwort wird durchgereicht, nicht neu gebaut.** Adresse, Port,
-//! Dienste und die `docker ps`-Gegenprobe formuliert `devstack-tool` in der
-//! Instanz; hier wird sie nur ausgegeben. Ein zweiter Ort, der dieselbe
-//! Auskunft beschreibt, ist ein zweiter Ort, der von ihr abweichen kann —
-//! dasselbe Muster wie bei `aufgaben`.
+//! **The answer is passed through, not rebuilt.** Address, port, services
+//! and the `docker ps` check are written by `devstack-tool` on the instance;
+//! here they are only printed. A second place that describes the same answer
+//! is a second place that can drift from it (same pattern as `aufgaben`).
 //!
-//! Der Stack laeuft immer auf dem Rechner der INSTANZ, nicht auf diesem. Das
-//! ist kein Mangel, sondern der Punkt: Docker, Adresse und Reverse Proxy
-//! liegen dort, und genau deshalb geht die Steuerung durch die Instanz.
+//! The stack always runs on the INSTANCE's machine, not on this one. That is
+//! the point, not a flaw: Docker, address and reverse proxy live there, and
+//! that is why control goes through the instance.
 
 use crate::config;
 use crate::mcp;
 
-const HILFE: &str = "\
+const HELP: &str = "\
 ai-brain-harness devstack <command> [project]
 
   status <project>   Is the stack running? With address, port and a docker ps check
@@ -37,47 +36,47 @@ Log in to the stack afterwards without a password (on the instance's machine):
   docker exec -e HOME=/tmp devstack-<project>-php-1 php artisan dev:login-link
 ";
 
-/// `devstack status|start|stop|liste [projekt]`
+/// `devstack status|start|stop|list [project]`
 pub fn verwalten(args: &[String]) -> Result<(), String> {
-    let befehl = match args.first().map(String::as_str) {
+    let command = match args.first().map(String::as_str) {
         Some("--help" | "-h" | "help") | None => {
-            print!("{HILFE}");
+            print!("{HELP}");
 
             return Ok(());
         }
         Some(w) => w,
     };
 
-    let aktion = match befehl {
-        "status" | "start" | "stop" => befehl,
+    let action = match command {
+        "status" | "start" | "stop" => command,
         "liste" | "list" => "liste",
-        anders => return Err(format!("Unknown: devstack {anders}\n\n{HILFE}")),
+        other => return Err(format!("Unknown: devstack {other}\n\n{HELP}")),
     };
 
-    // Das Projekt steht als naechstes Wort da. Eine Option ist es nie, deshalb
-    // werden `--`-Woerter hier nicht als Projekt angenommen — sonst stuende
-    // bei einem Tippfehler „Keine Codebase --jso gefunden".
-    let projekt = args
+    // The project is the next word. It is never an option, so `--` words are
+    // not taken as a project; otherwise a typo would answer "no codebase
+    // --jso found".
+    let project = args
         .get(1)
         .filter(|w| !w.starts_with("--"))
         .map(String::as_str);
 
-    if aktion != "liste" && projekt.is_none() {
+    if action != "liste" && project.is_none() {
         return Err(format!(
-            "`devstack {aktion}` needs a project, e.g. `devstack {aktion} example-project`.\n\n{HILFE}"
+            "`devstack {action}` needs a project, e.g. `devstack {action} example-project`.\n\n{HELP}"
         ));
     }
 
-    let mut nutzlast = serde_json::json!({ "aktion": aktion });
+    let mut payload = serde_json::json!({ "aktion": action });
 
-    if let Some(p) = projekt {
-        nutzlast["projekt"] = serde_json::json!(p);
+    if let Some(p) = project {
+        payload["projekt"] = serde_json::json!(p);
     }
 
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;
 
-    let text = mcp::call_tool_text(&connection, &token, "devstack-tool", nutzlast)?;
+    let text = mcp::call_tool_text(&connection, &token, "devstack-tool", payload)?;
 
     println!("{}", text.trim_end());
 
@@ -88,41 +87,41 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
 mod tests {
     use super::verwalten;
 
-    fn w(teile: &[&str]) -> Vec<String> {
-        teile.iter().map(|t| t.to_string()).collect()
+    fn w(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(ToString::to_string).collect()
     }
 
     #[test]
-    fn ohne_befehl_kommt_die_hilfe_und_kein_fehler() {
-        // Ein nackter Aufruf darf nicht als Fehlschlag enden — er ist die
-        // Frage „was kann das hier?".
+    fn no_command_prints_help_not_an_error() {
+        // A bare call must not end as a failure: it is the question "what
+        // can this do?".
         assert!(verwalten(&[]).is_ok());
     }
 
     #[test]
-    fn unbekannter_befehl_nennt_die_hilfe() {
-        let fehler = verwalten(&w(&["neustarten"])).unwrap_err();
+    fn unknown_command_shows_help() {
+        let err = verwalten(&w(&["neustarten"])).unwrap_err();
 
-        assert!(fehler.contains("Unknown: devstack neustarten"), "{fehler}");
-        assert!(fehler.contains("list"), "die Hilfe gehoert dazu: {fehler}");
+        assert!(err.contains("Unknown: devstack neustarten"), "{err}");
+        assert!(err.contains("list"), "the help belongs with it: {err}");
     }
 
     #[test]
-    fn start_ohne_projekt_fragt_danach_statt_zu_starten() {
-        // Wichtiger als die Meldung ist, dass hier KEIN Aufruf nach draussen
-        // geht: `start` ohne Projekt darf nicht raten.
-        let fehler = verwalten(&w(&["start"])).unwrap_err();
+    fn start_without_project_asks_instead_of_starting() {
+        // More important than the message: NO call goes out here. `start`
+        // without a project must not guess.
+        let err = verwalten(&w(&["start"])).unwrap_err();
 
-        assert!(fehler.contains("needs a project"), "{fehler}");
-        assert!(fehler.contains("example-project"), "{fehler}");
+        assert!(err.contains("needs a project"), "{err}");
+        assert!(err.contains("example-project"), "{err}");
     }
 
     #[test]
-    fn eine_option_wird_nicht_als_projekt_genommen() {
-        // Sonst stuende dort „Keine Codebase --jso gefunden" — eine Antwort
-        // auf die falsche Frage.
-        let fehler = verwalten(&w(&["status", "--json"])).unwrap_err();
+    fn an_option_is_not_taken_as_project() {
+        // Otherwise it would say "no codebase --jso found", an answer to the
+        // wrong question.
+        let err = verwalten(&w(&["status", "--json"])).unwrap_err();
 
-        assert!(fehler.contains("needs a project"), "{fehler}");
+        assert!(err.contains("needs a project"), "{err}");
     }
 }

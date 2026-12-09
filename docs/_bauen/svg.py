@@ -28,15 +28,15 @@ def huelle(w, h, inhalt):
 
 # ---------------------------------------------------------------- Teile eines Harness
 def teile_eines_harness():
-    i = [_t(20, 24, 'Was zwischen Modell und getaner Arbeit liegt', 14, 'var(--ink)', '700')]
+    i = [_t(20, 24, 'What lies between a model and work done', 14, 'var(--ink)', '700')]
     teile = [
-        ('1 Motor',        ['das Modell selbst',        'claude, codex, …'],      'var(--warn)',  'gemietet'),
-        ('2 Schleife',     ['Werkzeug rufen, Ergebnis', 'lesen, weitermachen'],   'var(--warn)',  'gemietet'),
-        ('3 Werkzeuge',    ['Shell, Dateien, MCP'],                               'var(--cli)',   'unseres'),
-        ('4 Grenzen',      ['was ein Lauf anfassen',    'darf'],                  'var(--cli)',   'unseres'),
-        ('5 Sitzung',      ['fortsetzen koennen'],                                'var(--warn)',  'gemietet'),
-        ('6 Wissen',       ['Skills, Memories,',        'Aufgaben'],              'var(--brain)', 'AI Brain'),
-        ('7 Betrieb',      ['starten, sehen, stoppen', 'protokollieren'],         'var(--cli)',   'unseres'),
+        ('1 Engine',       ['the model itself',         'claude, codex, …'],      'var(--warn)',  'rented'),
+        ('2 Loop',         ['call a tool, read the',    'result, carry on'],      'var(--warn)',  'rented'),
+        ('3 Tools',        ['shell, files, MCP'],                                 'var(--cli)',   'ours'),
+        ('4 Limits',       ['what a run may',           'touch'],                 'var(--cli)',   'ours'),
+        ('5 Session',      ['being able to continue'],                            'var(--warn)',  'rented'),
+        ('6 Knowledge',    ['skills, memories,',        'tasks'],                 'var(--brain)', 'AI Brain'),
+        ('7 Operation',    ['start, watch, stop,',      'log'],                   'var(--cli)',   'ours'),
     ]
     x, y = 20, 44
     for n, (titel, zeilen, farbe, herkunft) in enumerate(teile):
@@ -44,28 +44,28 @@ def teile_eines_harness():
         bx, by = x + sp * 185, y + ze * 112
         i.append(_box(bx, by, 170, 96, farbe, titel, zeilen))
         i.append(_t(bx + 156, by + 88, herkunft, 10.5, farbe, '600', 'end'))
-    i.append(_t(20, 290, 'Orange = vom Werkzeug gemietet  ·  Gruen = in der CLI  ·  Blau = in AI Brain',
+    i.append(_t(20, 290, 'Orange = rented from the tool  ·  Green = in the CLI  ·  Blue = in AI Brain',
                 12, 'var(--muted)'))
     return huelle(770, 305, ''.join(i))
 
 # ---------------------------------------------------------------- Drei Schichten
 def drei_schichten():
     i = []
-    i.append(_box(20, 20, 710, 70, 'var(--muted)', 'Wer Arbeit einstellt',
-                  ['Web-Oberflaeche  ·  Avatar  ·  Channels (WhatsApp, Mail, …)  ·  Terminal']))
-    i.append(_box(20, 120, 710, 96, 'var(--brain)', 'AI Brain — das Gedaechtnis und die Auftraege',
-                  ['Aufgaben  ·  Bugs  ·  Memories  ·  Wiki  ·  Zeit  ·  Pruefspur  ·  Zeitplan',
-                   'Spricht nur MCP. Legt Auftraege hin — ruft nirgends an.']))
-    i.append(_box(20, 258, 345, 112, 'var(--cli)', 'ai-brain-harness — auf deinem Rechner',
-                  ['Hostzugriff: Shell, Dateien, SSH', 'Geraetezugang = eine Person',
-                   'mietet claude -p / codex exec']))
-    i.append(_box(385, 258, 345, 112, 'var(--nano)', 'NanoClaw — im Container',
-                  ['kein Hostzugriff, mit Absicht', 'ein Channel = ein Chat',
-                   'eigenes Gedaechtnis je Gruppe']))
-    i.append(_pfeil(375, 90, 375, 118, 'legt ein'))
-    i.append(_pfeil(192, 218, 192, 256, 'holt ab'))
-    i.append(_pfeil(558, 218, 558, 256, 'bekommt'))
-    i.append(_t(20, 392, 'Jede Schicht ist fuer sich austauschbar. Das ist der Unterschied zu einem Programm, das alles selbst macht.',
+    i.append(_box(20, 20, 710, 70, 'var(--muted)', 'Who hands in work',
+                  ['Web interface  ·  Avatar  ·  Channels (WhatsApp, mail, …)  ·  Terminal']))
+    i.append(_box(20, 120, 710, 96, 'var(--brain)', 'AI Brain — the memory and the jobs',
+                  ['Tasks  ·  Bugs  ·  Memories  ·  Wiki  ·  Time  ·  Audit trail  ·  Schedule',
+                   'Speaks only MCP. Puts jobs down — never calls out.']))
+    i.append(_box(20, 258, 345, 112, 'var(--cli)', 'ai-brain-harness — on your machine',
+                  ['Host access: shell, files, SSH', 'device access = one person',
+                   'rents claude -p / codex exec']))
+    i.append(_box(385, 258, 345, 112, 'var(--nano)', 'NanoClaw — in a container',
+                  ['no host access, on purpose', 'one channel = one chat',
+                   'its own memory per group']))
+    i.append(_pfeil(375, 90, 375, 118, 'hands in'))
+    i.append(_pfeil(192, 218, 192, 256, 'fetches'))
+    i.append(_pfeil(558, 218, 558, 256, 'receives'))
+    i.append(_t(20, 392, 'Each layer can be replaced on its own. That is the difference from a program that does everything itself.',
                 12, 'var(--muted)'))
     return huelle(750, 405, ''.join(i))
 
@@ -73,33 +73,33 @@ def drei_schichten():
 def gedaechtnis():
     i = [_t(20, 20, 'Hermes', 15, 'var(--warn)', '700'),
          _t(400, 20, 'ai-brain-harness', 15, 'var(--cli)', '700')]
-    i.append(_box(20, 34, 330, 86, 'var(--warn)', 'Ein Rechner, ein Mensch',
-                  ['Gedaechtnis lag auf der Platte,', 'unter dem eigenen Konto.']))
-    i.append(_box(20, 136, 330, 104, 'var(--warn)', 'Die Folgen',
-                  ['Niemand sonst sah es.', 'Zweiter Mensch = zweites Gedaechtnis.',
-                   'Rechner weg = Wissen weg.']))
-    i.append(_box(400, 34, 330, 86, 'var(--cli)', 'Lokal bleibt nur Handwerkszeug',
-                  ['Zugangsdaten, Token, Abgleichstand,', 'Freigaben, Laufprotokolle.']))
-    i.append(_box(400, 136, 330, 104, 'var(--brain)', 'Wissen geht nach AI Brain',
-                  ['Memories je Projekt  ·  Wiki global', 'Aufgaben  ·  Bugs  ·  Zeit',
-                   'mit der Person daran, die es schrieb.']))
+    i.append(_box(20, 34, 330, 86, 'var(--warn)', 'One machine, one person',
+                  ['Memory lay on the disk,', 'under its own account.']))
+    i.append(_box(20, 136, 330, 104, 'var(--warn)', 'The consequences',
+                  ['Nobody else saw it.', 'Second person = second memory.',
+                   'Machine gone = knowledge gone.']))
+    i.append(_box(400, 34, 330, 86, 'var(--cli)', 'Only the tools of the trade stay local',
+                  ['Credentials, token, sync state,', 'grants, run logs.']))
+    i.append(_box(400, 136, 330, 104, 'var(--brain)', 'Knowledge goes to AI Brain',
+                  ['Memories per project  ·  Wiki global', 'Tasks  ·  Bugs  ·  Time',
+                   'with the person who wrote it attached.']))
     i.append(_pfeil(565, 120, 565, 134, '', 'var(--brain)'))
-    i.append(_t(20, 268, 'Derselbe Rechner, zwei Menschen: zwei Zugaenge, ein gemeinsames Projektwissen — je Eintrag steht, wer ihn schrieb.',
+    i.append(_t(20, 268, 'The same machine, two people: two accesses, one shared project knowledge — each entry says who wrote it.',
                 12, 'var(--muted)'))
     return huelle(750, 282, ''.join(i))
 
 # ---------------------------------------------------------------- Mehrbenutzer
 def mehrbenutzer():
-    i = [_t(20, 20, 'Ein Rechner kann mehrere Zugaenge tragen — einen je Konto', 14, 'var(--ink)', '700')]
-    i.append(_box(20, 36, 215, 92, 'var(--cli)', 'Konto agent-host',
-                  ['~/.config/ai-brain-cli/', 'Zugang 587364a4', 'Besitzer: Alice']))
-    i.append(_box(255, 36, 215, 92, 'var(--cli)', 'Konto alice',
-                  ['/home/alice/.config/…', 'Zugang 85649ea1', 'Besitzer: Alice']))
-    i.append(_box(490, 36, 240, 92, 'var(--cli)', 'Laptop, Konto alice',
-                  ['Zugang a53112c7', 'Besitzer: Alice', 'eigene Auswahl, eigene Laeufe']))
-    i.append(_box(20, 186, 710, 92, 'var(--brain)', 'AI Brain — eine Wahrheit fuer alle',
-                  ['Jeder Zugang gehoert einer PERSON. Was ein Lauf schreibt, traegt diese Person.',
-                   'Geteilt: Projektwissen, Aufgaben, Wiki.   Je Geraet: Repository-Auswahl, Laufliste, Freigaben.']))
+    i = [_t(20, 20, 'One machine can hold several accesses — one per account', 14, 'var(--ink)', '700')]
+    i.append(_box(20, 36, 215, 92, 'var(--cli)', 'Account agent-host',
+                  ['~/.config/ai-brain-cli/', 'Access 587364a4', 'Owner: Alice']))
+    i.append(_box(255, 36, 215, 92, 'var(--cli)', 'Account alice',
+                  ['/home/alice/.config/…', 'Access 85649ea1', 'Owner: Alice']))
+    i.append(_box(490, 36, 240, 92, 'var(--cli)', 'Laptop, account alice',
+                  ['Access a53112c7', 'Owner: Alice', 'own selection, own runs']))
+    i.append(_box(20, 186, 710, 92, 'var(--brain)', 'AI Brain — one truth for everyone',
+                  ['Every access belongs to a PERSON. What a run writes carries that person.',
+                   'Shared: project knowledge, tasks, wiki.   Per device: repository selection, run list, grants.']))
     for x in (127, 362, 610):
         i.append(_pfeil(x, 130, x, 184))
     return huelle(750, 292, ''.join(i))
@@ -108,19 +108,19 @@ def mehrbenutzer():
 def auftragsweg():
     i = []
     stationen = [
-        (20,  'Mensch', ['Aufgabe anlegen', 'UI, Avatar, Channel']),
-        (205, 'AI Brain', ['Auftrag hinlegen', 'fuer EINEN Rechner']),
-        (390, 'Rechner', ['auftraege / auftrag', 'annehmen, atomar']),
-        (575, 'Lauf', ['claude -p / codex', 'mit Hostzugriff']),
+        (20,  'Person', ['create a task', 'UI, avatar, channel']),
+        (205, 'AI Brain', ['put down a job', 'for ONE machine']),
+        (390, 'Machine', ['jobs / job', 'take it, atomically']),
+        (575, 'Run', ['claude -p / codex', 'with host access']),
     ]
     for x, titel, zeilen in stationen:
         i.append(_box(x, 30, 155, 86, 'var(--brain)' if titel == 'AI Brain' else 'var(--cli)', titel, zeilen))
     for x in (175, 360, 545):
         i.append(_pfeil(x, 73, x + 29, 73))
     i.append(_pfeil(652, 120, 652, 150))
-    i.append(_box(390, 152, 340, 68, 'var(--brain)', 'Ergebnis zurueck',
-                  ['completed oder failed  ·  Pruefspur im Audit']))
-    i.append(_pfeil(388, 186, 290, 186, 'meldet'))
-    i.append(_t(20, 244, 'AI Brain ruft nirgends an. Der Rechner fragt — deshalb braucht kein Arbeitsplatz einen offenen Port.',
+    i.append(_box(390, 152, 340, 68, 'var(--brain)', 'Result back',
+                  ['completed or failed  ·  audit trail']))
+    i.append(_pfeil(388, 186, 290, 186, 'reports'))
+    i.append(_t(20, 244, 'AI Brain never calls out. The machine asks — so no workstation needs an open port.',
                 12, 'var(--muted)'))
     return huelle(750, 258, ''.join(i))

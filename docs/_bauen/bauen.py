@@ -4,12 +4,12 @@ sys.path.insert(0, '/tmp/doku')
 import stil, inhalt1, inhalt2, inhalt3
 
 VORSPANN = {
- 'index': 'Was dieser Harness ist, woraus er besteht, wo das Wissen liegt und wer ihn benutzen kann.',
- 'was-ist-ein-harness': 'Das Wort wird benutzt, als waere klar, was es heisst. Hier sind die sieben Teile — und welche davon wir selbst bauen.',
- 'architektur': 'Drei Schichten statt einem Programm. Warum AI Brain nirgends anruft, und was wo liegt.',
- 'gedaechtnis': 'Hermes merkte sich Dinge auf der Platte. Wir merken sie uns in AI Brain — mit der Person daran, die sie geschrieben hat.',
- 'mehrbenutzer': 'Ja, aber die Frage ist zu grob. Drei Bedeutungen, zwei davon koennen wir.',
- 'befehle': 'Achtzehn Befehle, nach Zweck sortiert, mit den Schaltern, die man wirklich braucht.',
+ 'index': 'What this harness is, what it is made of, where the knowledge lives and who can use it.',
+ 'was-ist-ein-harness': 'The word is used as if its meaning were clear. Here are the seven parts — and which of them we build ourselves.',
+ 'architektur': 'Three layers instead of one program. Why AI Brain never calls out, and what lives where.',
+ 'gedaechtnis': 'Hermes remembered things on the disk. We remember them in AI Brain — with the person who wrote them attached.',
+ 'mehrbenutzer': 'Yes, but the question is too coarse. Three meanings, we can do two of them.',
+ 'befehle': 'Eighteen commands, sorted by purpose, with the flags you really need.',
 }
 RUMPF = {
  'index': inhalt1.INDEX, 'was-ist-ein-harness': inhalt1.HARNESS,
@@ -20,8 +20,8 @@ RUMPF = {
 def nach_markdown(titel, vorspann, rumpf):
     t = rumpf
     t = re.sub(r'<figure>.*?<figcaption>(.*?)</figcaption></figure>',
-               lambda m: '\n> **Schaubild:** ' + re.sub(r'\s+', ' ', m.group(1)).strip()
-                         + '\n> (in der HTML-Fassung dieser Seite)\n', t, flags=re.S)
+               lambda m: '\n> **Diagram:** ' + re.sub(r'\s+', ' ', m.group(1)).strip()
+                         + '\n> (in the HTML version of this page)\n', t, flags=re.S)
     t = re.sub(r'<div class="(merk|warn)">\s*<p>(.*?)</p>\s*</div>',
                lambda m: '\n> ' + re.sub(r'\s+', ' ', m.group(2)).strip() + '\n', t, flags=re.S)
     t = re.sub(r'<pre><code>(.*?)</code></pre>',

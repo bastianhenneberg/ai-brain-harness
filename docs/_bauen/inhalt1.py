@@ -2,114 +2,115 @@
 import svg
 
 INDEX = ('''
-<p>Diese Doku beantwortet vier Fragen, die beim Bauen immer wieder aufkamen.
-Sie ist fuer Menschen geschrieben, nicht fuer Maschinen.</p>
+<p>These docs answer four questions that came up again and again while building.
+They are written for people, not for machines.</p>
 
-<h2>Die vier Fragen</h2>
+<h2>The four questions</h2>
 <table>
-<tr><th>Frage</th><th>Kurzfassung</th><th>Seite</th></tr>
-<tr><td>Was ist ueberhaupt ein Harness?</td>
-    <td>Alles, was zwischen einem Modell und getaner Arbeit liegt. Sieben Teile.</td>
-    <td><a href="was-ist-ein-harness.html">Was ist ein Harness?</a></td></tr>
-<tr><td>Wie ist unserer gebaut?</td>
-    <td>Drei Schichten statt einem Programm. Das Denken ist gemietet.</td>
-    <td><a href="architektur.html">Wie unserer gebaut ist</a></td></tr>
-<tr><td>Wo liegt das Wissen?</td>
-    <td>In AI Brain. Auf dem Rechner bleibt nur Handwerkszeug.</td>
-    <td><a href="gedaechtnis.html">Wo das Wissen liegt</a></td></tr>
-<tr><td>Sind wir mehrbenutzerfaehig?</td>
-    <td>Ja — ein Geraetezugang je Konto, eine gemeinsame Wahrheit.</td>
-    <td><a href="mehrbenutzer.html">Mehrere Menschen</a></td></tr>
+<tr><th>Question</th><th>Short answer</th><th>Page</th></tr>
+<tr><td>What is a harness, anyway?</td>
+    <td>Everything between a model and work done. Seven parts.</td>
+    <td><a href="was-ist-ein-harness.html">What is a harness?</a></td></tr>
+<tr><td>How is ours built?</td>
+    <td>Three layers instead of one program. The thinking is rented.</td>
+    <td><a href="architektur.html">How ours is built</a></td></tr>
+<tr><td>Where does the knowledge live?</td>
+    <td>In AI Brain. Only the tools of the trade stay on the machine.</td>
+    <td><a href="gedaechtnis.html">Where the knowledge lives</a></td></tr>
+<tr><td>Can several people use it?</td>
+    <td>Yes — one device access per account, one shared truth.</td>
+    <td><a href="mehrbenutzer.html">Several people</a></td></tr>
 </table>
 
-<h2>In drei Saetzen</h2>
-<p><strong>ai-brain-harness</strong> ist ein Rahmen, der auf deinen Rechnern laeuft und das Denken
-<em>mietet</em> — er startet <code>claude -p</code> oder <code>codex exec</code> und kuemmert sich um alles
-drumherum: Rechte, Sitzungen, Protokoll, Auftraege, Nachrichten, Wissensabgleich.</p>
-<p><strong>AI Brain</strong> ist das Gedaechtnis und die Auftragsablage. Es ruft nirgends an; es legt hin,
-und die Rechner holen ab.</p>
-<p><strong>Ein Geraetezugang</strong> verbindet beides. Er gehoert einer Person, ist einzeln entziehbar,
-und aus ihm folgt alles andere: welche Auftraege ein Rechner sieht, welche Nachrichten er bekommt,
-wem ein geschriebener Gedanke zugeschrieben wird.</p>
+<h2>In three sentences</h2>
+<p><strong>ai-brain-harness</strong> is a frame that runs on your machines and <em>rents</em>
+the thinking — it starts <code>claude -p</code> or <code>codex exec</code> and takes care of everything
+around it: rights, sessions, logs, jobs, messages, knowledge sync.</p>
+<p><strong>AI Brain</strong> is the memory and the job queue. It never calls out; it puts things down,
+and the machines fetch them.</p>
+<p><strong>A device access</strong> connects the two. It belongs to one person, can be revoked on its own,
+and everything else follows from it: which jobs a machine sees, which messages it gets,
+who a written thought is credited to.</p>
 
-<h2>Sofort loslegen</h2>
-<pre><code><span class="d"># einmal pro Rechner</span>
+<h2>Get started</h2>
+<pre><code><span class="d"># once per machine</span>
 curl -fsSL https://brain.example.com/install.sh | sh
-ai-brain-harness connect          <span class="d"># nur beim ersten Mal</span>
-ai-brain-harness configure        <span class="d"># MCP in Claude Code und Codex eintragen</span>
-ai-brain-harness sync --apply     <span class="d"># Skills und Agents auf die Platte</span>
-ai-brain-harness freigabe add ~/Development
+ai-brain-harness connect          <span class="d"># only the first time</span>
+ai-brain-harness configure        <span class="d"># register MCP in Claude Code and Codex</span>
+ai-brain-harness sync --apply     <span class="d"># skills and agents onto the disk</span>
+ai-brain-harness grant add ~/Development
 
-<span class="d"># taeglich</span>
-ai-brain-harness aufgaben --projekt ai-brain
-ai-brain-harness agent --task 7779 --imkr --schreibend
-ai-brain-harness auftraege</code></pre>
-<p>Alle Befehle mit Schaltern: <a href="befehle.html">Alle Befehle</a>.</p>
+<span class="d"># daily</span>
+ai-brain-harness tasks --project ai-brain
+ai-brain-harness agent --task 7779 --imkr --write
+ai-brain-harness jobs</code></pre>
+<p>All commands with their flags: <a href="befehle.html">All commands</a>. The German command
+and flag names of earlier versions (<code>aufgaben --projekt</code>, <code>--schreibend</code>, …)
+keep working.</p>
 
-<div class="merk"><p><strong>Was diese Doku nicht ist.</strong> Kein Vergleich mit anderen Harnessen
-und keine Begruendung, warum man einen braucht. Sie beschreibt, was gebaut ist, und zwar so,
-dass man es nachpruefen kann — jede Zahl darin ist gemessen, nicht geschaetzt.</p></div>
+<div class="merk"><p><strong>What these docs are not.</strong> Not a comparison with other harnesses
+and not an argument for why you need one. They describe what is built, in a way you can
+check — every number in them was measured, not estimated.</p></div>
 ''')
 
 HARNESS = ('''
-<p>Das Wort wird benutzt, als waere klar, was es bedeutet. Ist es nicht. Am ehesten trifft es
-das Bild aus dem Pferdegeschirr: Ein Harness ist nicht das Pferd. Es ist das, was das Pferd
-mit dem Wagen verbindet, sodass aus Kraft Arbeit wird.</p>
+<p>The word is used as if its meaning were clear. It is not. The closest fit is the image of a
+horse's harness: the harness is not the horse. It is what connects the horse to the cart,
+so that strength becomes work.</p>
 
-<p>Ein Sprachmodell antwortet. Damit daraus <em>Arbeit</em> wird — Dateien aendern, Tests laufen
-lassen, eine Aufgabe abschliessen — braucht es sieben Dinge drumherum. Die Summe davon ist der
-Harness.</p>
+<p>A language model answers. For that to become <em>work</em> — changing files, running tests,
+finishing a task — it needs seven things around it. Their sum is the harness.</p>
 
 <figure>''' + svg.teile_eines_harness() + '''
-<figcaption>Die sieben Teile. Entscheidend ist nicht, dass es sie gibt, sondern wer sie
-liefert — und ob man sie einzeln tauschen kann.</figcaption></figure>
+<figcaption>The seven parts. What matters is not that they exist, but who provides
+them — and whether each can be swapped on its own.</figcaption></figure>
 
-<h2>Die sieben Teile, einzeln</h2>
+<h2>The seven parts, one by one</h2>
 
-<h3>1. Der Motor</h3>
-<p>Das Modell. Bei uns austauschbar ueber <code>--modell claude</code> oder <code>codex</code>.
-Nichts im Harness haengt daran.</p>
+<h3>1. The engine</h3>
+<p>The model. With us it can be swapped via <code>--model claude</code> or <code>codex</code>.
+Nothing in the harness depends on it.</p>
 
-<h3>2. Die Schleife</h3>
-<p>Der Kern: Aufgabe lesen, Werkzeug aufrufen, Ergebnis lesen, weitermachen, bis fertig.
-<strong>Diesen Teil bauen wir nicht.</strong> <code>claude -p</code> und <code>codex exec</code> bringen
-ihn mit. Das ist die wichtigste Entscheidung am ganzen Entwurf — siehe unten.</p>
+<h3>2. The loop</h3>
+<p>The core: read the task, call a tool, read the result, carry on until done.
+<strong>We do not build this part.</strong> <code>claude -p</code> and <code>codex exec</code> bring
+it along. That is the most important decision in the whole design — see below.</p>
 
-<h3>3. Werkzeuge</h3>
-<p>Was der Lauf anfassen kann. Shell und Dateien kommen vom Motor; alles, was AI Brain kann,
-kommt ueber MCP dazu — Aufgaben, Memories, Kalender, Server, Zeiterfassung.</p>
+<h3>3. Tools</h3>
+<p>What the run can touch. Shell and files come from the engine; everything AI Brain can do
+comes in via MCP — tasks, memories, calendar, servers, time tracking.</p>
 
-<h3>4. Grenzen</h3>
-<p>Ohne Freigabe fragt ein Lauf vor jeder Tat. <code>--schreibend</code> und <code>--vollzugriff</code>
-greifen nur in Verzeichnissen, die vorher freigegeben wurden. Das ist ein Riegel im Harness,
-nicht im Modell.</p>
+<h3>4. Limits</h3>
+<p>Without a grant a run asks before every action. <code>--write</code> and <code>--full-access</code>
+only work in directories that were granted beforehand. That is a lock in the harness,
+not in the model.</p>
 
-<h3>5. Sitzung und Verlauf</h3>
-<p>Ein Lauf muss fortsetzbar sein. Auch das liefert der Motor; der Harness merkt sich nur,
-<em>welche</em> Sitzung zu welchem Lauf gehoerte.</p>
+<h3>5. Session and history</h3>
+<p>A run must be resumable. The engine provides that too; the harness only remembers
+<em>which</em> session belonged to which run.</p>
 
-<h3>6. Wissen</h3>
-<p>Was der Agent weiss, bevor er anfaengt — Skills, frueher Gelerntes, der Stand des Projekts.
-Das liegt bei uns vollstaendig in AI Brain. Eine eigene Seite dazu:
-<a href="gedaechtnis.html">Wo das Wissen liegt</a>.</p>
+<h3>6. Knowledge</h3>
+<p>What the agent knows before it starts — skills, things learned earlier, the state of the project.
+With us all of that lives in AI Brain. It has its own page:
+<a href="gedaechtnis.html">Where the knowledge lives</a>.</p>
 
-<h3>7. Betrieb</h3>
-<p>Starten, sehen was laeuft, stoppen, nachlesen. <code>agents</code>, <code>logs</code>,
-<code>stop</code> — und ein Register auf der Platte, das auch einen Absturz ueberlebt.</p>
+<h3>7. Operation</h3>
+<p>Start, see what runs, stop, read up. <code>agents</code>, <code>logs</code>,
+<code>stop</code> — and a register on disk that survives a crash too.</p>
 
-<h2>Die Entscheidung, die alles andere bestimmt</h2>
-<div class="merk"><p><strong>Wir bauen die Schleife nicht, wir mieten sie.</strong> Deshalb ist der
-Harness klein genug, um ihn zu verstehen. Ein eigener Agentenkern waere das groesste Stueck
-Arbeit am ganzen Projekt gewesen — und das Stueck, das am schnellsten veraltet.</p></div>
-<p>Die Folge sieht man an den Zahlen: Hermes hatte ueber siebzig Befehle, unsere CLI hat achtzehn.
-Das ist kein Rueckstand. Alles, was dort im selben Prozess sass, liegt bei uns in einer Schicht,
-die man einzeln anfassen kann.</p>
+<h2>The decision that shapes everything else</h2>
+<div class="merk"><p><strong>We do not build the loop, we rent it.</strong> That is why the
+harness is small enough to understand. Our own agent core would have been the biggest piece
+of work in the whole project — and the piece that ages fastest.</p></div>
+<p>The numbers show the result: Hermes had more than seventy commands, our CLI has eighteen.
+That is not a shortfall. Everything that sat in one process there lives with us in a layer
+that can be touched on its own.</p>
 
-<h2>Woran man einen schlechten Harness erkennt</h2>
+<h2>How to spot a bad harness</h2>
 <ul>
-<li><strong>Er kennt nur ein Modell.</strong> Dann ist der Motor kein Teil, sondern das Fundament.</li>
-<li><strong>Sein Gedaechtnis liegt auf der Platte.</strong> Dann endet das Wissen am Rechner.</li>
-<li><strong>Seine Grenzen stehen im Prompt.</strong> Eine Bitte ist kein Riegel.</li>
-<li><strong>Er meldet Erfolg, ohne nachzusehen.</strong> Der haeufigste Fehler, und der teuerste.</li>
+<li><strong>It knows only one model.</strong> Then the engine is not a part but the foundation.</li>
+<li><strong>Its memory lives on the disk.</strong> Then the knowledge ends at the machine.</li>
+<li><strong>Its limits are in the prompt.</strong> A request is not a lock.</li>
+<li><strong>It reports success without checking.</strong> The most common mistake, and the most expensive.</li>
 </ul>
 ''')

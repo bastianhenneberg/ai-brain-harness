@@ -11,7 +11,7 @@ MAX_PRUEFUNG_TAGE=9           # woechentlicher Integritaetslauf plus Puffer
 
 fehler=0
 melde() { printf '%s\n' "$1"; }
-schlimm() { melde "FEHLER: $1"; fehler=1; }
+schlimm() { melde "ERROR: $1"; fehler=1; }
 
 # Existiert die Unit ueberhaupt?
 #
@@ -25,16 +25,16 @@ gibt_es() {
 }
 
 for unit in restic-backup.service restic-backup.timer restic-check.service restic-check.timer; do
-    gibt_es "$unit" || schlimm "$unit gibt es auf diesem Rechner nicht"
+    gibt_es "$unit" || schlimm "$unit does not exist on this machine"
 done
 
 # 1) Lief der letzte Lauf durch?
 ergebnis=$(systemctl show restic-backup.service -p Result --value 2>/dev/null)
-[ "$ergebnis" = "success" ] || schlimm "letzter Backup-Lauf: $ergebnis"
+[ "$ergebnis" = "success" ] || schlimm "last backup run: $ergebnis"
 
 # 2) Ist der Taktgeber ueberhaupt an? Ein abgeschalteter Timer ist still.
 timer=$(systemctl is-active restic-backup.timer 2>/dev/null)
-[ "$timer" = "active" ] || schlimm "restic-backup.timer ist $timer"
+[ "$timer" = "active" ] || schlimm "restic-backup.timer is $timer"
 
 # 3) Wie alt ist der juengste Snapshot?
 #
@@ -45,14 +45,14 @@ timer=$(systemctl is-active restic-backup.timer 2>/dev/null)
 # Gruppe erzeugte sechs Fehlalarme — und nach drei Fehlalarmen sieht niemand
 # mehr hin.
 if [ ! -r "$ENV_DATEI" ]; then
-    schlimm "$ENV_DATEI nicht lesbar — ohne Zugangsdaten keine Pruefung"
+    schlimm "$ENV_DATEI not readable — no credentials, no check"
 else
     set -a; . "$ENV_DATEI"; set +a
 
     roh=$(timeout 120 restic snapshots --latest 1 --json 2>&1)
 
     if [ $? -ne 0 ]; then
-        schlimm "Repository nicht erreichbar: $(printf '%s' "$roh" | tail -1)"
+        schlimm "repository unreachable: $(printf '%s' "$roh" | tail -1)"
     else
         alter=$(printf '%s' "$roh" | python3 -c '
 import json,sys,datetime
@@ -68,11 +68,11 @@ print(int((jetzt-juengster).total_seconds()//3600))
 ')
 
         if [ "$alter" = "-1" ]; then
-            schlimm "Snapshot-Liste nicht auswertbar"
+            schlimm "snapshot list cannot be parsed"
         elif [ "$alter" -gt "$MAX_ALTER_STUNDEN" ]; then
-            schlimm "juengster Snapshot ist ${alter}h alt (Grenze ${MAX_ALTER_STUNDEN}h)"
+            schlimm "latest snapshot is ${alter}h old (limit ${MAX_ALTER_STUNDEN}h)"
         else
-            melde "juengster Snapshot: ${alter}h alt"
+            melde "latest snapshot: ${alter}h old"
         fi
     fi
 fi
@@ -92,22 +92,22 @@ if [ -z "$pruefung" ] || [ "$pruefung" = "n/a" ]; then
 fi
 
 if [ -z "$pruefung" ] || [ "$pruefung" = "n/a" ]; then
-    schlimm "Integritaetslauf hat noch nie stattgefunden"
+    schlimm "integrity check has never run"
 else
     dann=$(date -d "$pruefung" +%s 2>/dev/null || echo 0)
     if [ "$dann" -eq 0 ]; then
-        schlimm "Zeitpunkt des Integritaetslaufs nicht lesbar: $pruefung"
+        schlimm "time of the integrity check not readable: $pruefung"
     else
         tage=$(( ( $(date +%s) - dann ) / 86400 ))
         if [ "$tage" -gt "$MAX_PRUEFUNG_TAGE" ]; then
-            schlimm "Integritaetslauf ist $tage Tage her (Grenze $MAX_PRUEFUNG_TAGE)"
+            schlimm "integrity check was $tage days ago (limit $MAX_PRUEFUNG_TAGE)"
         else
-            melde "Integritaetslauf: vor $tage Tagen"
+            melde "integrity check: $tage days ago"
         fi
     fi
 fi
 
 ergebnis_pruefung=$(systemctl show restic-check.service -p Result --value 2>/dev/null)
-[ "$ergebnis_pruefung" = "success" ] || schlimm "letzter Integritaetslauf: $ergebnis_pruefung"
+[ "$ergebnis_pruefung" = "success" ] || schlimm "last integrity check: $ergebnis_pruefung"
 
 exit $fehler

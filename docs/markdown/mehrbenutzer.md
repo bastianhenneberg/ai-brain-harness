@@ -1,64 +1,64 @@
-# Mehrere Menschen
+# Several people
 
-*Ja, aber die Frage ist zu grob. Drei Bedeutungen, zwei davon koennen wir.*
+*Yes, but the question is too coarse. Three meanings, we can do two of them.*
 
-Die kurze Antwort: **ja**, aber die Frage ist zu grob gestellt. Mehrbenutzerfaehig
-kann dreierlei heissen, und wir sind es zweimal.
+The short answer: **yes**, but the question is too coarse. Multi-user
+can mean three things, and we are two of them.
 
-> **Schaubild:** Gemessen am 15.10.2026 an der echten Instanz: zwei Zugaenge auf diesem Rechner, einer auf dem Laptop.
-> (in der HTML-Fassung dieser Seite)
+> **Diagram:** Measured on 15.10.2026 on the real instance: two accesses on this machine, one on the laptop.
+> (in the HTML version of this page)
 
-## Die drei Bedeutungen
+## The three meanings
 
-| Was gemeint sein kann | Koennen wir? | Wie |
+| What it can mean | Can we? | How |
 |---|---|---|
-| Mehrere **Rechner** an einer Instanz | ja | Ein Geraetezugang je Rechner. Jeder sieht nur seine Auftraege. |
-| Mehrere **Konten** auf einem Rechner | ja | Die Ablage liegt im Heimverzeichnis. Jedes Konto koppelt sich selbst. |
-| Zwei **Menschen unter einem Konto** | nein | Dann handeln beide als dieselbe Person. Das ist eine echte Grenze. |
+| Several **machines** on one instance | yes | One device access per machine. Each sees only its own jobs. |
+| Several **accounts** on one machine | yes | The storage lives in the home directory. Each account pairs itself. |
+| Two **people under one account** | no | Then both act as the same person. That is a real limit. |
 
-## Woran die Identitaet haengt
+## What the identity hangs on
 
-An genau einer Sache: dem **Geraetezugang**. Das ist ein eigener OAuth-Client,
-entstanden beim Koppeln ueber den Device-Flow, mit einer Person als Besitzer. Unter
-„Meine Geraete“ ist er einzeln entziehbar.
+On exactly one thing: the **device access**. It is an OAuth client of its own,
+created while pairing via the device flow, with one person as its owner. Under
+“My devices” it can be revoked on its own.
 
-Daraus folgt alles Weitere, ohne dass es irgendwo zweimal steht:
+Everything else follows from it, without being written down twice anywhere:
 
-- welche Auftraege dieser Rechner abholen kann,
-- welche Nachrichten er bekommt (und welche er nie bekommt — seine eigenen),
-- welche Repository-Eintraege auf ihm landen,
-- wem ein geschriebener Gedanke, eine Zeitbuchung, ein Pruefspur-Eintrag gehoert.
+- which jobs this machine can fetch,
+- which messages it gets (and which it never gets — its own),
+- which repository entries land on it,
+- who a written thought, a time entry, an audit trail entry belongs to.
 
-## Geteilt oder getrennt?
+## Shared or separate?
 
-| Getrennt je Geraet | Geteilt ueber alle |
+| Separate per device | Shared across all |
 |---|---|
-| Zugangsdaten und Token | Projektwissen und Wiki |
-| Repository-Auswahl | Aufgaben und Bugs |
-| Laufregister und Protokolle | Zeiterfassung (je Person zugeordnet) |
-| Verzeichnis-Freigaben | Pruefspur |
+| Credentials and token | Project knowledge and wiki |
+| Repository selection | Tasks and bugs |
+| Run register and logs | Time tracking (assigned per person) |
+| Directory grants | Audit trail |
 
-> **Eine Falle beim Koppeln.** Der Geraetename entsteht als `$USER@hostname`. Omarchy nennt per Vorgabe jeden Rechner `omarchy` — zwei Rechner mit demselben Benutzernamen erzeugen also denselben Namen. Beim Koppeln einen eigenen Namen mitgeben, sonst stehen zwei gleichnamige Zugaenge in der Liste und niemand weiss mehr, welcher welcher ist.
+> **A trap when pairing.** The device name is built as `$USER@hostname`. Omarchy names every machine `omarchy` by default — so two machines with the same user name produce the same name. Give a name of your own when pairing, or two accesses with the same name end up in the list and nobody knows any more which is which.
 
-## Was ein zweiter Mensch tun muss
+## What a second person has to do
 
 ```bash
-# in seinem eigenen Konto, auf demselben oder einem anderen Rechner
+# in their own account, on the same or another machine
 curl -fsSL https://brain.example.com/install.sh | sh
 ai-brain-harness connect
-# bestaetigt im Browser mit SEINEM AI-Brain-Konto
+# confirms in the browser with THEIR AI Brain account
 ai-brain-harness sync --apply
 ```
 
-Ab da schreibt er in dasselbe Projektwissen wie alle anderen, und jeder Eintrag traegt
-seinen Namen. Er sieht die Aufgaben, die er sehen darf, und seine Zeit laeuft auf sein Konto.
+From then on they write into the same project knowledge as everyone else, and every entry carries
+their name. They see the tasks they may see, and their time goes to their account.
 
-## Wo es noch klemmt
+## Where it still sticks
 
-- **Ein Konto, zwei Menschen** bleibt nicht trennbar. Wer das braucht, braucht
-getrennte Systemkonten.
-- **Rechner-genaues Adressieren bei Nachrichten** gibt es noch nicht — eine
-Nachricht geht an eine Person, und der erste ihrer Rechner, der abholt, bekommt sie.
-- **Zwei Abholer je Rechner** teilen sich einen Zugang und sind fuer AI Brain
-nicht unterscheidbar. Eine Haltefrist von fuenf Minuten verhindert die doppelte Zustellung,
-aber die Unterscheidung selbst kann die Instanz nicht treffen.
+- **One account, two people** cannot be told apart. Whoever needs that needs
+separate system accounts.
+- **Addressing messages to one exact machine** does not exist yet — a
+message goes to a person, and the first of their machines to fetch gets it.
+- **Two fetchers per machine** share one access and cannot be told apart by AI Brain.
+A hold period of five minutes prevents double delivery,
+but the instance cannot make the distinction itself.

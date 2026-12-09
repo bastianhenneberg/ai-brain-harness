@@ -1,119 +1,116 @@
 # AI Brain Harness
 
-Verbindet einen Rechner mit einer AI-Brain-Instanz, gibt ihm deren Werkzeuge
-*und* die Hoheit über diesen Rechner — und hält das Gespräch in einer eigenen
-Maske.
+Connects a machine to an AI Brain instance, gives it that instance's tools
+*and* control over this machine — and holds the conversation in a chat screen
+of its own.
 
-Der Befehl heisst `ai-brain-harness`, der Einstieg ist `brain`.
+The command is `ai-brain-harness`, the entry point is `brain`.
 
-> **Umbenennung, 15.10.2026.** Bis dahin hiess der Befehl `ai-brain-cli` (und
-> davor `ai-brain-companion`). Der Installer legt `ai-brain-cli` weiter als
-> Verweis an, bis alle Rechner umgestellt sind — ein Umbenennen, das unterwegs
-> MCP-Einträge, `brain`, Skripte und das imkr-Plugin bricht, ist teurer als ein
-> Verweis, der eine Weile mitläuft.
+> **Renamed on 15.10.2026.** Until then the command was `ai-brain-cli` (and
+> before that `ai-brain-companion`). The installer keeps creating `ai-brain-cli`
+> as a link until every machine has switched — a rename that breaks MCP
+> entries, `brain`, scripts and the imkr plugin along the way costs more than a
+> link that rides along for a while.
 >
-> Zwei Dinge behalten absichtlich den alten Namen:
+> Two things keep the old name on purpose:
 >
-> - **Die Ablage** (`~/.config/ai-brain-cli`). Sie ist unsichtbar, und ein
->   zweiter Datenumzug auf drei Rechnern wäre Risiko ohne Gegenwert. `install.sh`
->   schreibt dort hinein, *bevor* das Programm das erste Mal läuft.
-> - **Der Gedächtnis-Schlüssel** in AI Brain. Unter ihm liegen die Einträge des
->   Harness — am 15.10.2026 waren es 139. Ihn umzubenennen würde sie verwaisen
->   lassen, und das sähe aus wie „der Harness hat kein Gedächtnis".
+> - **The storage folder** (`~/.config/ai-brain-cli`). It is invisible, and a
+>   second data move on three machines would be risk without any gain.
+>   `install.sh` writes into it *before* the program runs for the first time.
+> - **The memory key** in AI Brain. The harness' entries live under it — on
+>   15.10.2026 there were 139. Renaming it would orphan them, and that would
+>   look like "the harness has no memory".
 >
-> `ai-brain-harness configure` schreibt den MCP-Eintrag auf den neuen Pfad um
-> **und räumt Einträge früherer Fassungen weg**. Das ist kein Beiwerk: Auf
-> zwei Rechnern zeigte der Eintrag noch auf
-> `ai-brain-companion` vom August, und auf einem dritten auf eine veraltete
-> Kopie unter `/usr/local/bin`. Der Eintrag sah jeweils richtig aus; nur der
-> Pfad hinter ihm war alt.
+> `ai-brain-harness configure` rewrites the MCP entry to the new path **and
+> clears away entries of earlier versions**. That is not a side detail: on
+> two machines the entry still pointed to `ai-brain-companion` from August,
+> and on a third to a stale copy under `/usr/local/bin`. Each entry looked
+> right; only the path behind it was old.
 
-Du gibst eine Domain an, bestätigst einmal einen kurzen Code im Browser, fertig.
-Zugangsdaten tippst du nirgends ab; sie wandern nie durch die Zwischenablage.
+You give a domain, confirm a short code once in the browser, done.
+You never type credentials anywhere; they never pass through the clipboard.
 
-## Was ein Harness ist — und was dieser anders macht
+## What a harness is — and what this one does differently
 
-Ein *Harness* ist die Schicht zwischen einem Sprachmodell und der Welt: sie hält
-das Gespräch, reicht Werkzeuge hinein, verwaltet Zugänge und Rechte und
-entscheidet, was ausgeführt werden darf. Eine Quellcode-Studie über elf solcher
-Systeme zerlegt sie in sechs Teile — Werkzeugschicht, Zugangsverwaltung,
-Rechtesystem, Loop-Steuerung, Plattformabstraktion, Laufzeitumgebung. Daran
-lassen sich die Systeme vergleichen, die dasselbe Problem verschieden lösen:
+A *harness* is the layer between a language model and the world: it holds the
+conversation, hands tools in, manages credentials and rights, and decides what
+may run. A source-code study of eleven such systems splits them into six
+parts — tool layer, credential management, rights system, loop control,
+platform abstraction, runtime environment. That makes it possible to compare
+systems that solve the same problem in different ways:
 
-|  | Agentenschleife | Werkzeuge | Zugänge | Rechte | Rechnerzugriff |
+|  | Agent loop | Tools | Credentials | Rights | Machine access |
 |---|---|---|---|---|---|
-| **Pi** | eigen, bewusst minimal (Systemprompt und Werkzeugdefinitionen unter 1000 Token) | 8 eingebaute, 4 standardmässig an: `read`, `write`, `edit`, `bash`; dazu `grep`, `find`, `ls` | selbst besorgen | als Erweiterung nachrüstbar (Rechtegitter, Pfadschutz, Sandbox) | ja |
-| **OpenClaw** | Pi als Kern, darüber ein Plugin-Ökosystem | je Integration ein Plugin mit Manifest — Channels, Modellanbieter, Speicher, Skills | je Plugin | je Plugin | ja |
-| **Hermes** | eigen | eigene, mitgebracht (Terminal, Datei, Gedächtnis, Cronjob, TTS, Vision …) | eigene Ablage unter `~/.hermes` | keine | ja, aber `computer_use` nur unter macOS |
-| **AI Brain Harness** | **eigen *und* gemietet** — eigener Loop für OpenAI-kompatible und Anthropic, `claude`/`codex` weiter nutzbar | **AI Brains MCP-Werkzeuge *und* die dieses Rechners** | **AI Brains Register** | **AI Brains Nutzerrechte** | ja, voller Rechner |
+| **Pi** | its own, deliberately minimal (system prompt and tool definitions under 1000 tokens) | 8 built in, 4 on by default: `read`, `write`, `edit`, `bash`; plus `grep`, `find`, `ls` | get them yourself | can be added as an extension (rights grid, path protection, sandbox) | yes |
+| **OpenClaw** | Pi as the core, a plugin ecosystem on top | one plugin with a manifest per integration — channels, model providers, storage, skills | per plugin | per plugin | yes |
+| **Hermes** | its own | its own, built in (terminal, file, memory, cron job, TTS, vision …) | its own store under `~/.hermes` | none | yes, but `computer_use` only on macOS |
+| **AI Brain Harness** | **its own *and* rented** — own loop for OpenAI-compatible and Anthropic, `claude`/`codex` still usable | **AI Brain's MCP tools *and* this machine's** | **AI Brain's register** | **AI Brain's user rights** | yes, the full machine |
 
-### Der Unterschied in einem Satz
+### The difference in one sentence
 
-Die anderen bringen ihre Welt mit. Dieser erbt sie.
+The others bring their world along. This one inherits it.
 
-Was in AI Brain eingerichtet ist, kennt der Harness ohne eine Zeile
-Integrationscode: Server samt Host, Nutzer, Port und letztem Zustand;
-Zugangsdaten projektübergreifend; Modellkonten; Mailkonten; Projekte, Aufgaben,
-Fehler, Gedächtnis, Wiki, Vault. Eine neue Fähigkeit ist deshalb fast immer ein
-neues Werkzeug **in AI Brain**, nicht Code hier — dort nützt es gleichzeitig
-allen Rechnern, allen Channels und allen angebundenen Produkten.
+Whatever is set up in AI Brain, the harness knows without a line of
+integration code: servers with host, user, port and last state; credentials
+across projects; model accounts; mail accounts; projects, tasks, bugs, memory,
+wiki, vault. So a new capability is almost always a new tool **in AI Brain**,
+not code here — there it helps every machine, every channel and every
+connected product at once.
 
-### Die Rechte sind der unterschätzte Teil
+### The rights are the underrated part
 
-Der Harness meldet sich über OAuth an und **ist** dabei eine Person. Läuft er
-als Alice, hat er genau Alices Rechte — nicht mehr. Damit ist die
-Rechtefrage gelöst, bevor sie gestellt wird: keine zweite Rechteverwaltung, und
-ein Harness auf dem Rechner einer Mitarbeiterin kommt nur an das, was sie sehen
-darf. Bei Pi und Hermes gibt es diese Ebene nicht; bei OpenClaw hängt sie am
-jeweiligen Plugin.
+The harness signs in via OAuth and **is** a person while doing so. If it runs
+as Alice, it has exactly Alice's rights — no more. That answers the rights
+question before it is asked: no second rights management, and a harness on an
+employee's machine only reaches what she may see. Pi and Hermes have no such
+layer; with OpenClaw it depends on each plugin.
 
-### Zwei Werkzeugserver in derselben Hand
+### Two tool servers in the same hand
 
-Ein Zug der Maske hat beides zugleich:
+One turn of the chat screen has both at once:
 
 ```
             ┌─────────────────────────────┐
-  brain ───▶│  Maske  (maske.rs)          │
-            │  Eingabe · Darstellung      │
+  brain ───▶│  Chat screen  (maske.rs)    │
+            │  input · display            │
             └──────────┬──────────────────┘
-                       │  pro Zug
+                       │  per turn
             ┌──────────▼──────────────────┐
-            │  Motor (gemietet)           │
+            │  Engine (rented)            │
             └─────┬───────────────┬───────┘
                   │               │
         ┌─────────▼──────┐  ┌─────▼──────────────┐
         │  ai-brain      │  │  rechner           │
-        │  (mcp)         │  │  (rechner-mcp)     │
+        │  (mcp)         │  │  (computer-mcp)    │
         │                │  │                    │
-        │  Server        │  │  Dienste           │
-        │  Zugangsdaten  │  │  Datenträger       │
-        │  Aufgaben      │  │  Last · VRAM       │
-        │  Gedächtnis    │  │  Befehle           │
-        │  Mail · Vault  │  │  Bildschirm        │
-        │  Rechtefenster │  │  Fenster · Tasten  │
+        │  Servers       │  │  Services          │
+        │  Credentials   │  │  Disks             │
+        │  Tasks         │  │  Load · VRAM       │
+        │  Memory        │  │  Commands          │
+        │  Mail · Vault  │  │  Screen            │
+        │  Privilege win.│  │  Windows · Keys    │
         └────────────────┘  └────────────────────┘
 ```
 
-Das war die Trennung, an der es vorher scheiterte: Hermes konnte die Maschine,
-aber nicht unsere Daten. Die Werkzeuge von AI Brain konnten unsere Daten, aber
-nicht die Maschine. Und ein Channel in seinem Docker-Container kommt
-grundsätzlich nur an sein eigenes Dateisystem — der Harness läuft **auf** dem
-Rechner.
+That was the split where things failed before: Hermes could do the machine,
+but not our data. AI Brain's tools could do our data, but not the machine. And
+a channel in its Docker container only ever reaches its own file system — the
+harness runs **on** the machine.
 
-### Was noch fehlt
+### What is still missing
 
-Der **eigene Loop**. Heute wird der Motor pro Zug gerufen (`claude -p`), und das
-Gespräch hält die Sitzungskennung zusammen. Oberfläche, Werkzeuge, Verlauf und
-Buchführung gehören uns; das Rechnen ist eingekauft. Ein eigener Loop braucht
-einen eigenen Modellzugang — eine Kostenentscheidung, die nicht beim Bauen
-fallen soll. Die Trennung sitzt deshalb an einer einzigen Stelle
-(`maske.rs::motor_args`), damit sie sich tauschen lässt.
+The **own loop**. Today the engine is called once per turn (`claude -p`), and
+the session ID holds the conversation together. Interface, tools, history and
+bookkeeping are ours; the computing is bought in. An own loop needs its own
+model access — a cost decision that should not be made while building. So the
+split sits in a single place (`maske.rs::motor_args`), so that it can be
+swapped.
 
-### Belege
+### Sources
 
-Hermes ist auf einem eigenen Rechner gemessen (Werkzeugliste, Ablage,
-`unavailable_toolsets`). Pi und OpenClaw sind aus deren öffentlicher
-Dokumentation belegt:
+Hermes was measured on a machine of our own (tool list, storage,
+`unavailable_toolsets`). Pi and OpenClaw are backed by their public
+documentation:
 
 - [Pi: The Minimal Agent Within OpenClaw](https://lucumr.pocoo.org/2026/1/31/pi/)
 - [Pi Agent Extensions: Change the Harness, Not Just the Prompt](https://www.aibuilderclub.com/blog/pi-agent-extensions-guide)
@@ -121,66 +118,67 @@ Dokumentation belegt:
 - [OpenClaw Architecture — Tools, Plugins, and Capability Boundaries](https://theagentstack.substack.com/p/openclaw-architecture-part-5-tools)
 - [Harness Engineering: Anatomy, Architecture, and Evolution of Coding Agents — A Source-Code Study of Eleven Systems](https://arxiv.org/pdf/2609.00006)
 
-## Was dabei passiert
+## What happens
 
 ```
 ai-brain-harness                         AI Brain
    |                                 |
-   |-- Steckbrief lesen ------------>|   /.well-known/ai-brain
-   |<-- Endpunkte + Client-ID -------|
+   |-- read the profile ------------>|   /.well-known/ai-brain
+   |<-- endpoints + client ID -------|
    |                                 |
-   |-- Kopplung starten ------------>|   /oauth/device/code
-   |<-- Code "WXYZ-1234" ------------|
+   |-- start pairing --------------->|   /oauth/device/code
+   |<-- code "WXYZ-1234" ------------|
    |                                 |
-   |   Du bestätigst im Browser      |   /oauth/device
+   |   You confirm in the browser    |   /oauth/device
    |                                 |
-   |-- wartet ---------------------->|
-   |<-- Zugangstoken ----------------|
+   |-- waits ----------------------->|
+   |<-- access token ----------------|
    |                                 |
-   |-- Gerät einrichten ------------>|   /api/v1/companion/provision
-   |<== eigener Gerätezugang ========|
+   |-- set up device --------------->|   /api/v1/companion/provision
+   |<== its own device access =======|
 ```
 
-Am Ende hat **dieser Rechner** einen eigenen Zugang, der **dir** gehört. Er
-taucht unter „Meine Geräte" auf und lässt sich dort jederzeit entziehen.
+In the end **this machine** has its own access that belongs to **you**. It
+shows up under "My devices" and can be revoked there at any time.
 
-Warum ein eigener Zugang pro Gerät und nicht ein geteilter: So bleibt
-nachvollziehbar, was auf welchem Rechner passiert ist. In der Zeiterfassung
-steht der Gerätename, zugerechnet wird die Arbeit dir.
+Why one access per device and not a shared one: that way you can still tell
+what happened on which machine. Time tracking shows the device name; the work
+is credited to you.
 
-## Installieren
+## Install
 
-### Von deiner AI-Brain-Instanz (empfohlen)
+### From your AI Brain instance (recommended)
 
 ```bash
-curl -fsSL https://deine-brain-domain.de/install.sh | sh
+curl -fsSL https://your-brain-domain.com/install.sh | sh
 ```
 
-Jede Instanz liefert die CLI selbst aus. Der Vorteil: **Die Domain steckt
-schon im Befehl** — das Skript merkt sie sich, und danach genügt
-`ai-brain-harness connect` ohne Argument.
+Every instance ships the CLI itself. The advantage: **the domain is already in
+the command** — the script remembers it, and after that
+`ai-brain-harness connect` without an argument is enough.
 
-Ohne AI Brain ist die CLI ohnehin nutzlos; die Instanz ist also ihr
-natürlicher Ort. Wer AI Brain selbst betreibt, muss seine Leute damit nicht auf
-ein fremdes Repository schicken.
+Without AI Brain the CLI is useless anyway, so the instance is its natural
+home. Whoever runs AI Brain themselves does not have to send their people to
+someone else's repository.
 
-Was eine Instanz bereithält, steht unter `https://deine-domain.de/install.json`.
+What an instance offers is listed at `https://your-domain.com/install.json`.
 
-> **Für Betreiber:** Die Wege kommen mit AI Brain mit, die Programme nicht — 8 MB
-> Binärdateien gehören nicht ins Repository. Einmal
-> `php artisan companion:fetch` auf der Instanz, danach versorgt sie ihre eigenen
-> Rechner. Ohne Internetzugang: `companion:fetch --von=/pfad/zum/ordner`. Liegt
-> für eine Plattform nichts bereit, sagt das Skript das und verweist auf den
-> Quelltext, statt eine kaputte Datei zu installieren.
+> **For operators:** The routes come with AI Brain, the programs do not — 8 MB
+> of binaries do not belong in the repository. Run
+> `php artisan companion:fetch` once on the instance, and from then on it
+> supplies its own machines. Without internet access:
+> `companion:fetch --von=/path/to/folder`. If nothing is ready for a platform,
+> the script says so and points to the source code instead of installing a
+> broken file.
 >
-> Seit dem 10.11.2026 ruft der Zeitplan von AI Brain diesen Befehl selbst —
-> nächtlich um 04:50. Eine neue Version ist damit am nächsten Morgen auf den
-> Rechnern, ohne dass jemand daran denken muss. Der Preis gehört dazu: Was im
-> letzten Release liegt, liegt dann auch hier; ein zurückgezogenes Release muss
-> zurückgezogen **werden**, nicht nur „nicht geholt".
+> Since 10.11.2026 AI Brain's scheduler runs this command itself — nightly at
+> 04:50. A new version is then on the machines the next morning, without
+> anyone having to think of it. The price comes with it: whatever is in the
+> latest release is then here too; a withdrawn release has to **be**
+> withdrawn, not just "not fetched".
 >
-> **Bauen kannst du selbst — GitHub Actions braucht es dafür nicht.** Linux
-> direkt mit `cargo build --release`, Windows in einem Container:
+> **You can build it yourself — no GitHub Actions needed.** Linux directly
+> with `cargo build --release`, Windows in a container:
 >
 > ```bash
 > docker run --rm -v "$PWD":/src:ro -v /tmp/aus:/out -w /work rust:1-bookworm sh -c '
@@ -191,91 +189,90 @@ Was eine Instanz bereithält, steht unter `https://deine-domain.de/install.json`
 >   cp target/x86_64-pc-windows-gnu/release/ai-brain-harness.exe /out/'
 > ```
 >
-> Dauert etwa 20 Sekunden. `mingw-w64` und Rust sind frei — hier steht keine
-> Lizenz im Weg. **Für macOS geht das nicht:** Dafür braucht es Apples SDK, und
-> dessen Lizenz erlaubt die Nutzung nur auf Apple-Hardware. Das lässt sich nicht
-> wegcontainern, sondern nur auf einem Mac erledigen (siehe unten) — dessen
-> Ergebnis du dann mit `companion:fetch --von=…` auf die Instanz legst, damit
-> jeder weitere Mac es fertig bekommt.
+> Takes about 20 seconds. `mingw-w64` and Rust are free — no licence stands in
+> the way. **This does not work for macOS:** that needs Apple's SDK, and its
+> licence only allows use on Apple hardware. That cannot be containerised
+> away, only done on a Mac (see below) — whose result you then put on the
+> instance with `companion:fetch --von=…`, so that every further Mac gets it
+> ready-made.
 
-### Von GitHub
+### From GitHub
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/bastianhenneberg/ai-brain-harness/main/install.sh | sh
 ```
 
-> Seit dem 27.10.2026 gibt es Releases (`v*`-Tag → GitHub Actions). Gibt es für
-> deine Plattform keins, baut das Skript aus dem Quelltext (siehe unten).
+> Releases exist since 27.10.2026 (`v*` tag → GitHub Actions). If there is none
+> for your platform, the script builds from source (see below).
 
-Holt das gebaute Programm aus dem letzten Release, legt es nach `~/.local/bin`
-und trägt das Verzeichnis in `~/.zshrc` und `~/.bashrc` ein, falls es dort noch
-fehlt. Mehrfaches Ausführen ändert nichts doppelt; einen vorhandenen eigenen
-Eintrag lässt es in Ruhe. `~/.bash_profile` und `~/.profile` werden nur
-angefasst, wenn sie schon existieren.
+Fetches the built program from the latest release, puts it into
+`~/.local/bin` and adds the directory to `~/.zshrc` and `~/.bashrc` if it is
+not there yet. Running it more than once changes nothing twice; an existing
+entry of your own is left alone. `~/.bash_profile` and `~/.profile` are only
+touched if they already exist.
 
-Danach eine neue Shell öffnen (oder `. ~/.zshrc`).
+Then open a new shell (or `. ~/.zshrc`).
 
-Gibt es kein passendes Release, **baut das Skript aus dem Quelltext** — dann
-braucht es Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
-und etwa eine halbe Minute.
+If there is no matching release, **the script builds from source** — then it
+needs Rust (`curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`)
+and about half a minute.
 
 ### macOS
 
-Solange auf der Instanz kein fertiges Programm für macOS liegt, baut der Mac es
-sich selbst — zwei Befehle, ein bis zwei Minuten Rechenzeit:
+As long as there is no ready-made macOS program on the instance, the Mac
+builds it itself — two commands, one to two minutes of compute:
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 cargo install --git https://github.com/bastianhenneberg/ai-brain-harness
 ```
 
-Danach liegt es in `~/.cargo/bin` und du verbindest wie überall:
+Then it is in `~/.cargo/bin` and you connect as everywhere else:
 
 ```bash
 ai-brain-harness connect brain.example.com
 ```
 
-Das ist kein Notbehelf, sondern für einen einzelnen Mac der kürzere Weg — er
-kommt ohne Release, ohne Token und ohne fremde Baumaschine aus.
+This is not a stopgap; for a single Mac it is the shorter way — it needs no
+release, no token and no outside build machine.
 
-Wer mehrere Macs anzubinden hat, baut einmal auf einem davon und legt das
-Ergebnis auf die Instanz:
+If you have several Macs to connect, build once on one of them and put the
+result on the instance:
 
 ```bash
-# auf dem Mac
+# on the Mac
 cargo build --release
-# Datei als ai-brain-harness-aarch64-apple-darwin auf die Instanz bringen,
-# dort:  php artisan companion:fetch --von=/pfad/zum/ordner
+# copy the file to the instance as ai-brain-harness-aarch64-apple-darwin,
+# there:  php artisan companion:fetch --von=/path/to/folder
 ```
 
-Ab dann genügt auf jedem weiteren Mac der Einzeiler von der Instanz.
+From then on the one-liner from the instance is enough on every further Mac.
 
 ### Windows
 
 ```powershell
-irm https://deine-brain-domain.de/install.ps1 | iex
+irm https://your-brain-domain.com/install.ps1 | iex
 ```
 
-Wie unter Linux liefert die Instanz das Skript selbst aus, mit ihrer Adresse
-darin. Es holt die `.exe`, **prüft die Prüfsumme aus `/install.json`**, nimmt die
-Herkunftsmarkierung weg (sonst fragt der SmartScreen beim ersten Start nach),
-merkt sich die Adresse unter `%APPDATA%\ai-brain-cli\instanz` und ergänzt
-den PATH — den des **Benutzers**, nicht den des Systems, der bräuchte
-Administratorrechte.
+As on Linux, the instance ships the script itself, with its address in it. It
+fetches the `.exe`, **checks the checksum from `/install.json`**, removes the
+mark of origin (otherwise SmartScreen asks on the first start), remembers the
+address under `%APPDATA%\ai-brain-cli\instanz` and extends the PATH — the
+**user's**, not the system's, which would need administrator rights.
 
-Danach ein neues Terminal öffnen, dann genügt `ai-brain-harness connect` ohne
-Argument.
+Then open a new terminal, and `ai-brain-harness connect` without an argument
+is enough.
 
-Wenn du die Adresse nicht zur Hand hast, geht auch der Weg über dieses
-Repository — das Skript fragt dann danach und holt den Rest von dort:
+If you don't have the address at hand, the way through this repository works
+too — the script then asks for it and fetches the rest from there:
 
 ```powershell
 irm https://raw.githubusercontent.com/bastianhenneberg/ai-brain-harness/main/install.ps1 | iex
 ```
 
-Alternativ funktioniert unter WSL die Linux-Anleitung unverändert.
+Alternatively, the Linux instructions work unchanged under WSL.
 
-### Von Hand
+### By hand
 
 ```bash
 git clone https://github.com/bastianhenneberg/ai-brain-harness.git
@@ -284,464 +281,457 @@ cargo build --release
 install -m 755 target/release/ai-brain-harness ~/.local/bin/
 ```
 
-### Plattformen
+### Platforms
 
-| Plattform | Stand |
+| Platform | State |
 |---|---|
-| Linux x86-64 | Ende zu Ende erprobt, fertiges Programm auf der Instanz |
-| Linux ARM64 (Raspberry Pi) | seit v0.8.0 im Release (`ubuntu-24.04-arm`) und auf der Instanz; Start auf Raspberry Pi OS trixie geprüft, **Einrichtung dort noch nicht durchgelaufen** |
-| Windows x86-64 | gebaut (GNU-Ziel, im Container); Installer gegen die echte Instanz durchgespielt, aber **auf echtem Windows noch nicht gelaufen** |
-| macOS | seit dem 29.10.2026 im Release und auf der Instanz (Apple Silicon und Intel); **im Feld noch nicht erprobt** — der Mac baut es sich sonst selbst |
+| Linux x86-64 | tested end to end, ready-made program on the instance |
+| Linux ARM64 (Raspberry Pi) | in the release since v0.8.0 (`ubuntu-24.04-arm`) and on the instance; start checked on Raspberry Pi OS trixie, **setup has not run through there yet** |
+| Windows x86-64 | built (GNU target, in a container); installer played through against the real instance, but **not yet run on real Windows** |
+| macOS | in the release and on the instance since 29.10.2026 (Apple Silicon and Intel); **not yet tried in the field** — otherwise the Mac builds it itself |
 
-**Linux ARM64 heißt 64 Bit und eine glibc ab 2.39.** Das Programm wird auf
-`ubuntu-24.04-arm` gebaut, und ein gnu-Programm läuft nur auf einer glibc, die
-mindestens so neu ist wie die, gegen die es gebaut wurde: Raspberry Pi OS
-trixie (2.43) ja, bookworm (2.36) nein. Für bookworm müsste die Matrix auf
-`ubuntu-22.04-arm` bauen. Ein 32-Bit-System (`armv7l`, das alte Raspbian) ist
-gar nicht gemeint — dort fällt das Installationsskript auf den Quelltext
-zurück.
+**Linux ARM64 means 64 bit and a glibc of 2.39 or newer.** The program is
+built on `ubuntu-24.04-arm`, and a gnu program only runs on a glibc at least as
+new as the one it was built against: Raspberry Pi OS trixie (2.43) yes,
+bookworm (2.36) no. For bookworm the matrix would have to build on
+`ubuntu-22.04-arm`. A 32-bit system (`armv7l`, the old Raspbian) is not meant
+at all — there the install script falls back to the source code.
 
-Die Pfadauflösung unterscheidet sich zwischen den Systemen: `HOME` gibt es unter
-Windows nicht, dort heißt es `USERPROFILE`, und die Verbindungsdaten gehören
-nach `%APPDATA%` statt in einen versteckten Ordner. Das ist berücksichtigt und
-durch einen Test abgedeckt — aber ein Test ist kein echtes Windows.
+Path resolution differs between systems: Windows has no `HOME`, it is called
+`USERPROFILE` there, and the connection data belongs in `%APPDATA%` instead of
+a hidden folder. That is handled and covered by a test — but a test is not
+real Windows.
 
-**Signaturen brauchst du dafür nicht.** Ein Programm, das per `curl` im Terminal
-ankommt, bekommt unter macOS kein Quarantäne-Merkmal — Gatekeeper greift bei
-`.dmg`, `.pkg` und allem, was im Finder doppelgeklickt wird. Unter Windows
-nimmt das Installationsskript die Markierung mit `Unblock-File` weg.
+**You don't need signatures for this.** A program that arrives via `curl` in
+the terminal gets no quarantine attribute on macOS — Gatekeeper acts on
+`.dmg`, `.pkg` and anything double-clicked in the Finder. On Windows the
+install script removes the mark with `Unblock-File`.
 
-## Verbinden
+## Connect
 
 ```bash
 ai-brain-harness connect brain.example.com
 ```
 
-Die CLI zeigt einen Code und eine Adresse. Öffne sie, melde dich an,
-bestätige. Der Browser meldet „Gerät verbunden", das Terminal zeigt:
+The CLI shows a code and an address. Open it, sign in, confirm. The browser
+reports "Device connected", the terminal shows:
 
 ```
-Fertig.
-  Gerät          : alice@my-laptop (linux x86_64)
-  Zugerechnet an : Alice
-  Hinterlegt in  : ~/.config/ai-brain-cli/connection.json
-  Claude Code    : Eintrag „ai-brain" in ~/.claude.json
+Done.
+  Device         : alice@my-laptop (linux x86_64)
+  Credited to    : Alice
+  Stored in      : ~/.config/ai-brain-cli/connection.json
+  Claude Code    : entry "ai-brain" in ~/.claude.json
 ```
 
-Claude Code neu starten, dann stehen die Werkzeuge bereit.
+Restart Claude Code, and the tools are ready.
 
-**Codex wird mitbedient**, falls es installiert ist. Die CLI nutzt dafür
-`codex mcp add` — Codex kennt sein eigenes TOML-Format am besten, und die
-`~/.codex/config.toml` enthält meist schon andere Abschnitte, die kein
-selbstgebauter Schreiber anfassen sollte.
+**Codex is served too**, if it is installed. The CLI uses `codex mcp add` for
+that — Codex knows its own TOML format best, and `~/.codex/config.toml`
+usually already holds other sections that no home-made writer should touch.
 
-### Optionen
+### Options
 
-| Option | Wirkung |
+| Option | Effect |
 |---|---|
-| `--name <Name>` | Abweichender Gerätename |
-| `--no-claude-config` | Claude-Code-Konfiguration nicht anfassen |
+| `--name <name>` | A different device name |
+| `--no-claude-config` | Leave Claude Code's configuration alone |
 
-## Gerätenamen
+## Device names
 
-Der Standardname ist `konto@rechner` plus Plattform, also etwa
+The default name is `account@machine` plus the platform, for example
 `alice@my-laptop (linux x86_64)`.
 
-Das Konto steht bewusst mit drin: Zwei Benutzerkonten auf derselben Maschine
-sind aus Sicht von AI Brain zwei Geräte, weil die Verbindung pro Konto in
-`~/.config` liegt. Ohne den Kontonamen entstünden zwei Einträge mit identischem
-Namen — und weil dieser Name in der Zeiterfassung als Gerät erscheint, wäre die
-Auswertung pro Rechner damit wertlos. Genau das ist beim ersten Feldtest
-passiert.
+The account is in it on purpose: to AI Brain, two user accounts on the same
+machine are two devices, because the connection lives per account in
+`~/.config`. Without the account name there would be two entries with the
+same name — and since that name shows up as the device in time tracking, the
+per-machine evaluation would be worthless. Exactly that happened in the first
+field test.
 
-Nachträglich umbenennen kannst du jedes Gerät unter „Meine Geräte" über das
-Stift-Symbol. Neu koppeln ist dafür nicht nötig.
+You can rename any device later under "My devices" with the pencil icon. No
+need to pair again for that.
 
-## Skills und Agents abgleichen
+## Syncing skills and agents
 
 ```bash
-ai-brain-harness sync           # zeigt nur, was sich ändern würde
-ai-brain-harness sync --apply   # schreibt
+ai-brain-harness sync           # only shows what would change
+ai-brain-harness sync --apply   # writes
 ```
 
-Skills landen unter `~/.claude/skills/`, Agents unter `~/.claude/agents/`.
+Skills go to `~/.claude/skills/`, agents to `~/.claude/agents/`.
 
-### Was dabei nicht passiert
+### What does not happen
 
-**Was nur bei dir liegt, bleibt liegen.** Ein Skill, den du selbst gebaut hast,
-wird nicht gelöscht, nicht überschrieben und nicht hochgeladen. Die geteilte
-Ablage geht er nichts an, solange du ihn nicht dorthin gibst.
+**What only exists on your side stays.** A skill you built yourself is not
+deleted, not overwritten and not uploaded. The shared repository has nothing
+to do with it until you hand it over.
 
-**Was du geändert hast, wird nicht stillschweigend ersetzt.** Hat sich ein
-Eintrag auf beiden Seiten bewegt, meldet `sync` einen Konflikt und lässt ihn in
-Ruhe. Mit `--force` überschreibst du trotzdem — deine Fassung wandert dann als
-`<name>.lokal` daneben, statt verloren zu gehen.
+**What you changed is not replaced silently.** If an entry has moved on both
+sides, `sync` reports a conflict and leaves it alone. With `--force` you
+overwrite anyway — your version then moves next to it as `<name>.lokal`
+instead of getting lost.
 
-**Hooks werden nie eingerichtet.** Ein Hook ist keine Datei, sondern ein Befehl
-in der `settings.json`, der von selbst ausgeführt wird. Er taucht in der Liste
-auf, damit du weißt, dass es ihn gibt — eingerichtet wird er von Hand.
+**Hooks are never set up.** A hook is not a file but a command in
+`settings.json` that runs on its own. It shows up in the list so you know it
+exists — it is set up by hand.
 
-### Optionen
+### Options
 
-| Option | Wirkung |
+| Option | Effect |
 |---|---|
-| `--apply` | Änderungen wirklich schreiben |
-| `--only <name>` | Nur diesen einen Eintrag |
-| `--force` | Auch überschreiben, wo lokal geändert wurde |
-| `--aufraeumen` | Nicht mehr Ausgewähltes entfernen (siehe unten) |
+| `--apply` | Really write the changes |
+| `--only <name>` | Only this one entry |
+| `--force` | Also overwrite where something was changed locally |
+| `--prune` | Remove what is no longer selected (see below) |
 
-`--force` und `--aufraeumen` tun allein nichts — sie brauchen zusätzlich
-`--apply`.
+`--force` and `--prune` do nothing on their own — they also need `--apply`.
 
-### Auswahl pro Rechner
+### Selection per machine
 
-Unter „Meine Geräte" legst du fest, was auf diesem Rechner liegen soll. Die
-CLI meldet sich mit ihrem Gerätezugang an, die Instanz weiß also, wer
-fragt, und schickt genau diese Auswahl.
+Under "My devices" you decide what should be on this machine. The CLI signs
+in with its device access, so the instance knows who is asking and sends
+exactly this selection.
 
-Pro Gerät gibt es zwei Betriebsarten:
+Each device has two modes:
 
-| Modus | Bedeutung |
+| Mode | Meaning |
 |---|---|
-| **Alles** | Der Rechner bekommt das gesamte Repository |
-| **Nur Auswahl** | Genau das Angehakte — auch nichts, wenn nichts angehakt ist |
+| **All** | The machine gets the whole repository |
+| **Selection only** | Exactly what is ticked — even nothing, if nothing is ticked |
 
-**Neu verbundene Rechner starten auf „Nur Auswahl"** und damit leer. Du
-entscheidest, was drauf soll, statt 194 Einträge vorgesetzt zu bekommen.
+**Newly connected machines start on "Selection only"** and so empty. You
+decide what goes on them, instead of being served 194 entries.
 
-### Abgewähltes entfernen
-
-```bash
-ai-brain-harness sync --apply --aufraeumen
-```
-
-Entfernt Einträge, die nicht mehr ausgewählt sind. Aber nur die, die **der
-ai-brain-harness selbst geschrieben hat** und die seither **unverändert** sind.
-
-Alles andere bleibt liegen, auch mit `--aufraeumen`: deine Eigenbauten, alles
-was du verändert hast, und alles was sie nie angelegt hat. Eine Synchronisation,
-die fremde Arbeit löschen kann, ist keine Synchronisation mehr.
-
-Ohne `--aufraeumen` wird nichts entfernt — es wird nur gemeldet.
-
-## Etwas zurückgeben
+### Removing what was deselected
 
 ```bash
-ai-brain-harness publish mein-skill
-ai-brain-harness publish mein-skill --grund "Abschnitt zu X ergänzt"
+ai-brain-harness sync --apply --prune
 ```
 
-Nimmt einen Eintrag aus `~/.claude/skills/` oder `~/.claude/agents/` und legt
-ihn im Repository ab. Existiert er dort schon, wird er aktualisiert statt
-verdoppelt — die vorherige Fassung bleibt als Version erhalten und ist
-zurückholbar.
+Removes entries that are no longer selected. But only those that **the
+ai-brain-harness wrote itself** and that are **unchanged** since.
 
-Das ist bewusst ein eigener Befehl und passiert **nie** als Nebeneffekt von
-`sync`. Ein Skill, den du für dich gebaut hast, mit Notizen oder Pfaden darin,
-soll nicht ungefragt in einer Ablage landen, die alle lesen können.
+Everything else stays, even with `--prune`: your own builds, everything you
+changed, and everything it never created. A sync that can delete other
+people's work is no longer a sync.
 
-Binärdateien überspringt der Befehl und sagt welche — lieber melden als etwas
-Kaputtes hochladen.
+Without `--prune` nothing is removed — it is only reported.
 
-### Wie Änderungen erkannt werden
+## Giving something back
 
-Die CLI merkt sich beim Schreiben zwei Dinge: die Prüfsumme, die die
-Instanz damals nannte, und einen eigenen Hash über die Dateien, wie sie sie
-hingelegt hat. Beim nächsten Lauf vergleicht sie den ersten mit der Instanz
-(hat sich dort etwas getan?) und den zweiten mit der Platte (hat hier jemand
-Hand angelegt?).
+```bash
+ai-brain-harness publish my-skill
+ai-brain-harness publish my-skill --grund "Added a section on X"
+```
 
-Beide Vergleiche laufen gegen den eigenen Wert. Die Server-Prüfsumme
-nachzurechnen wäre naheliegend, aber zerbrechlich: Zwei Sprachen müssten bis
-aufs letzte Escaping identisch serialisieren, und ein einziger Unterschied
-ließe alles als „geändert" erscheinen.
+Takes an entry from `~/.claude/skills/` or `~/.claude/agents/` and puts it in
+the repository. If it already exists there, it is updated instead of
+duplicated — the previous version is kept as a version and can be restored.
 
-## Agentenläufe
+This is a separate command on purpose and **never** happens as a side effect
+of `sync`. A skill you built for yourself, with notes or paths in it, should
+not land unasked in a store everyone can read.
+
+The command skips binary files and says which — better to report than to
+upload something broken.
+
+### How changes are detected
+
+When writing, the CLI remembers two things: the checksum the instance named
+at the time, and its own hash over the files as it laid them down. On the next
+run it compares the first with the instance (did something change there?) and
+the second with the disk (did someone touch it here?).
+
+Both comparisons run against its own value. Recomputing the server checksum
+would be the obvious idea, but fragile: two languages would have to serialise
+identically down to the last escape, and a single difference would make
+everything look "changed".
+
+## Agent runs
 
 ```bash
 ai-brain-harness agent --task 7666
-ai-brain-harness agent --projekt ai-brain "Changelog für heute schreiben"
-ai-brain-harness agent --modell codex --dir ~/Development/crm "Tests reparieren"
-ai-brain-harness agent --task 7666 --trocken     # nur zeigen, was passieren würde
+ai-brain-harness agent --project ai-brain "Write the changelog for today"
+ai-brain-harness agent --model codex --dir ~/Development/crm "Fix the tests"
+ai-brain-harness agent --task 7666 --dry-run     # only show what would happen
 ```
 
-Startet einen Agenten auf diesem Rechner, meldet ihn im Register an und
-protokolliert, was er tut.
+Starts an agent on this machine, registers it and logs what it does.
 
-**Die Schleife ist gemietet, nicht gebaut.** Die CLI ruft `claude -p` bzw.
-`codex exec` auf. Es gibt hier keinen eigenen Modellaufruf, keinen eigenen
-Werkzeug-Dispatch und keine eigene Kontextkürzung — der Claude Agent SDK *ist*
-Claude Code als Bibliothek, und für Codex, Ollama und OpenRouter löst eine
-eigene Schleife ohnehin nichts. Was die CLI beiträgt, ist das, was dem
-gemieteten Agenten fehlt: Kontext aus AI Brain, eine geprüfte Umgebung, ein
-Registereintrag und ein Protokoll.
+**The loop is rented, not built.** The CLI calls `claude -p` or
+`codex exec`. There is no model call of its own here, no tool dispatch of its
+own and no context trimming of its own — the Claude Agent SDK *is* Claude Code
+as a library, and for Codex, Ollama and OpenRouter a loop of our own solves
+nothing anyway. What the CLI adds is what the rented agent lacks: context from
+AI Brain, a checked environment, a register entry and a log.
 
-**Dein eigener Login zählt.** Der Lauf nutzt die Anmeldung, die auf diesem
-Rechner ohnehin gilt — Abo oder `ANTHROPIC_API_KEY`. Es wird kein Token
-weitergereicht und kein Proxy gebraucht.
+**Your own login counts.** The run uses the login that is valid on this
+machine anyway — subscription or `ANTHROPIC_API_KEY`. No token is passed on
+and no proxy is needed.
 
-**Der Vorlauf bleibt kurz.** Der Agent bekommt gesagt, welche Aufgabe gemeint
-ist und dass `/brain` gilt — den Kontext holt er sich selbst über MCP. Alles
-hineinzukopieren hiesse, eine zweite Kopie zu pflegen, die veraltet.
+**The preamble stays short.** The agent is told which task is meant and that
+`/brain` applies — it fetches the context itself over MCP. Copying everything
+in would mean keeping a second copy that goes stale.
 
-**Sitzungsvariablen werden entfernt.** `CLAUDECODE`, `CLAUDE_CODE_*`,
-`CLAUDE_PID`, `CLAUDE_EFFORT`. Ohne das hält sich ein aus einer laufenden
-Claude-Code-Sitzung gestarteter Agent für ein Kind davon und schreibt kein
-eigenes Transkript.
+**Session variables are removed.** `CLAUDECODE`, `CLAUDE_CODE_*`,
+`CLAUDE_PID`, `CLAUDE_EFFORT`. Without this, an agent started from a running
+Claude Code session takes itself for a child of it and writes no transcript of
+its own.
 
-### Eine Unterhaltung weiterführen
+### Continuing a conversation
 
 ```bash
-ai-brain-harness agent --projekt x "Merke dir die Zahl 4711."
-ai-brain-harness logs <kennung>            # zeigt die Sitzungskennung
-ai-brain-harness agent --sitzung <uuid> "Welche Zahl war es?"   # → 4711
-ai-brain-harness agent --fortsetzen "..."  # die letzte hier
+ai-brain-harness agent --project x "Remember the number 4711."
+ai-brain-harness logs <id>                 # shows the session id
+ai-brain-harness agent --session <uuid> "Which number was it?"   # → 4711
+ai-brain-harness agent --continue "..."    # the last one here
 ```
 
-Ohne diese Schalter beginnt jeder Lauf von vorn. Das war die grösste Lücke
-gegenüber Hermes, das Unterhaltungen über Monate hält — die Schalter gibt es in
-beiden Werkzeugen, sie wurden nur nicht durchgereicht.
+Without these flags every run starts from scratch. That was the biggest gap
+compared to Hermes, which keeps conversations for months — both tools have the
+flags, they just were not passed through.
 
-**Die Sitzungskennung kommt von uns, nicht aus der Ausgabe.** `claude` nimmt
-eine vorgegebene (`--session-id <uuid>`); die CLI leitet sie aus der
-Lauf-Kennung ab und schreibt sie ins Register. Der Umweg über
-`--output-format json` hätte das Protokoll von lesbarem Text in JSON verwandelt,
-nur um eine Zeichenkette zu erfahren.
+**The session id comes from us, not from the output.** `claude` accepts a
+given one (`--session-id <uuid>`); the CLI derives it from the run id and
+writes it into the register. The detour via `--output-format json` would have
+turned the log from readable text into JSON, just to learn one string.
 
 | | claude | codex |
 |---|---|---|
-| frisch | `--session-id <uuid>` (wir vergeben sie) | eigene Kennung, von codex |
-| `--fortsetzen` | `-c` | `exec resume --last` |
-| `--sitzung <id>` | `-r <id>` | `exec resume <id>` |
+| fresh | `--session-id <uuid>` (we assign it) | its own id, from codex |
+| `--continue` | `-c` | `exec resume --last` |
+| `--session <id>` | `-r <id>` | `exec resume <id>` |
 
-**Eine Kombination geht nicht, und sie wird abgelehnt statt stillschweigend
-geändert:** `codex exec resume` kennt kein `-s/--sandbox`, also ist
-`--schreibend` beim Fortsetzen mit codex nicht ausdrückbar. Den Schalter
-einfach fallen zu lassen wäre das Schlimmste — der Lauf liefe mit anderen
-Rechten als verlangt, und niemand sähe es.
+**One combination does not work, and it is refused instead of silently
+changed:** `codex exec resume` has no `-s/--sandbox`, so `--write` cannot be
+expressed when continuing with codex. Simply dropping the flag would be the
+worst option — the run would have other rights than asked for, and nobody
+would see it.
 
-Im Pane (`--imkr`) geht Fortsetzen nur mit `--modell claude`; für codex heisst
-der interaktive Weg `codex resume` und ist hier nicht verdrahtet.
+In a pane (`--imkr`) continuing only works with `--model claude`; for codex
+the interactive way is `codex resume`, and it is not wired up here.
 
-### Was in AI Brain davon ankommt
+### What reaches AI Brain
 
-Jeder Lauf meldet Anfang und Ende als Audit-Eintrag: Projekt, Aufgabe, Modell,
-Verzeichnis, Rechte-Stufe, Weg, Exit-Code, Dauer.
+Every run reports its start and end as an audit entry: project, task, model,
+directory, rights level, mode, exit code, duration.
 
-**Person und Gerät muss die CLI dafür nicht mitgeben.** AI Brain nimmt die
-Person aus dem Token und den Gerätenamen aus dem OAuth-Client — bei einem
-Gerätezugang ist der Client-Name der Gerätename. Dieselbe Person an zwei
-Rechnern bleibt damit auseinanderzuhalten.
+**The CLI does not have to send person and device for this.** AI Brain takes
+the person from the token and the device name from the OAuth client — for a
+device access the client name is the device name. So the same person on two
+machines can still be told apart.
 
-**Ein fehlgeschlagenes Protokoll hält den Lauf nicht auf.** Die Arbeit passiert
-auf diesem Rechner; ist AI Brain gerade nicht erreichbar, gibt es eine Zeile auf
-stderr und der Lauf läuft. Ohne Verbindung geht `agent` überhaupt — nur `--task`
-verlangt sie, denn ein Lauf „an Aufgabe #N", der die Aufgabe nicht kennt,
-arbeitet an etwas Erfundenem.
+**A failed log does not stop the run.** The work happens on this machine; if
+AI Brain cannot be reached right now, there is one line on stderr and the run
+goes on. `agent` works without a connection at all — only `--task` needs one,
+because a run "on task #N" that does not know the task works on something made
+up.
 
-**Zeiteinträge werden nicht angelegt.** Ein Agentenlauf ist Maschinenzeit, keine
-Arbeitszeit eines Menschen; automatisch erfasst würde er die Zeiterfassung
-aufblähen und sich mit dem eigenen Timer überlappen. Wer die Zeit haben will,
-trägt sie bewusst ein.
+**No time entries are created.** An agent run is machine time, not a human's
+working time; recorded automatically it would bloat the time tracking and
+overlap with your own timer. Whoever wants the time enters it on purpose.
 
-### In einem imkr-Pane statt als Kindprozess
+### In an imkr pane instead of as a child process
 
 ```bash
 ai-brain-harness agent --imkr --task 7667
 ```
 
-Ein beaufsichtigter Lauf ist ein Kindprozess: Die CLI hält ihn, schreibt sein
-Protokoll, stempelt seinen Herzschlag. Richtig für unbeaufsichtigte Arbeit —
-aber man kann ihm nicht zusehen und nichts hineinrufen.
+A supervised run is a child process: the CLI holds it, writes its log, stamps
+its heartbeat. Right for unattended work — but you cannot watch it or call
+anything into it.
 
-Mit `--imkr` startet der Lauf **interaktiv in einem neuen imkr-Fenster**. Dann
-gilt:
+With `--imkr` the run starts **interactively in a new imkr window**. Then:
 
-| | beaufsichtigt | `--imkr` |
+| | supervised | `--imkr` |
 |---|---|---|
-| Protokoll | `protokoll.txt` | der Schirm (`logs` zeigt ihn) |
-| Zustand | Herzschlag der CLI | von imkr (`imkr status`-Hooks) |
-| Zusehen, mitreden | nein | `imkr read`, `imkr msg` |
-| Zeitgrenze | ja | nein (das Pane gehört imkr) |
+| Log | `protokoll.txt` | the screen (`logs` shows it) |
+| State | the CLI's heartbeat | from imkr (`imkr status` hooks) |
+| Watch, join in | no | `imkr read`, `imkr msg` |
+| Timeout | yes | no (the pane belongs to imkr) |
 
-Die CLI baut davon **nichts** nach. Was imkr kann — Panes, Agentenzustand,
-Nachrichten zwischen Agenten, Übersicht über mehrere Rechner — bleibt bei imkr.
+The CLI rebuilds **none** of this. What imkr can do — panes, agent state,
+messages between agents, an overview across several machines — stays with
+imkr.
 
-**imkr ist optional.** Ohne imkr fehlt nur diese Betriebsart. `imkr new`
-startet allerdings keine Sitzung: `--imkr` geht nur aus einer laufenden
-imkr-Sitzung heraus, und wer es von aussen versucht, bekommt das gesagt.
+**imkr is optional.** Without imkr only this mode is missing. `imkr new` does
+not start a session, though: `--imkr` only works from inside a running imkr
+session, and whoever tries it from outside is told so.
 
-**Ein Pane in einem unbekannten Verzeichnis fragt erst nach Vertrauen.** Claude
-Code tut das beim ersten Mal; im Druckmodus (`-p`) passiert es nicht, in einem
-Pane schon. Die CLI sagt das vorher — und beantwortet die Frage nicht für dich.
-Ein Flag in deine Konfiguration zu schreiben, um eine Sicherheitsabfrage
-wegzuklicken, ist keine Bequemlichkeit.
+**A pane in an unknown directory first asks for trust.** Claude Code does that
+the first time; in print mode (`-p`) it does not happen, in a pane it does.
+The CLI says so beforehand — and does not answer the question for you. Writing
+a flag into your configuration to click away a security prompt is not
+convenience.
 
-Solange dort etwas fragt, meldet `agents` den Lauf als `wartet` mit Grund — und
-**nicht** als `fertig`. Das ist nicht selbstverständlich: imkr meldet ein Pane,
-das an einem Dialog hängt, als `done`. Ein Lauf gilt erst dann als fertig, wenn
-er vorher gearbeitet hat.
+As long as something is asking there, `agents` reports the run as `wartet`
+(waiting) with a reason — and **not** as `fertig` (done). That is not a given:
+imkr reports a pane stuck at a dialog as `done`. A run only counts as done if
+it did some work before.
 
-### Rechte und Grenzen
+### Rights and limits
 
-Drei Stufen, aufsteigend:
+Three levels, ascending:
 
-| | claude | codex | braucht Freigabe |
+| | claude | codex | needs a grant |
 |---|---|---|---|
-| (ohne Schalter) | Vorgaben | Vorgaben | nein |
-| `--schreibend` | `--permission-mode acceptEdits` | `-s workspace-write` | **ja** |
-| `--vollzugriff` | `--permission-mode bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | **ja** |
+| (no flag) | defaults | defaults | no |
+| `--write` | `--permission-mode acceptEdits` | `-s workspace-write` | **yes** |
+| `--full-access` | `--permission-mode bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | **yes** |
 
-**Gesichert wird nicht „ein Agent läuft", sondern „ein Agent fragt nicht
-mehr".** Ein Lauf ohne Schalter fragt, bevor er etwas tut — damit ist er nicht
-gefährlicher als ein Mensch, der dort `claude` tippt, und er braucht keine
-Freigabe. Das ist Absicht: Ein Riegel, der am Alltag hängenbleibt, wird
-abgeschaltet.
+**What is guarded is not "an agent runs" but "an agent stops asking".** A run
+without flags asks before it does anything — so it is no more dangerous than a
+person typing `claude` there, and it needs no grant. That is on purpose: a
+lock that gets in the way of everyday work gets switched off.
 
 ```bash
-ai-brain-harness freigabe                        # was freigegeben ist
-ai-brain-harness freigabe add ~/Development      # mit Unterverzeichnissen
-ai-brain-harness freigabe rm ~/Development
+ai-brain-harness grant                        # what is granted
+ai-brain-harness grant add ~/Development      # with subdirectories
+ai-brain-harness grant rm ~/Development
 ```
 
-**Ohne Freigabedatei gibt es keinen Vollzugriff — nirgends.** Pfade werden
-aufgelöst, nicht verglichen: `~/frei/../geheim` ist als Zeichenkette etwas
-anderes als `/home/du/geheim`, als Verzeichnis aber dasselbe. Und ein Nachbar
-mit gleichem Namensanfang (`Development-geheim` neben `Development`) gilt nicht
-mit.
+**Without a grant file there is no full access — anywhere.** Paths are
+resolved, not compared: `~/frei/../geheim` is a different string from
+`/home/you/geheim`, but the same directory. And a neighbour with the same
+name prefix (`Development-geheim` next to `Development`) does not count.
 
-Das Heimatverzeichnis oder `/` freizugeben verlangt zusätzlich `--trotzdem` —
-das wären auch `~/.ssh` und die Zugangsdaten dieser CLI.
+Granting the home directory or `/` also requires `--anyway` — that would
+include `~/.ssh` and this CLI's credentials.
 
-**Zeitgrenze:** Vorgabe eine Stunde, `--zeitgrenze <sekunden>`, `0` hebt sie
-auf. Ein unbeaufsichtigter Lauf, der hängt, hielte sonst ewig seinen Herzschlag
-und sähe für jeden Leser gesund aus. Beim Erreichen wird der Lauf beendet und
-mit Grund vermerkt.
+**Timeout:** one hour by default, `--timeout <seconds>`, `0` removes it. An
+unattended run that hangs would otherwise keep its heartbeat forever and look
+healthy to every reader. When the limit is reached, the run is stopped and the
+reason is recorded.
 
-Eine **Zug-Grenze gibt es nicht**: `claude` kennt kein `--max-turns`. Einen
-Schalter anzubieten, den die Gegenseite nicht hat, wäre ein Versprechen ohne
-Deckung.
+There is **no turn limit**: `claude` has no `--max-turns`. Offering a flag the
+other side does not have would be a promise without cover.
 
-**`codex exec` braucht ein Git-Verzeichnis.** Ausserhalb bricht es mit „Not
-inside a trusted directory" ab, ohne etwas zu tun. Die CLI prüft das vorher und
-sagt es — umgangen wird es nicht (`--skip-git-repo-check` wäre ein Riegel, den
-wir für dich wegklicken).
+**`codex exec` needs a Git directory.** Outside one it stops with "Not inside
+a trusted directory" without doing anything. The CLI checks this beforehand
+and says so — it is not bypassed (`--skip-git-repo-check` would be a lock we
+click away for you).
 
-Was `--modell ollama` angeht: noch nicht verdrahtet. Der Weg führt über die
-codex-CLI mit eigener Basis-Adresse; bis dahin sagt die CLI das, statt etwas
-anderes zu starten.
+As for `--model ollama`: not wired up yet. The way goes through the codex CLI
+with its own base address; until then the CLI says so instead of starting
+something else.
 
-### Laufende Läufe ansehen
+### Watching running runs
 
-Die CLI hält mehrere Agentenläufe gleichzeitig und gibt Auskunft über sie.
+The CLI holds several agent runs at the same time and reports on them.
 
 ```bash
-ai-brain-harness agents                  # was hier läuft
-ai-brain-harness agents --json           # dasselbe für Programme
-ai-brain-harness logs <kennung>          # was ein Lauf geschrieben hat
-ai-brain-harness logs <kennung> --zeilen 500
-ai-brain-harness stop <kennung>          # einen Lauf beenden
+ai-brain-harness agents                  # what is running here
+ai-brain-harness agents --json           # the same for programs
+ai-brain-harness logs <id>               # what a run wrote
+ai-brain-harness logs <id> --lines 500
+ai-brain-harness stop <id>               # stop a run
 ```
 
 ```
 ● laeuft    1760440000-999     claude     #7665    1h06
 ✓ fertig    1760436210-8821    codex      ai-brain 4m
 ✗ fehler    1760430004-7719    claude     #7612    12m
-              Aufseher verschwunden — kein Lebenszeichen seit 412 s
+              Supervisor gone — no sign of life for 412 s
 ```
 
-Vier Zustände: `laeuft`, `wartet` (der Agent hat eine Rückfrage), `fertig`,
-`fehler`.
+Four states: `laeuft` (running), `wartet` (waiting — the agent has a
+question), `fertig` (done), `fehler` (error). These are the values stored in
+`lauf.json` and stay German, because the imkr plugin reads them.
 
-**Wie ein verschwundener Lauf erkannt wird.** Der Aufseher stempelt im Takt ein
-Lebenszeichen. Bleibt der Stempel länger als drei Minuten stehen, gilt der Lauf
-als verschwunden und erscheint als `fehler` mit Grund. Das ist bewusst nicht
-„läuft der Prozess noch?": Diese Frage braucht entweder eine weitere
-Abhängigkeit oder `/proc`, das es unter macOS nicht gibt — und sie übersieht den
-Fall, dass ein Prozess lebt, aber nichts mehr tut.
+**How a vanished run is detected.** The supervisor stamps a sign of life at a
+regular interval. If the stamp stands still for more than three minutes, the
+run counts as vanished and shows up as `fehler` with a reason. That is
+deliberately not "is the process still running?": that question needs either
+another dependency or `/proc`, which macOS does not have — and it misses the
+case where a process is alive but no longer does anything.
 
-**Der Befund wird geschrieben, nicht nur angezeigt.** `agents` korrigiert den
-Zustand in der Datei. Sonst stünde dort für immer „laeuft", und jeder weitere
-Leser — das imkr-Plugin, AI Brain — müsste dieselbe Herleitung nachbauen.
+**The finding is written, not only shown.** `agents` corrects the state in the
+file. Otherwise "laeuft" would stand there forever, and every further reader —
+the imkr plugin, AI Brain — would have to rebuild the same reasoning.
 
-**Was wann verschwindet:** abgeschlossene Läufe nach 14 Tagen samt Protokoll.
-Laufende nie, egal wie alt.
+**What disappears when:** finished runs after 14 days, including their log.
+Running ones never, however old.
 
-### Wo das liegt
+### Where it lives
 
-| Pfad | Inhalt |
+| Path | Content |
 |---|---|
-| `${XDG_STATE_HOME:-~/.local/state}/ai-brain-cli/laeufe/<kennung>/lauf.json` | Zustand des Laufs |
-| `…/laeufe/<kennung>/protokoll.txt` | seine Ausgabe |
+| `${XDG_STATE_HOME:-~/.local/state}/ai-brain-cli/laeufe/<id>/lauf.json` | state of the run |
+| `…/laeufe/<id>/protokoll.txt` | its output |
 
-Unter Windows `%LOCALAPPDATA%\ai-brain-cli\laeufe`.
+On Windows `%LOCALAPPDATA%\ai-brain-cli\laeufe`.
 
-Bewusst **nicht** in `~/.config`: Dort liegen die Zugangsdaten, das wird
-gesichert und zieht bei einer Umbenennung mit um. Protokolle laufender Agenten
-haben da nichts zu suchen.
+Deliberately **not** in `~/.config`: the credentials live there, it gets
+backed up and moves along with a rename. Logs of running agents have no
+business there.
 
-Die Kennung ist `<sekunde>-<prozess>`, bei Kollision mit Zusatz. Der Ordner wird
-mit `create_dir` beansprucht — das scheitert, wenn es ihn schon gibt, und ist
-damit auch zwischen zwei Prozessen eindeutig.
+The id is `<second>-<process>`, with a suffix on collision. The folder is
+claimed with `create_dir` — that fails if it already exists, and so it is
+unique even between two processes.
 
-## Die Maske
+## The chat screen
 
-`brain` öffnet die Eingabemaske. Sie gehört uns — Eingabe, Darstellung und
-Buchführung; der Motor wird pro Zug gerufen und sieht das Terminal nie.
+`brain` opens the chat screen. It is ours — input, display and bookkeeping;
+the engine is called once per turn and never sees the terminal.
 
 ```
 ▰ AI Brain Harness · AI Brain
 ──────────────────────────────────────────────────────────────────
-Wer        Alice auf my-laptop  ·  Konto claude:alice
-Motor      claude · Vorgabe des Werkzeugs
-Hier       ai-brain · ~/Development/ai-brain
-Greift auf AI Brain · diesen Rechner  ·  lesend — nachsehen ja, anfassen nein
+Who        Alice on my-laptop  ·  account claude:alice
+Engine     claude · tool default
+Here       ai-brain · ~/Development/ai-brain
+Reaches    AI Brain · this machine  ·  read — look, but do not touch
 ──────────────────────────────────────────────────────────────────
-Lauf 1792069936-409863  ·  /hilfe für Befehle ohne Modell  ·  Ctrl-D beendet
+Run 1792069936-409863  ·  /help for commands without a model  ·  Ctrl-D ends
 
-▸ Führe aus: sleep 8 && echo FERTIG
-  ⚒ Bash  sleep 8 && echo FERTIG
-  ⠹ Bash arbeitet · 8s
+▸ Run: sleep 8 && echo DONE
+  ⚒ Bash  sleep 8 && echo DONE
+  ⠹ Bash working · 8s
 
-FERTIG
+DONE
   0.5144 $
 ```
 
-Die letzte Zeile vor der Antwort überschreibt sich selbst und zählt mit. Das
-ist kein Zierrat: während ein Werkzeug arbeitet, kommt vom Motor **nichts** —
-ein Befehl mit 60 Sekunden Frist sah vorher aus wie ein Hänger, und man drückt
-Ctrl-C auf etwas, das gerade richtig läuft.
+(The header shows who is working on which machine and with which account, the
+engine, the project and directory, what the turn can reach and at which rights
+level, then the run id.)
 
-Der Werkzeugname kommt aus dem Blockanfang, nicht aus der fertigen Nachricht.
-Das ist der Unterschied zwischen „ich sehe, was er tut" und „ich sehe
-hinterher, was er getan hat". Die Argumente stehen daneben: wer einem Programm
-die Hoheit über seinen Rechner gibt, soll sehen, womit es sie benutzt.
+The last line before the answer overwrites itself and keeps counting. That is
+not decoration: while a tool is working, **nothing** comes from the engine — a
+command with a 60-second deadline used to look like a hang, and you press
+Ctrl-C on something that is running just fine.
 
-### Befehle ohne Modell
+The tool name comes from the start of the block, not from the finished
+message. That is the difference between "I see what it is doing" and "I see
+afterwards what it did". The arguments stand next to it: whoever gives a
+program control over their machine should see what it uses that control for.
 
-Eine Nachfrage ist keine Denkaufgabe. Diese Befehle laufen ohne Motor und
-kosten nichts:
+### Commands without a model
 
-| Befehl | Was er zeigt |
+A follow-up question is not a thinking task. These commands run without the
+engine and cost nothing:
+
+| Command | What it shows |
 |---|---|
-| `/aufgaben` | offene Aufgaben des Projekts |
-| `/auftraege` | Aufträge, die für diesen Rechner anliegen |
-| `/daueraufgaben` | eingerichtete Daueraufträge dieses Rechners |
-| `/erinnerungen` | Gedächtnis mit AI Brain abgleichen |
-| `/dienste [namen]` | Zustand von Diensten (ohne Namen: alle fehlgeschlagenen) |
-| `/rechner` | Last, Speicher, Platten, Grafikkarte |
-| `/konto [name]` | welches Konto arbeitet — ohne Name: beide Quellen |
-| `/rechte [stufe]` | `lesend` oder `steuernd` |
-| `/neu` | Verlauf fallen lassen |
-| `/hilfe` | diese Liste (auch `/help`, `/?`) |
-| `/ende` | Schluss (auch `/quit`, `/exit`, oder Ctrl-D) |
+| `/aufgaben` | open tasks of the project |
+| `/auftraege` | jobs queued for this machine |
+| `/daueraufgaben` | routines set up on this machine |
+| `/erinnerungen` | sync the memory with AI Brain |
+| `/dienste [names]` | state of services (without names: all failed ones) |
+| `/rechner` | load, memory, disks, graphics card |
+| `/konto [name]` | which account is working — without a name: both sources |
+| `/rechte [level]` | `lesend` (read) or `steuernd` (control) |
+| `/neu` | drop the history |
+| `/hilfe` | this list (also `/help`, `/?`) |
+| `/ende` | quit (also `/quit`, `/exit`, or Ctrl-D) |
 
-### Konten
+### Accounts
 
-`/konto` fragt **zwei** Quellen und kennzeichnet beide:
+`/konto` asks **two** sources and labels both:
 
 ```
-  Auf diesem Rechner (imkr)
+  On this machine (imkr)
     claude
       bob · alice (standard) · team
     codex
@@ -751,1124 +741,1113 @@ kosten nichts:
     Bob                          claude  …9gAA
 ```
 
-Wer imkr benutzt, hat seine Konten dort; wer nicht, hat sie in AI Brain. Fällt
-eine Quelle aus, verschluckt das die andere nicht.
+Whoever uses imkr has their accounts there; whoever does not has them in
+AI Brain. If one source fails, that does not swallow the other.
 
-Ein Wechsel beginnt ein **neues** Gespräch: der Verlauf gehört dem Konto, mit
-dem er begonnen hat. Gewechselt wird derzeit nur zu imkr-Konten — ob ein Gerät
-das Token der Instanz abholen darf, ist eine offene Entscheidung.
+Switching starts a **new** conversation: the history belongs to the account it
+started with. For now you can only switch to imkr accounts — whether a device
+may fetch the instance's token is an open decision.
 
-## Dieser Rechner als Werkzeug
+## This machine as a tool
 
-Neben den Werkzeugen von AI Brain hängt an jedem Zug ein zweiter
-Werkzeugserver: dieser Rechner.
+Next to AI Brain's tools, every turn has a second tool server: this machine.
 
-| Werkzeug | Was es tut | Braucht steuernde Rechte |
+| Tool | What it does | Needs control rights |
 |---|---|---|
-| `rechner-dienste` | Zustand von systemd-Units; ohne Argument alle fehlgeschlagenen | — |
-| `rechner-datentraeger` | Belegung der Dateisysteme und Netzlaufwerke | — |
-| `rechner-last` | Laufzeit, Last, Speicher, Grafikkarte | — |
-| `rechner-fenster` | offene Fenster der grafischen Sitzung | — |
-| `rechner-bildschirmfoto` | Bildschirmaufnahme (grim) | — |
-| `rechner-befehl` | Shell-Befehl als angemeldeter Nutzer | ja |
-| `rechner-dienst-steuern` | Unit starten, stoppen, neu starten | ja |
-| `rechner-tippen` | Text in das Fenster mit dem Fokus (wtype) | ja |
-| `rechner-taste` | Taste oder Kombination drücken | ja |
+| `rechner-dienste` | state of systemd units; without an argument all failed ones | — |
+| `rechner-datentraeger` | usage of file systems and network drives | — |
+| `rechner-last` | uptime, load, memory, graphics card | — |
+| `rechner-fenster` | open windows of the graphical session | — |
+| `rechner-bildschirmfoto` | screenshot (grim) | — |
+| `rechner-befehl` | shell command as the logged-in user | yes |
+| `rechner-dienst-steuern` | start, stop, restart a unit | yes |
+| `rechner-tippen` | text into the focused window (wtype) | yes |
+| `rechner-taste` | press a key or key combination | yes |
 
-Unter `lesend` **fehlen** die ändernden Werkzeuge in der Liste, statt im Aufruf
-abgelehnt zu werden. Ein Werkzeug, das dasteht und dann „darfst du nicht" sagt,
-lädt zum Probieren ein und kostet jedes Mal einen Zug.
+Under `lesend` (read) the changing tools are **missing** from the list instead
+of being refused when called. A tool that is listed and then says "you may
+not" invites trying and costs a turn every time.
 
-Die Rechte stehen in der Umgebung (`AI_BRAIN_RECHNER_RECHTE`), nicht im Aufruf:
-ein Modell kann sie im laufenden Prozess nicht erweitern.
+The rights are in the environment (`AI_BRAIN_RECHNER_RECHTE`), not in the
+call: a model cannot widen them in the running process.
 
-Bildschirm, Tastatur und Fenster brauchen eine laufende grafische Sitzung. Aus
-einer reinen Textsitzung heraus wird das gesagt, statt mit „failed to retrieve
-wayland globals" zu scheitern — eine Meldung, die nach einem fehlenden
-Programm klingt, obwohl nur die Sitzung fehlt.
+Screen, keyboard and windows need a running graphical session. From a plain
+text session this is said, instead of failing with "failed to retrieve
+wayland globals" — a message that sounds like a missing program, when only
+the session is missing.
 
-## Daueraufträge
+## Routines
 
-Ein Dauerauftrag ist eine wiederkehrende Aufgabe, die in AI Brain als **Daten**
-liegt. Man legt sie im Gespräch an — „überwache das Restic-Backup" — und der
-Harness tut es selbst über `create-device-job-tool`. Kein Code, kein Deploy.
-
-```bash
-ai-brain-harness daueraufgaben              # was eingerichtet ist
-ai-brain-harness daueraufgaben --fahren     # Fälliges abarbeiten und melden
-ai-brain-harness taktgeber --einrichten     # den Abholer als systemd-Nutzer-Timer
-ai-brain-harness taktgeber                  # läuft er? wann zuletzt?
-ai-brain-harness taktgeber --entfernen
-```
-
-`art: befehl` läuft **ohne Modell**. Für Überwachung ist das der Normalfall:
-„ist der Dienst aktiv", „ist der Snapshot jünger als 26 Stunden" sind
-Schwellenfragen. Ein Modell dafür zu starten kostet bei jedem Durchlauf Geld
-für eine Antwort, die feststeht. `art: auftrag` ist für das, was wirklich
-Urteil braucht — und wird vom Taktgeber bewusst übersprungen: ein Zeitplan, der
-unbeaufsichtigt Modelle anwirft, ist eine Kostenquelle ohne Aufsicht.
-
-### Die Stillfrist ist der Kern
-
-Jeder Dauerauftrag hat eine Stillfrist. Bleibt die Meldung länger aus, entsteht
-in AI Brain eine Aufgabe.
-
-Das ist nicht Bequemlichkeit, sondern der Grund für das Ganze. Ein Wächter
-meldet sich, **wenn** etwas nicht stimmt — ein abgeschalteter meldet sich
-ebenfalls nicht und sieht damit genauso aus wie ein zufriedener. Von diesen
-beiden Zuständen ist der falsche der beruhigende.
-
-Auf diesem Rechner stand ein Backup-Wächter dreieinhalb Monate in einer Liste
-und ist **nie gelaufen**. Niemand hat es gemerkt, weil Pausiert wie Ruhe
-aussieht. Deshalb gilt ein nie gelaufener Dauerauftrag ab seinem Anlegen als
-verstummt, nicht erst ab der ersten Meldung.
-
-Und deshalb überwacht der Taktgeber sich **nicht** selbst — das wäre derselbe
-Zirkel. Bleibt er stehen, kommen keine Meldungen, und die Gegenstelle schlägt
-Alarm.
-
-## Live-Leitung
-
-Die Leitung zeigt ein imkr-Pane dieses Rechners live in AI Brain und nimmt
-Tastendrücke von dort an. Der Rechner verbindet sich dafür **ausgehend**
-(Reverb, Pusher-Protokoll); AI Brain ruft hier nie etwas auf.
+A routine is a recurring task that lives in AI Brain as **data**. You create
+it in conversation — "watch the restic backup" — and the harness does it
+itself through `create-device-job-tool`. No code, no deploy.
 
 ```bash
-ai-brain-harness leitung an --dauer 30m     # von Hand einschalten, höchstens 8 h
-ai-brain-harness leitung status [--json]    # Schalter, Grund, Prozess, Verbindung
-ai-brain-harness leitung aus                # auflegen, bis du wieder einschaltest
-ai-brain-harness leitung dienst             # halten und selbst an-/ausschalten
-ai-brain-harness leitung autostart          # den Dienst beim Anmelden starten
+ai-brain-harness routines                # what is set up
+ai-brain-harness routines --run          # work through what is due and report
+ai-brain-harness scheduler --install     # the fetcher as a systemd user timer
+ai-brain-harness scheduler               # is it running? when last?
+ai-brain-harness scheduler --remove
 ```
 
-Gezeigt werden nur Panes dieses Rechners, und Tastendrücke stehen nie im
-Protokoll.
+`art: befehl` (command) runs **without a model**. For monitoring that is the
+normal case: "is the service active", "is the snapshot younger than 26 hours"
+are threshold questions. Starting a model for them costs money on every run
+for an answer that is already fixed. `art: auftrag` (job) is for what really
+needs judgement — and the scheduler skips it on purpose: a schedule that fires
+up models unattended is a source of cost without oversight.
 
-### Der Schalter: drei Zustände, und die Reihenfolge ist die Regel
+### The quiet period is the core
 
-Bis zum 27.10.2026 war der Schalter einfach: aus, bis jemand `leitung an`
-tippt. Seither schaltet der Rechner auch selbst — sobald ein Channel ihn in
-AI Brain freigegeben hat. Damit gibt es drei Einträge in `leitung.json`, und
-**sie werden in dieser Reihenfolge gelesen**:
+Every routine has a quiet period. If its report stays away longer, a task is
+created in AI Brain.
 
-| `veto` | `bis` gültig | `auto` | Ergebnis | |
+That is not convenience, it is the reason for the whole thing. A watcher
+speaks up **when** something is wrong — a switched-off one does not speak up
+either, and so looks exactly like a content one. Of these two states, the
+wrong one is the reassuring one.
+
+On this machine a backup watcher sat in a list for three and a half months and
+**never ran**. Nobody noticed, because paused looks like calm. That is why a
+routine that never ran counts as silent from the moment it is created, not
+only from its first report.
+
+And that is why the scheduler does **not** watch itself — that would be the
+same circle. If it stops, no reports come, and the other side raises the
+alarm.
+
+## Live relay
+
+The relay shows an imkr pane of this machine live in AI Brain and accepts
+keystrokes from there. For this the machine connects **outbound** (Reverb,
+Pusher protocol); AI Brain never calls anything here.
+
+```bash
+ai-brain-harness relay on --duration 30m   # switch on by hand, at most 8 h
+ai-brain-harness relay status [--json]     # switch, reason, process, connection
+ai-brain-harness relay off                 # hang up until you switch on again
+ai-brain-harness relay service             # hold it and switch on/off by itself
+ai-brain-harness relay autostart           # start the service at login
+```
+
+Only panes of this machine are shown, and keystrokes never appear in the log.
+
+### The switch: three states, and the order is the rule
+
+Until 27.10.2026 the switch was simple: off until someone types `relay on`.
+Since then the machine also switches by itself — as soon as a channel has
+granted it in AI Brain. So there are three entries in `leitung.json`, and
+**they are read in this order**:
+
+| `veto` | `bis` valid | `auto` | Result | |
 |---|---|---|---|---|
-| **ja** | — | — | **aus** | Ein Mensch hat abgeschaltet |
-| nein | **ja** | — | **an** | Von Hand, mit Restzeit |
-| nein | nein | **ja** | **an** | Automatisch, mit Bedingung |
-| nein | nein | nein | **aus** | Niemand hat eingeschaltet |
+| **yes** | — | — | **off** | A human switched it off |
+| no | **yes** | — | **on** | By hand, with time left |
+| no | no | **yes** | **on** | Automatic, with a condition |
+| no | no | no | **off** | Nobody switched it on |
 
-**Das Veto steht ganz oben, und es hat keine Frist.** `leitung aus`, das
-Häkchen „Live-Leitung" im Tray-Menü und der **Linksklick** auf das Symbol
-schreiben es; `leitung an` und dieselben zwei Wege im Tray löschen es — und
-nichts sonst. (Am Linksklick hing das schon bis v0.5.0; von v0.5.3 bis v0.6.0
-öffnete er stattdessen ein Menü, seit v0.6.1 schaltet er wieder.) Wäre „aus"
-bloss ein gelöschtes `auto`, würde die nächste
-Auskunft von AI Brain es binnen einer Minute wieder setzen: ein Schalter, der
-sich selbst zurückstellt, ist kein Schalter. Und ein Veto mit Ablaufzeit ginge
-wieder an, wenn niemand hinsieht.
+**The veto comes first, and it has no deadline.** `relay off`, the
+"Live-Leitung" (live relay) checkbox in the tray menu and a **left click** on
+the icon write it; `relay on` and the same two ways in the tray delete it —
+and nothing else does. (The left click did this up to v0.5.0; from v0.5.3 to
+v0.6.0 it opened a menu instead, since v0.6.1 it toggles again.) If "off" were
+just a deleted `auto`, the next answer from AI Brain would set it again within
+a minute: a switch that resets itself is not a switch. And a veto with an
+expiry time would switch back on when nobody is looking.
 
-**Von Hand behält die Höchstdauer von 8 h, automatisch hat keine.** Der Deckel
-existiert, weil niemand ans Ausschalten denkt — eine Bedingung, die jede Minute
-neu gelesen wird, tut das strikt besser, und sie hängt am Besitzer in AI Brains
-Maske statt an dem, der zuletzt am Rechner sass. Läuft die Hand-Frist ab,
-übernimmt die automatische Leitung; es gibt dazwischen kein Loch.
+**By hand keeps the 8 h maximum, automatic has none.** The cap exists because
+nobody remembers to switch off — a condition that is re-read every minute does
+that strictly better, and it is tied to the owner in AI Brain's screen instead
+of to whoever last sat at the machine. When the manual time runs out, the
+automatic relay takes over; there is no gap in between.
 
-Ein `bis` jenseits der Höchstdauer gilt als nicht gesetzt — den hat niemand
-über `leitung an` geschrieben, und eine von Hand verlängerte Datei ist genau
-der Fall, gegen den der Deckel schützt. Eine unlesbare Datei ist **aus**.
+A `bis` beyond the maximum counts as not set — nobody wrote that through
+`relay on`, and a file extended by hand is exactly the case the cap protects
+against. An unreadable file means **off**.
 
-### Automatisch an — woher der Rechner das weiss
+### Automatically on — how the machine knows
 
 ```
-ai-brain-harness leitung autostart     # einmal, oder beim Installieren
+ai-brain-harness relay autostart     # once, or at install time
 ```
 
-Danach läuft `leitung dienst` ab jedem Anmelden. Er fragt
-`GET /api/v1/geraete/ich`; dort steht
+After that `relay service` runs from every login. It asks
+`GET /api/v1/geraete/ich`; the answer contains
 
 ```json
 "imkr": { "freigegeben": true, "sehen": 1, "befehlen": 1, "channels": ["avatar-1"] }
 ```
 
-Steht dort `freigegeben: true`, setzt er `auto` — und die Leitung geht an, ohne
-dass jemand etwas tippt. Steht dort `false`, bleibt sie aus. Solange sie steht,
-bringt **jeder Herzschlag** die Angabe mit (`200 {"freigabe": …, "channels": […]}`):
-Fällt der Haken in AI Brain, verschwindet `auto`, und die Leitung legt binnen
-einer Sekunde selbst auf — derselbe Weg wie beim Ablauf des Hand-Schalters.
+If it says `freigegeben: true`, it sets `auto` — and the relay goes on without
+anyone typing anything. If it says `false`, it stays off. While the relay is
+up, **every heartbeat** brings the value along
+(`200 {"freigabe": …, "channels": […]}`): if the checkbox in AI Brain is
+cleared, `auto` disappears and the relay hangs up by itself within a second —
+the same way as when the manual switch expires.
 
-Die **Channel-Namen** gehen mit, nicht nur das Ja, und sie kommen auf jedem
-Schlag mit statt nur beim Aufbau: Der Tray zeigt sie (`an — automatisch,
-Freigabe avatar-1`), und ein zweiter Haken, der dazukommt, während die Leitung
-steht, würde die Anzeige sonst still unvollständig machen. „Automatisch an"
-beantwortet nur die halbe Frage; die ganze lautet *wer sieht da mit?*.
+The **channel names** come along, not just the yes, and they come with every
+beat instead of only at connect: the tray shows them (`an — automatisch,
+Freigabe avatar-1`, "on — automatic, granted by avatar-1"), and a second
+checkbox added while the relay is up would otherwise leave the display
+silently incomplete. "Automatically on" answers only half the question; the
+whole one is *who is watching?*.
 
-**Keine Auskunft ist nicht „nein".** Kein Netz, eine Instanz ohne das Feld, eine
-kaputte Antwort: Dann öffnet die automatische Leitung nicht — und sie legt auch
-keine auf, die zu Recht stand. Von Hand einschalten geht unabhängig davon
-weiter.
+**No answer is not "no".** No network, an instance without the field, a broken
+response: then the automatic relay does not open — and it does not hang up one
+that was rightly up either. Switching on by hand keeps working regardless.
 
-**Das verschiebt die Sperre nicht.** Ob ein Agent etwas darf, prüft AI Brain bei
-jedem Aufruf gegen die Freigabe je Channel und Gerät. Eine offene Leitung ohne
-Freigabe ist nutzlos, nicht erlaubt — sie trotzdem zu schliessen ist Hygiene.
+**This does not move the lock.** Whether an agent may do something is checked
+by AI Brain on every call, against the grant per channel and device. An open
+relay without a grant is useless, not permitted — closing it anyway is
+hygiene.
 
-**Kein systemd-Dienst**, sondern derselbe Autostart-Mechanismus wie beim Tray
-(`ai-brain-autostart`: XDG-`.desktop`, LaunchAgent, Windows-Run-Key). Die
-Leitung gehört in die Nutzersitzung — sie spricht mit dem imkr-Server dieses
-Nutzers und liest seinen Konfigurationsordner. Ein Systemdienst wäre der
-falsche Geltungsbereich, und `systemd --user` gäbe es nur unter Linux. Ohne
-`KeepAlive`: Was sich erholen kann, erholt sich in der eigenen Schleife, und
-ein 403 ändert sich durch Neustarten nicht.
+**Not a systemd service**, but the same autostart mechanism as the tray
+(`ai-brain-autostart`: XDG `.desktop`, LaunchAgent, Windows Run key). The
+relay belongs to the user session — it talks to this user's imkr server and
+reads their configuration folder. A system service would be the wrong scope,
+and `systemd --user` only exists on Linux. No `KeepAlive`: what can recover
+recovers in its own loop, and a 403 does not change by restarting.
 
-Der Dienst hält die PID-Datei für seine ganze Lebenszeit, auch während er
-wartet. Sonst startete `leitung an` einen zweiten Prozess daneben, und zwei
-Leitungen auf einem Gerät schicken sich gegenseitig Endemarker. Stattdessen
-schreibt `an` nur den Schalter, und der Dienst wacht binnen einer Sekunde auf.
+The service holds the PID file for its whole lifetime, even while it waits.
+Otherwise `relay on` would start a second process next to it, and two relays
+on one device send each other end markers. Instead `on` only writes the
+switch, and the service wakes up within a second.
 
-Solange die Leitung steht, schickt sie alle 60 s einen Herzschlag
-(`POST /api/v1/geraete/herzschlag` mit Harness-Version, imkr-Version und
-gezeigtem Pane), unabhängig davon, ob jemand zusieht. Daran erkennt AI Brain,
-ob das Gerät für Agent-Befehle erreichbar ist. Kennt eine Instanz den
-Endpunkt noch nicht (404), schlägt die Leitung still weiter.
+While the relay is up, it sends a heartbeat every 60 s
+(`POST /api/v1/geraete/herzschlag` with the harness version, imkr version and
+the pane shown), whether anyone is watching or not. That is how AI Brain knows
+whether the device is reachable for agent commands. If an instance does not
+know the endpoint yet (404), the relay keeps beating silently.
 
-Das Protokoll (`leitung.log` neben der Verbindung, `leitung status` nennt den
-Pfad) wird über Neustarts fortgeschrieben, damit die letzten Zeilen vor einem
-Abriss erhalten bleiben. Ab 1 MB liegt der alte Teil als `leitung.log.1`.
+The log (`leitung.log` next to the connection; `relay status` names the path)
+is continued across restarts, so the last lines before a drop are kept. From
+1 MB on, the old part is kept as `leitung.log.1`.
 
-### Was ein Agent über die Leitung darf
+### What an agent may do over the relay
 
-Über dieselbe Leitung kommen nicht nur Tastendrücke eines Menschen, sondern
-auch Aufträge der MCP-Werkzeuge eines Channels (`imkr-sitzungen`, `imkr-lesen`,
-`imkr-befehl`). Jeder Auftrag ist eine **eigene Art**, und jede Art hat ihre
-eigene Befehlszeile, die der Harness selbst baut:
+Over the same relay come not only a human's keystrokes but also jobs from a
+channel's MCP tools (`imkr-sitzungen`, `imkr-lesen`, `imkr-befehl`). Every job
+is a **kind of its own**, and every kind has its own command line, which the
+harness builds itself:
 
-| Art | Ausgeführt wird | Nutzlast | Freigabe in AI Brain |
+| Kind | What runs | Payload | Grant in AI Brain |
 |---|---|---|---|
-| `sitzungen` | `imkr ls --json` | nur `auftrag`, `frist` | „darf Panes sehen" |
-| `lesen` | `imkr read <pane> --lines <n>` | `pane`, `zeilen` | „darf Panes sehen" |
-| `befehl` | der mitgeschickte Befehl im Pane | `pane`, `befehl` | „darf Befehle schicken" |
+| `sitzungen` | `imkr ls --json` | only `auftrag`, `frist` | "may see panes" |
+| `lesen` | `imkr read <pane> --lines <n>` | `pane`, `zeilen` | "may see panes" |
+| `befehl` | the command sent along, in the pane | `pane`, `befehl` | "may send commands" |
 
-**Warum das drei Arten sind und nicht eine mit Text darin.** Wäre „auflisten"
-ein `befehl` mit `imkr ls --json` als Text, hinge die Grenze zwischen sehen
-und befehlen an einer Zeichenkette, die der Aufrufer formuliert: Wer
-`imkr ls --json; rm -rf ~` schreiben kann, hat aus einem Leserecht ein
-Ausführungsrecht gemacht, ohne irgendeine Prüfung zu umgehen. Deshalb tragen
-`sitzungen` und `lesen` **kein Textfeld** — bei `sitzungen` nicht einmal eine
-Zahl. Es gibt nichts, in das ein Befehl passen würde.
+**Why these are three kinds and not one with text in it.** If "list" were a
+`befehl` with `imkr ls --json` as text, the line between seeing and commanding
+would hang on a string the caller writes: whoever can write
+`imkr ls --json; rm -rf ~` has turned a read right into an execute right
+without getting around any check. That is why `sitzungen` and `lesen` carry
+**no text field** — `sitzungen` not even a number. There is nothing a command
+would fit into.
 
-Kein `--all`: Das würde über ssh die Nachbarrechner befragen. Der Harness
-bleibt strikt lokal, und eine Freigabe gilt für **diesen** Rechner.
+No `--all`: that would query the neighbouring machines over ssh. The harness
+stays strictly local, and a grant applies to **this** machine.
 
-**`sitzungen` schickt keine Bildschirminhalte.** `imkr ls --json` legt zu einem
-wartenden Agenten ein `tail` bei — den unteren Rand seines Bildschirms. Der
-Harness projiziert die Antwort deshalb auf eine **Positivliste**: Pro Sitzung
-Name, Fenster- und Pane-Zahl, die Zustandszählung, `ruht` und die flache
-`pane_liste`; pro Pane darin `adresse` (`sitzung/nummer`, genau die Form, die
-`lesen` und `befehl` erwarten), `pane`, `fenster`, `fenster_name`, `programm`,
-`zustand`, `seit`, `meta` und `titel`. Alles andere nicht.
+**`sitzungen` sends no screen contents.** `imkr ls --json` adds a `tail` to a
+waiting agent — the bottom edge of its screen. So the harness projects the
+answer onto an **allowlist**: per session the name, window and pane counts,
+the state counts, `ruht` and the flat `pane_liste`; per pane in it `adresse`
+(`sitzung/nummer`, exactly the form `lesen` and `befehl` expect), `pane`,
+`fenster`, `fenster_name`, `programm`, `zustand`, `seit`, `meta` and `titel`.
+Nothing else.
 
-Positivliste und nicht ein Verbot von `tail`: Beides wirkt heute gleich, der
-Unterschied kommt mit der nächsten imkr-Fassung. Legt die ein Feld dazu — eine
-Vorschau, eine Zwischenablage —, fährt es bei einer Sperrliste still mit. Hier
-muss jemand es erst hinschreiben. Gefiltert wird auf dem **Rechner**, nicht bei
-AI Brain: Was einmal draußen ist, steht in einem Auftragsbuch und einem
-Protokoll, und das holt ein nachträglicher Filter nicht mehr ein.
+An allowlist and not a ban on `tail`: both work the same today, the difference
+comes with the next imkr version. If it adds a field — a preview, a
+clipboard — a blocklist lets it ride along silently. Here someone has to write
+it in first. Filtering happens on the **machine**, not at AI Brain: what is out
+once sits in a job book and a log, and a filter applied later cannot catch up
+with that.
 
-Lässt sich die Antwort nicht zerlegen, wird der Auftrag **abgelehnt** statt
-ungefiltert gemeldet — was wir nicht lesen können, können wir auch nicht
-säubern.
+If the answer cannot be parsed, the job is **refused** instead of reported
+unfiltered — what we cannot read, we cannot clean either.
 
-**Die Liste wird vorher gedeckelt, nicht hinterher gekürzt.** Ein Ergebnis über
-16 KB geht sonst durch dieselbe Kürzung wie eine Befehlsausgabe — und die
-behält das *Ende* mit einem Vermerk davor. Bei einer Befehlsausgabe ist das
-richtig, bei JSON ergibt es ein ungültiges Dokument, und der Agent erfährt
-nicht warum. Gemessen am 27.10.2026: 16 Sitzungen mit 10 Panes wogen kompakt
-3,3 kB; ein Rechner mit 16 *laufenden* Sitzungen à 5 Panes läge darüber.
+**The list is capped beforehand, not cut afterwards.** A result over 16 KB
+would otherwise go through the same trimming as a command's output — and that
+keeps the *end* with a note in front. For command output that is right; for
+JSON it yields an invalid document, and the agent does not learn why. Measured
+on 27.10.2026: 16 sessions with 10 panes weighed 3.3 kB compact; a machine
+with 16 *running* sessions of 5 panes each would be above that.
 
-Passt es nicht, fallen die `pane_liste`n der letzten Sitzungen weg — von
-hinten, weil jede andere Wahl hieße, hier zu entscheiden, welche Sitzung
-wichtiger ist. **Jede Sitzung bleibt in der Liste** (sonst erfährt ein Agent,
-sie gäbe es nicht), die betroffenen tragen `pane_liste_fehlt: true`, und oben
-steht `gekuerzt` mit der Zahl. Ausgegeben wird kompaktes JSON: Einrückung
-kostete 70 % mehr Bytes, und die gehen von den Panes ab, die noch hineinpassen.
+If it does not fit, the `pane_liste`s of the last sessions are dropped — from
+the back, because any other choice would mean deciding here which session
+matters more. **Every session stays in the list** (otherwise an agent would
+learn it does not exist), the affected ones carry `pane_liste_fehlt: true`,
+and at the top `gekuerzt` gives the count. The output is compact JSON:
+indentation cost 70 % more bytes, and those come out of the panes that still
+fit.
 
-### Der Tray
+### The tray
 
-`ai-brain-tray` ist ein eigenes Programm für Arbeitsrechner mit Desktop. Es
-zeigt **zwei** Zustände und schaltet einen davon. Die Regeln bleiben im Harness: der Tray ruft nur `leitung status
---json`, `an` und `aus`.
+`ai-brain-tray` is a separate program for work machines with a desktop. It
+shows **two** states and switches one of them. The rules stay in the harness: the tray only calls `relay status
+--json`, `on` and `off`.
 
 ```bash
 cargo build --release -p ai-brain-tray
-ai-brain-tray --autostart                   # beim Anmelden starten
-ai-brain-tray --pruefen                     # gibt es hier eine Leiste?
+ai-brain-tray --autostart                   # start at login
+ai-brain-tray --pruefen                     # is there a bar here?
 ```
 
-#### Zwei Zustände, nicht einer
+#### Two states, not one
 
-| Zeile | Was sie sagt |
+| Line | What it says |
 |---|---|
-| `Mit AI Brain verbunden (Gerät …)` | Es liegt ein Gerätezugang vor. |
-| `Live-Leitung (AI Brain sieht deine Panes): an, noch 2 h` | Von Hand, mit Restzeit. |
-| `… : an — automatisch, Freigabe avatar-1` | Der Dienst hält sie, und wer mitsieht. |
-| `… : aus — abgeschaltet, bis du wieder einschaltest` | Jemand hat das Veto gesetzt. |
-| `… : aus` | Niemand hat eingeschaltet, und es gibt keine Freigabe. |
-| `Verbunden, zeigt bau/2` | Wie es der laufenden Leitung geht. |
+| `Connected to AI Brain (device …)` | A device access exists. |
+| `Live relay (AI Brain sees your panes): on, 2 h left` | Switched on by hand, with time left. |
+| `… : on — automatic, grant avatar-1` | The service holds it, and who is watching. |
+| `… : off — switched off until you switch it on again` | Someone has set the veto. |
+| `… : off` | Nobody switched it on, and there is no grant. |
+| `Connected, showing bau/2` | How the running relay is doing. |
 
-Der Zusatz in Klammern ist länger als schön. `Live-Leitung: aus` versteht aber
-nur, wer weiß, was die Leitung tut — und ein Schalter, dessen Wirkung man nicht
-kennt, wird entweder nie oder versehentlich benutzt.
+The note in brackets is longer than pretty. But `Live relay: off` only makes
+sense to someone who knows what the relay does — and a switch whose effect you
+don't know gets used either never or by accident.
 
-**Die Zeile hängt an `an`, nicht mehr an `bis`.** Eine automatische
-Leitung hat keine Restzeit, also ist `bis` dort `null` — und bis dahin hiess
-das „aus". In der Leiste hätte „aus" gestanden, während AI Brain mitliest:
-dieselbe Verwechslung wie früher schon einmal, nur gefährlicher. Das Wort daneben kommt aus
-dem neuen Feld `grund` (`von Hand`, `automatisch`, `abgeschaltet`, `aus`); ein
-älterer Harness schickt es nicht, und dann gilt wieder `bis` allein.
+**The line follows `an`, no longer `bis`.** An automatic relay has no time
+left, so `bis` is `null` there — and until then that meant "off". The bar
+would have said "off" while AI Brain was reading along: the same mix-up as
+once before, only more dangerous. The word next to it comes from the new field
+`grund` (`von Hand`, `automatisch`, `abgeschaltet`, `aus`); an older harness
+does not send it, and then `bis` alone counts again.
 
-**`aus` und `abgeschaltet` stehen getrennt da.** „aus" liest sich wie „kommt
-gleich wieder"; bei einem Veto kommt sie nicht wieder, und das ist der Punkt.
-Ein wartender Dienst auf einem Rechner ohne Freigabe ist dabei **kein Fehler** —
-er bleibt blau, nicht rot: Sonst sähe jeder Rechner ohne Haken gestört aus.
+**`aus` (off) and `abgeschaltet` (switched off) are shown apart.** "off" reads
+like "back in a moment"; after a veto it does not come back, and that is the
+point. A waiting service on a machine without a grant is **not an error** — it
+stays blue, not red: otherwise every machine without the tick would look broken.
 
-Der **Gerätename** kommt aus AI Brain, nicht aus der `connection.json`: Dort
-steht er als Abschrift vom Kopplungstag, und wer den Zugang später unter „Meine
-Geräte" umbenennt, ändert sie nicht mit. Gemeldet wurde das am Tray — dort stand
-`Gerät omarchy (linux x86_64)`, und weil zwei Rechner beide `omarchy`
-heißen, war die Anzeige richtig und trotzdem nutzlos.
+The **device name** comes from AI Brain, not from `connection.json`: there it
+is a copy from the day of pairing, and renaming the access later under "My
+devices" does not change it. This was reported at the tray — it said
+`Device omarchy (linux x86_64)`, and since two machines are both called
+`omarchy`, the display was correct and still useless.
 
-`GET /api/v1/geraete/ich` nennt den Namen; der Harness legt ihn als
-`geraet.json` neben die Verbindung und fragt höchstens alle sechs Stunden neu.
-Mit vier Sekunden Frist statt fünfzehn, und der Zeitstempel wird **vor** der
-Anfrage geschrieben: Der Tray liest den Status im Zwei-Sekunden-Takt, und eine
-Instanz, die nicht antwortet, darf ihn nicht bei jedem Takt hängen lassen. Bis
-eine Antwort kommt, steht der Name vom Koppeln da — nie ein leerer Platz.
+`GET /api/v1/geraete/ich` gives the name; the harness stores it as
+`geraet.json` next to the connection and asks again at most every six hours.
+With a four-second timeout instead of fifteen, and the timestamp is written
+**before** the request: the tray reads the status every two seconds, and an
+instance that does not answer must not stall it on every tick. Until an answer
+arrives, the name from pairing is shown — never an empty space.
 
-Bis zum 27.10.2026 stand dort nur `Live: aus` — und das hat wie **nicht
-verbunden** gewirkt, obwohl der Rechner an seiner Instanz hing. Zwei Zustände
-in einer Zeile zusammenzufassen spart eine Zeile und kostet die Auskunft.
+Until 27.10.2026 it only said `Live: off` — and that looked like **not
+connected**, although the machine was attached to its instance. Putting two
+states into one line saves a line and costs the information.
 
-Die Verbindung ist der *Zugang*, nicht die Erreichbarkeit: Dass die Instanz in
-dieser Sekunde antwortet, steht dort nicht. Der Tray liest den Status alle zwei
-Sekunden, und eine HTTP-Anfrage in diesem Takt wäre Dauerlast für eine
-Auskunft, die niemand so oft braucht. Läuft die Leitung, sagt ihre `lage`
-ohnehin, ob sie steht.
+The connection is the *access*, not reachability: whether the instance answers
+this second is not shown there. The tray reads the status every two seconds,
+and an HTTP request at that rate would be a constant load for information
+nobody needs that often. When the relay is running, its `lage` says anyway
+whether it is up.
 
-#### Bedienung und Symbol
+#### Using it, and the icon
 
-- **Linksklick schaltet die Live-Leitung** — an für 30 Minuten, oder aus.
-  Genau das, was das Häkchen im Menü tut; es gibt die Regel nur einmal
-  (`kern::schritt`). Ohne Antwort vom Harness schaltet er **nicht**: Ein Klick,
-  der im Zweifel das Gegenteil tut, wäre der nächste Ärger.
-- **Rechtsklick öffnet das Menü** — und es ist das einzige. Gezeigt wird es von
-  der Leiste, aus unserem DBusMenu.
-- **„AI Brain öffnen"** steht als Punkt im Menü: die Adresse der Instanz, mit
-  der dieser Rechner verbunden ist. Ohne bekannte Adresse ist der Punkt
-  ausgegraut — eine erfundene URL wäre schlimmer als ein Klick, der nichts tut.
+- **Left click switches the live relay** — on for 30 minutes, or off.
+  Exactly what the checkmark in the menu does; the rule exists only once
+  (`kern::schritt`). Without an answer from the harness it does **not**
+  switch: a click that might do the opposite would be the next trouble.
+- **Right click opens the menu** — and it is the only one. It is shown by the
+  bar, from our DBusMenu.
+- **"Open AI Brain"** is an item in the menu: the address of the instance this
+  machine is connected to. Without a known address the item is greyed out — a
+  made-up URL would be worse than a click that does nothing.
 
-**Was unter Omarchy fehlt, und zwar benannt statt behauptet:** Ein zweiter
-Rechtsklick schließt die Karte der Leiste nicht, und Esc schließt sie auch
-nicht. Ein Klick daneben schließt sie. Warum das nicht an uns liegt, steht
-zwei Abschnitte weiter unten; der Befund liegt bei Omarchy. Auf waybar, KDE, GNOME, macOS und Windows geht beides.
+**What is missing on Omarchy, named instead of claimed:** a second right click
+does not close the bar's card, and neither does Esc. A click elsewhere closes
+it. Why that is not up to us is explained two sections below; the finding is
+with Omarchy. On waybar, KDE, GNOME, macOS and Windows both work.
 
-**Sechs Fassungen hatte dieser Klick, und jede hat den nächsten Punkt
-freigelegt.**
+**This click has had six versions, and each one exposed the next issue.**
 
-1. **Gar nichts** (bis v0.4.1): `Activate` war nicht behandelt. In den meisten
-   Leisten öffnet der *Rechtsklick* das Menü und der Linksklick löst
-   `Activate` aus — ohne Behandlung tat er also nichts, und von außen sah das
-   aus wie ein Tray, der sich nicht schalten und nicht beenden lässt. Ein
-   Klick, der nichts tut, ist schlimmer als kein Klick: Er lässt am Programm
-   zweifeln statt an der Bedienung.
-2. **Die Leitung schalten** (v0.4.2): löste den toten Klick. Ein Symbolklick,
-   der etwas schaltet, ist aber in keiner anderen Leiste so — die Umschaltung
-   sitzt seit v0.5.0 deshalb als Häkchen im Menü.
-3. **Das Menü der Leiste öffnen** (v0.5.0, `ItemIsMenu` / `MENU_ON_ACTIVATE`):
-   in Omarchys Leiste ließ sich das Menü per Linksklick nicht mehr schließen.
-4. **AI Brain öffnen** (v0.5.1): Rechtsklick fürs Menü, Linksklick für die
-   Anwendung — „wie die anderen". Grundlage war die Antwort auf eine
-   Rückfrage, und die haben wir anders gelesen, als sie gemeint war.
-5. **Zurück zum Menü der Leiste** (v0.5.3), auf Ansage: *„Der Harness macht
-   jetzt auf Klick AI-Brain auf, aber der sollte doch einfach nur das
-   Tray-Menü aufmachen. Mit Linksklick."* Damit war der Klick richtig — und
-   die Kehrseite aus Punkt 3 wieder da: Er schloss das Menü nicht.
-6. **Das eigene Menüfenster** (v0.5.4 bis v0.6.0), damit der zweite Klick es
-   schließt. Es schloss — und legte frei, dass es damit **zwei** Menüs über
-   dieselbe Sache gab: unser Fenster am Linksklick, das der Leiste am
-   Rechtsklick.
+1. **Nothing at all** (until v0.4.1): `Activate` was not handled. In most bars
+   the *right click* opens the menu and the left click triggers `Activate` —
+   unhandled, it did nothing, and from outside that looked like a tray that
+   can be neither switched nor quit. A click that does nothing is worse than no
+   click: it makes you doubt the program instead of how you used it.
+2. **Switch the relay** (v0.4.2): fixed the dead click. But an icon click that
+   switches something works like that in no other bar — so since v0.5.0 the
+   toggle sits as a checkmark in the menu.
+3. **Open the bar's menu** (v0.5.0, `ItemIsMenu` / `MENU_ON_ACTIVATE`):
+   in Omarchy's bar the menu could no longer be closed with a left click.
+4. **Open AI Brain** (v0.5.1): right click for the menu, left click for the
+   application — "like the others". This was based on the answer to a
+   follow-up question, which we read differently from how it was meant.
+5. **Back to the bar's menu** (v0.5.3), as requested: *"The harness now opens
+   AI Brain on click, but it should simply open the tray menu. With a left
+   click."* That made the click right — and the downside from point 3 was back:
+   it did not close the menu.
+6. **Our own menu window** (v0.5.4 to v0.6.0), so the second click closes it.
+   It did close — and exposed that there were now **two** menus for the same
+   thing: our window on the left click, the bar's on the right click.
 
-**Jetzt (v0.6.1) schaltet der Linksklick, und es gibt wieder ein Menü.**
-Die Rückmeldung dazu, wörtlich: *„Es gibt jetzt ein Rechtsklick und ein
-Linksklick-Tray-Menü. Das macht ja keinen Sinn. … Sonst müssen wir linksklick
-Schalter machen, also dass man es damit anmacht und ausmacht, so wie es vorher
-war und rechtsklick öffnet das Menü, aber dann muss rechtsklick das Menü auch
-wieder schließen."*
+**Now (v0.6.1) the left click switches, and there is one menu again.**
+The feedback on it, verbatim: *"There is now a right-click and a left-click
+tray menu. That makes no sense. … Otherwise we have to make left click a
+switch, so you turn it on and off with it, the way it was before, and right
+click opens the menu, but then right click must also close the menu again."*
 
-Die erste Hälfte steht so im Programm. Die zweite ist auf Omarchy nicht zu
-bauen, und das ist kein Vorsatz, sondern gemessen — siehe den nächsten
-Abschnitt. Weil der Linksklick dort der **einzige** Klick ist, der bei uns
-ankommt, schließen sich „links schaltet" und „unser Fenster bleibt
-erreichbar" aus: Das Menü muss erreichbar bleiben, also zeigt es die Leiste.
+The first half is in the program as stated. The second cannot be built on
+Omarchy, and that is not a choice but measured — see the next section. Because
+the left click is the **only** click that reaches us there, "left switches"
+and "our window stays reachable" exclude each other: the menu has to stay
+reachable, so the bar shows it.
 
-> Dieselbe Falle wie in Fassung 3 und 6, nur eine Ebene höher: Jede Fassung
-> hat getan, was zuletzt gewünscht war, und dabei die nächste Kehrseite
-> freigelegt. Was sie *nicht* getan hat, ist beide Hälften der Bitte vorher
-> gegeneinander zu prüfen. Diese Fassung sagt deshalb von vornherein, was sie
-> **nicht** kann.
+> The same trap as in versions 3 and 6, one level up: each version did what
+> was last asked for and exposed the next downside. What it did *not* do was
+> check both halves of the request against each other first. So this version
+> says up front what it **cannot** do.
 
-#### Warum der Rechtsklick nicht bei uns ankommt (gemessen 29.10.2026)
+#### Why the right click does not reach us (measured 29.10.2026)
 
-Omarchy 4.0.4-1, quickshell 0.3.1 — nachgelesen im Quelltext der Leiste und im
-Programm selbst:
+Omarchy 4.0.4-1, quickshell 0.3.1 — read in the bar's source and in the
+program itself:
 
-| Frage | Befund |
+| Question | Finding |
 |---|---|
-| Wie meldet quickshell den Rechtsklick? | `plugins/bar/widgets/Tray.qml`, `MouseArea.onPressed` → `displayMenu()` → `openTrayMenu()`. Bieten wir ein DBusMenu an, endet das **immer** mit `trayMenuOpen = true` — die Karte der Leiste, ohne Umschalten. `close()` ist vorhanden, wird vom Klickpfad nie gerufen |
-| Und wenn wir keins anbieten? | `openTrayMenu` nimmt den Zweig `!item.menu` und ruft `item.display(…)`. Das endet in quickshell mit `qCritical "No menu present for"`: es passiert **nichts** |
-| Ruft quickshell `ContextMenu`? | **Nie.** Im Programm gibt es genau eine Fundstelle der Zeichenkette, und die liegt im `qt_static_metacall` des erzeugten DBus-Stellvertreters. Die QML-Schnittstelle (`quickshell-service-statusnotifier.qmltypes`) kennt nur `activate`, `secondaryActivate`, `scroll` und `display` — kein `contextMenu` |
-| Könnte ein spec-treuer Host uns erreichen? | Heute nicht: `ksni` 0.3.7 beantwortet `ContextMenu` selbst mit `UnknownMethod` und gibt die Eigenschaft `Menu` fest als `/MenuBar` heraus. „Kein DBusMenu anbieten" geht damit gar nicht |
-| Schließt ein Klick daneben? | Ja. `Ui/PopupCard.qml` hat einen `HyprlandFocusGrab` über `[Karte, Leistenfenster]` — alles außerhalb löst ihn und schließt. Ein Klick **auf** der Leiste nicht, und eine Tastenbehandlung gibt es dort nicht, also auch kein Esc |
+| How does quickshell handle the right click? | `plugins/bar/widgets/Tray.qml`, `MouseArea.onPressed` → `displayMenu()` → `openTrayMenu()`. If we offer a DBusMenu, this **always** ends in `trayMenuOpen = true` — the bar's card, no toggling. `close()` exists but is never called from the click path |
+| And if we offer none? | `openTrayMenu` takes the `!item.menu` branch and calls `item.display(…)`. In quickshell that ends with `qCritical "No menu present for"`: **nothing** happens |
+| Does quickshell call `ContextMenu`? | **Never.** The program contains exactly one occurrence of the string, in the `qt_static_metacall` of the generated DBus proxy. The QML interface (`quickshell-service-statusnotifier.qmltypes`) only knows `activate`, `secondaryActivate`, `scroll` and `display` — no `contextMenu` |
+| Could a spec-compliant host reach us? | Not today: `ksni` 0.3.7 answers `ContextMenu` itself with `UnknownMethod` and hard-codes the `Menu` property as `/MenuBar`. So "offer no DBusMenu" is not possible at all |
+| Does a click elsewhere close it? | Yes. `Ui/PopupCard.qml` has a `HyprlandFocusGrab` over `[card, bar window]` — anything outside releases it and closes. A click **on** the bar does not, and there is no key handling there, so no Esc either |
 
-**Zwei Folgen, und sie hängen zusammen.** Dass die Karte beim zweiten
-Rechtsklick nicht zugeht, können wir nicht beheben: StatusNotifierItem kennt
-keinen Weg, dem Host „schließ mein Menü" zu sagen — das Menü ist sein Fenster,
-wir liefern über DBusMenu nur den Inhalt. Und dass unser eigenes Fenster nicht
-an den Rechtsklick kann, liegt daran, dass dieser Klick die Leiste nie verlässt.
+**Two consequences, and they are linked.** That the card does not close on the
+second right click we cannot fix: StatusNotifierItem has no way to tell the
+host "close my menu" — the menu is its window, we only deliver the content via
+DBusMenu. And our own window cannot get the right click because that click
+never leaves the bar.
 
-Geprüft und verworfen wurden außerdem:
+Also checked and rejected:
 
-| Weg | Warum nicht |
+| Approach | Why not |
 |---|---|
-| Eine Option in Omarchy/quickshell | Es gibt keine. `~/.config/omarchy/shell.json` kennt zum Tray nur Layout, `pinned` und `hidden` |
-| Die drei Zeilen in `Tray.qml` ändern | Eine Paketdatei, beim nächsten `omarchy`-Update weg. |
-| Item abmelden und neu anmelden | Symbol flackert, Leiste sieht einen Verbindungsabbruch. Tauscht den Fehler gegen einen schlimmeren |
-| Eine eigene Fläche dauerhaft über dem Symbol | Wo das Symbol liegt, wissen wir nicht verlässlich — der Bereich fährt ein und aus, Symbole kommen und gehen. Und sie würde Hover und Tooltip der Leiste schlucken |
-| Ein leeres DBusMenu anbieten | Die Karte geht trotzdem auf: `fittedContentHeight` setzt den Innenabstand als Untergrenze, es erscheint ein leerer Kasten von etwa 232×20 px |
-| Bei `AboutToShow` einen Auffänger aufziehen | Er läge **über** der Karte und würde deren Zeilen schlucken. Nur die Leistenzeile abzudecken wäre denkbar — vorgemerkt, nicht gebaut, weil es daran hängt, wie Hyprland den Fokus-Griff löst |
+| An option in Omarchy/quickshell | There is none. `~/.config/omarchy/shell.json` only knows layout, `pinned` and `hidden` for the tray |
+| Change the three lines in `Tray.qml` | A package file, gone with the next `omarchy` update. |
+| Unregister and re-register the item | The icon flickers, the bar sees a dropped connection. Trades the bug for a worse one |
+| A permanent surface of our own over the icon | We don't reliably know where the icon is — the area slides in and out, icons come and go. And it would swallow the bar's hover and tooltip |
+| Offer an empty DBusMenu | The card opens anyway: `fittedContentHeight` sets the padding as a minimum, and an empty box of about 232×20 px appears |
+| Put up a catcher on `AboutToShow` | It would lie **over** the card and swallow its rows. Covering only the bar row is conceivable — noted, not built, because it depends on how Hyprland releases the focus grab |
 
-#### Das eigene Menüfenster (Linux/Wayland) — seit v0.6.1 der Rückweg
+#### Our own menu window (Linux/Wayland) — the fallback since v0.6.1
 
-Von v0.5.4 bis v0.6.0 war das die Vorgabe; jetzt steht es unter
-`AI_BRAIN_TRAY_MENUE=eigen`. Gelöscht ist es nicht: Es ist der Weg, der an
-diesem Klick alles kann, was gewünscht war — nur eben am **linken**. Wer es
-setzt, bekommt zum Preis des Schalters zwei Menüs zurück (unser Fenster links,
-das der Leiste rechts).
+From v0.5.4 to v0.6.0 this was the default; now it sits behind
+`AI_BRAIN_TRAY_MENUE=eigen`. It is not deleted: it is the approach that can do
+everything that was asked for on this click — just on the **left** one. Whoever
+sets it gets two menus back at the price of the switch (our window on the left,
+the bar's on the right).
 
-`ItemIsMenu` steht seit v0.5.4 auf `false`, der Linksklick kommt also als
-`Activate` an — und in dieser Betriebsart spannt der Tray dann **zwei** Arten
-von Flächen auf (`zwlr_layer_shell_v1`, Ebene `Overlay`):
+`ItemIsMenu` is `false` since v0.5.4, so the left click arrives as `Activate` —
+and in this mode the tray then puts up **two** kinds of surfaces
+(`zwlr_layer_shell_v1`, layer `Overlay`):
 
-| Fläche | Größe | Wozu |
+| Surface | Size | Purpose |
 |---|---|---|
-| **Auffänger**, je Ausgabe | ganzer Schirm, durchsichtig | fängt jeden Klick daneben |
-| **Kasten**, einmal | so groß wie das Menü | das Menü selbst |
+| **Catcher**, one per output | whole screen, transparent | catches every click elsewhere |
+| **Box**, once | as big as the menu | the menu itself |
 
-Der Auffänger liegt **über** der Leiste. Damit lösen sich alle drei Fälle von
-selbst, und zwar ohne einen Zustand „Menü offen", den zwei Programme gleich
-sehen müssten — die Fläche *ist* der Zustand:
+The catcher lies **over** the bar. That way all three cases resolve
+themselves, without a "menu open" state that two programs would have to see
+the same way — the surface *is* the state:
 
-1. Linksklick aufs Symbol → `Activate` → Menü auf.
-2. Zweiter Linksklick → trifft den Auffänger, nicht mehr das Symbol → zu.
-   Beim dritten Klick gibt es keine Fläche mehr, `Activate` kommt wieder an.
-3. Klick irgendwo daneben → derselbe Weg, auf jedem Schirm.
+1. Left click on the icon → `Activate` → menu opens.
+2. Second left click → hits the catcher, no longer the icon → closes.
+   On the third click there is no surface any more, `Activate` arrives again.
+3. Click anywhere else → the same path, on any screen.
 
-Gezeichnet wird in reinem Rust: `wayland-client` ohne `libwayland`,
-`fontdue` für die Buchstaben, kein GTK, kein `libxkbcommon`.
+Drawing is pure Rust: `wayland-client` without `libwayland`, `fontdue` for
+the glyphs, no GTK, no `libxkbcommon`.
 
-#### Es sieht aus wie Omarchys Menü, weil es dieselben Zahlen liest (v0.5.6)
+#### It looks like Omarchy's menu because it reads the same numbers (v0.5.6)
 
-Dieser Abschnitt gilt für das **eigene** Fenster, also für
-`AI_BRAIN_TRAY_MENUE=eigen`. In der Vorgabe seit v0.6.1 zeigt die Leiste ihre
-eigene Karte — die sieht aus wie Omarchys Menü, weil sie es *ist*.
+This section applies to **our own** window, i.e. `AI_BRAIN_TRAY_MENUE=eigen`.
+In the default since v0.6.1 the bar shows its own card — which looks like
+Omarchy's menu because it *is* Omarchy's menu.
 
-Bis v0.5.5 nahm das Fenster *ungefähr* die Farben des Themes und sonst eigene
-Masse. Seit v0.5.6 liest es die Zahlen, die Omarchys Tray-Menü selbst
-benutzt — abgelesen an `Ui/PopupCard.qml` und `plugins/bar/widgets/Tray.qml`:
+Up to v0.5.5 the window took *roughly* the theme's colours and otherwise its
+own sizes. Since v0.5.6 it reads the numbers Omarchy's tray menu itself uses —
+taken from `Ui/PopupCard.qml` and `plugins/bar/widgets/Tray.qml`:
 
-| Stelle | Woher |
+| Part | Source |
 |---|---|
-| Polster der Karte | `Style.space(8)` |
-| Rahmen | **Vordergrund bei 0.45**, Breite `max(1, space(2))` |
-| Radius | Hyprlands `decoration:rounding` — auf einer Vorgabe-Installation **0** |
-| Zeilenhöhe | `Style.space(30)` |
-| Hover | `[controls] hover-cursor-color` bei `hover-cursor-fill-alpha` (0.08), über die **ganze** Zeile, Radius `max(2, radius)` |
-| Trenner | 1 px, eingerückt `space(10)`, `popups.border` bei 0.45 |
-| Häkchen | Spalte `space(22)`, Zeichen U+F00C, Text ab `space(28)` |
-| Schrift | `Style.font.bodySmall` = `round(base-size × 0.917)`, Familie aus `fc-match monospace` |
-| Ausgegraut | die ganze Zeile auf 0.45 |
-| Abstand zur Leiste | `general:gaps_out / 2` (Omarchys `Style.gapsOut`) |
+| Card padding | `Style.space(8)` |
+| Border | **foreground at 0.45**, width `max(1, space(2))` |
+| Radius | Hyprland's `decoration:rounding` — **0** on a default install |
+| Row height | `Style.space(30)` |
+| Hover | `[controls] hover-cursor-color` at `hover-cursor-fill-alpha` (0.08), over the **whole** row, radius `max(2, radius)` |
+| Separator | 1 px, indented `space(10)`, `popups.border` at 0.45 |
+| Checkmark | column `space(22)`, glyph U+F00C, text from `space(28)` |
+| Font | `Style.font.bodySmall` = `round(base-size × 0.917)`, family from `fc-match monospace` |
+| Greyed out | the whole row at 0.45 |
+| Gap to the bar | `general:gaps_out / 2` (Omarchy's `Style.gapsOut`) |
 
-Gelesen wird **erst** `<theme>/shell.toml`, **dann**
-`~/.config/omarchy/shell.toml` darüber — dort schreibt
-`omarchy display text size` seine `[font] base-size`, und daran hängt die
-ganze Grössenrechnung (`space(px) = round(px × scale × base-size/12)`).
+It reads `<theme>/shell.toml` **first**, **then**
+`~/.config/omarchy/shell.toml` on top — that is where
+`omarchy display text size` writes its `[font] base-size`, and the whole size
+calculation depends on it (`space(px) = round(px × scale × base-size/12)`).
 
-Drei Dinge, die beim Nachbauen überraschen und in `tray/src/popup/farben.rs`
-begründet stehen:
+Three things that surprise when rebuilding it, explained in
+`tray/src/popup/farben.rs`:
 
-- Der Rahmen ist **nicht** `popups.border` (im Theme oft ein deckendes Blau).
-  Das Tray-Menü überschreibt ihn ausdrücklich mit dem Vordergrund bei 0.45.
-- `[spacing] popup-row-height` und `popup-padding` wirken **nicht**: Omarchys
-  Tray-Menü setzt beides als Literal und liest die Token nicht.
-- Eine überfahrene Zeile wechselt **nicht** die Textfarbe. Was den Zustand
-  zeigt, ist allein die Fläche darunter.
+- The border is **not** `popups.border` (often an opaque blue in the theme).
+  The tray menu explicitly overrides it with the foreground at 0.45.
+- `[spacing] popup-row-height` and `popup-padding` have **no** effect:
+  Omarchy's tray menu sets both as literals and does not read the tokens.
+- A hovered row does **not** change its text colour. Only the area underneath
+  shows the state.
 
-**Die Lage ist die von Omarchys Popup**, nicht die der Maus: mittig unter dem
-Symbol, direkt unter der Leiste, in die Leiste hinein geklemmt. Welche Fläche
-die Leiste ist, sagt `hyprctl layers` — genommen wird die oberste, die den
-Klick enthält und *dünn* ist (höchstens die halbe Ausgabe in einer Richtung).
-Ohne die Dünn-Regel gewinnt der bildschirmgrosse Hintergrund, und der Kasten
-landet unten am Rand; genau so ist es am 28.10.2026 gemessen worden.
+**The position is that of Omarchy's popup**, not of the mouse: centred under
+the icon, right below the bar, clamped into the bar. Which surface is the bar
+is told by `hyprctl layers` — the topmost one that contains the click and is
+*thin* (at most half the output in one direction) is taken. Without the thin
+rule the full-screen background wins, and the box ends up at the bottom edge;
+that is exactly what was measured on 28.10.2026.
 
-**Ein Themewechsel kommt von selbst mit.** Das Menü ist ein eigener Prozess,
-der bei jedem Klick neu startet und dabei das Theme liest — es gibt keinen
-Zustand, der veralten könnte, und deshalb auch keinen Wächter.
+**A theme change comes along by itself.** The menu is a separate process that
+starts fresh on every click and reads the theme then — there is no state that
+could go stale, and so no watcher either.
 
-Die eine bewusste Abweichung: Omarchys Karte ist **fest** `space(232)` breit
-und kürzt alles Längere mit „…". Hier ist 232 die *Mindest*breite — ein kurzes
-Menü sieht damit genauso aus, „Leitung aufräumen (Prozess läuft ohne
-Schalter)" bleibt aber lesbar.
+The one deliberate difference: Omarchy's card is a **fixed** `space(232)` wide
+and cuts anything longer with "…". Here 232 is the *minimum* width — a short
+menu looks the same, but "Clean up relay (process running without switch)"
+stays readable.
 
-Ohne Theme (jeder Rechner, der nicht Omarchy ist) gilt eine dunkle Vorgabe mit
-denselben Massen.
+Without a theme (any machine that is not Omarchy) a dark default with the same
+sizes applies.
 
 ```bash
-# Die Karte als Bild, ohne Compositor und ohne Leiste — dieselbe Rechnung,
-# dieselben Themefarben, dieselbe Schrift:
+# The card as an image, without a compositor and without a bar — same
+# calculation, same theme colours, same font:
 ai-brain-tray --menue-bild /tmp/menue.ppm < menue.json
 magick /tmp/menue.ppm /tmp/menue.png
 ```
 
-Das gibt es, weil „sieht es aus wie Omarchys Menü?" eine Frage an ein Bild
-ist — und auf einem Rechner ohne Screencopy oder ganz ohne
-Sitzung (CI) sonst niemand sie beantworten kann.
-`AI_BRAIN_TRAY_MENUE_SKALIERUNG` und `AI_BRAIN_TRAY_MENUE_HERVOR` stellen
-Skalierung und hervorgehobene Zeile ein.
+This exists because "does it look like Omarchy's menu?" is a question for an
+image — and on a machine without screencopy or without any session at all
+(CI) nobody could answer it otherwise.
+`AI_BRAIN_TRAY_MENUE_SKALIERUNG` and `AI_BRAIN_TRAY_MENUE_HERVOR` set the
+scale and the highlighted row.
 
-**Seit v0.6.1 wird beim Start nicht mehr nach layer-shell gesehen** — die
-Vorgabe braucht keins, und eine Messung, an der nichts hängt, ist eine Zeile,
-die veralten kann. Nur `eigen` braucht es; fehlt es dort, schaltet der
-Linksklick und das Programm schreibt den Grund ins Protokoll statt einen
-Klick, der nichts tut.
+**Since v0.6.1 there is no check for layer-shell at startup** — the default
+needs none, and a measurement nothing depends on is a line that can go stale.
+Only `eigen` needs it; if it is missing there, the left click switches and the
+program writes the reason to the log instead of a click that does nothing.
 
-`AI_BRAIN_TRAY_MENUE` legt die Bedienung von Hand fest:
+`AI_BRAIN_TRAY_MENUE` sets the behaviour by hand:
 
-| Wert | Linksklick | Rechtsklick |
+| Value | Left click | Right click |
 |---|---|---|
-| `schalter`, oder nichts | Live-Leitung an (30 min) / aus | **das** Menü, von der Leiste gezeigt |
-| `eigen` | unser Menüfenster auf und zu | Menü der Leiste — also zwei |
-| `leiste` | Menü der Leiste | Menü der Leiste |
+| `schalter`, or nothing | live relay on (30 min) / off | **the** menu, shown by the bar |
+| `eigen` | our menu window open and closed | the bar's menu — so two |
+| `leiste` | the bar's menu | the bar's menu |
 
-`AI_BRAIN_TRAY_MENUE_LAUT=1` schreibt jedes Wayland-Ereignis nach stderr.
+`AI_BRAIN_TRAY_MENUE_LAUT=1` writes every Wayland event to stderr.
 
-#### Omarchy: das Symbol anpinnen, sonst fährt der Bereich ein
+#### Omarchy: pin the icon, or the area slides in
 
-Omarchys Leiste hält den Tray-Bereich **nur offen, solange der Zeiger darauf
-steht** (`Tray.qml`: `onHoveredChanged: root.expanded = hovered`, ohne
-Ausnahme). Wer auf ein Symbol klickt und die Maus ins Menü bewegt, sieht den
-Bereich hinter sich einfahren — bei jedem Tray-Programm gleich, auch bei
-Omarchys eigenem Menü.
+Omarchy's bar keeps the tray area **open only while the pointer is on it**
+(`Tray.qml`: `onHoveredChanged: root.expanded = hovered`, no exceptions).
+Click an icon and move the mouse into the menu, and the area slides in behind
+you — the same for every tray program, Omarchy's own menu included.
 
-**Von unserer Seite ist daran nichts zu machen**, und diesmal ist der Satz
-belegt statt behauptet. Für die Karte der Leiste (Vorgabe seit v0.6.1) liegt
-es ohnehin ganz bei ihr. Und für unser eigenes Fenster
-(`AI_BRAIN_TRAY_MENUE=eigen`): Solange es offen ist, leitet Hyprland alle
-Zeigerereignisse auf unsere Fläche um — die Leiste sieht also keinen Hover
-mehr, ob wir sie überdecken oder nicht. Sie auszusparen würde ausserdem den
-Klick auf die Leiste als Weg zum Schliessen kosten.
+**Nothing can be done about it from our side**, and this time the statement is
+backed up rather than claimed. For the bar's card (the default since v0.6.1)
+it is entirely up to the bar anyway. And for our own window
+(`AI_BRAIN_TRAY_MENUE=eigen`): while it is open, Hyprland redirects all
+pointer events to our surface — so the bar sees no hover any more, whether we
+cover it or not. Leaving it uncovered would also cost the click on the bar as
+a way to close.
 
-Die Einstellung dafür hat Omarchy selbst: **Rechtsklick auf den kleinen Pfeil
-links neben den Tray-Symbolen** öffnet eine Liste aller Tray-Programme, jedes
-mit *Pin* und *Hide*. Ein angepinntes Symbol steht dauerhaft ausserhalb des
-einfahrenden Bereichs.
+Omarchy itself has the setting for it: **right click on the small arrow to the
+left of the tray icons** opens a list of all tray programs, each with *Pin*
+and *Hide*. A pinned icon stays permanently outside the sliding area.
 
-In der Datei sieht das danach so aus (`~/.config/omarchy/shell.json`, unter
+In the file it then looks like this (`~/.config/omarchy/shell.json`, under
 `bar.layout.right`):
 
 ```json
 { "id": "omarchy.tray", "pinned": ["ai-brain-tray"], "hidden": [] }
 ```
 
-`ai-brain-tray` ist die SNI-`Id` dieses Trays — dieselbe, die
-`busctl --user get-property … org.kde.StatusNotifierItem Id` ausgibt.
+`ai-brain-tray` is this tray's SNI `Id` — the same one that
+`busctl --user get-property … org.kde.StatusNotifierItem Id` prints.
 
-#### Was am laufenden Compositor gemessen wurde
+#### What was measured on the running compositor
 
-Hyprland 0.56.2, zwei Ausgaben, Skalierung 1.25 (28.10.2026):
+Hyprland 0.56.2, two outputs, scale 1.25 (28.10.2026):
 
-| `keyboard_interactivity` | Zeigerereignisse gehen an | Esc |
+| `keyboard_interactivity` | Pointer events go to | Esc |
 |---|---|---|
-| `none` überall | die Fläche **unter** dem Zeiger, flächenlokal | kommt nicht an |
-| `exclusive` auf dem Kasten | **immer an den Kasten**, kastenlokal (auch außerhalb) | kommt an |
-| `exclusive` auf den Auffängern | immer an den **ersten**, Koordinaten der ganzen Anordnung | kommt an |
+| `none` everywhere | the surface **under** the pointer, surface-local | does not arrive |
+| `exclusive` on the box | **always the box**, box-local (also outside) | arrives |
+| `exclusive` on the catchers | always the **first** one, coordinates of the whole layout | arrives |
 
-**Hyprland leitet den Zeiger auf jede Layer-Fläche um, deren
-`keyboard_interactivity` nicht `none` ist.** Daran sind drei Anläufe
-gescheitert: Mit `exclusive` auf den Auffängern erschien das Menü auf dem
-falschen Bildschirm. Deshalb: Auffänger `none`, Kasten `exclusive`. Die
-Umleitung ist dann kein Verlust, sondern ein zweiter Weg zum Schließen — ein
-Klick daneben kommt als Kastenereignis mit Koordinaten außerhalb an.
+**Hyprland redirects the pointer to every layer surface whose
+`keyboard_interactivity` is not `none`.** Three attempts failed on this: with
+`exclusive` on the catchers the menu appeared on the wrong screen. Hence:
+catchers `none`, box `exclusive`. The redirection is then not a loss but a
+second way to close — a click elsewhere arrives as a box event with
+coordinates outside it.
 
-Zwei weitere Punkte aus derselben Messung:
+Two more points from the same measurement:
 
-- **Die Eingabefläche muss ausdrücklich gesetzt werden.** Mit `wp_viewport`
-  ist der Puffer des Auffängers 1×1; der Compositor schneidet die
-  Eingabefläche darauf zu, und es kam kein einziges Zeigerereignis an.
-- **Die Mausstelle kommt nicht aus `wl_pointer.enter`.** Hyprland schickt es
-  erst, wenn der Zeiger sich bewegt — und beim Klick auf ein Tray-Symbol steht
-  er still. Gefragt wird deshalb Hyprlands Sockel (`cursorpos`, `j/monitors`);
-  wo es den nicht gibt, wird auf das `enter` gewartet und zuletzt die obere
-  rechte Ecke genommen.
+- **The input region must be set explicitly.** With `wp_viewport` the
+  catcher's buffer is 1×1; the compositor clips the input region to it, and
+  not a single pointer event arrived.
+- **The mouse position does not come from `wl_pointer.enter`.** Hyprland only
+  sends it once the pointer moves — and when you click a tray icon it stands
+  still. So Hyprland's socket is asked (`cursorpos`, `j/monitors`); where
+  there is none, it waits for the `enter` and finally takes the top right
+  corner.
 
-#### Die Konvention je Plattform
+#### The convention per platform
 
-Seit v0.6.1 ist sie auf allen drei Leisten **dieselbe**: links schalten,
-rechts das Menü. Das war vorher nicht so, und es war jedes Mal begründet —
-genau das ist der Punkt.
+Since v0.6.1 it is **the same** on all three bars: left switches, right opens
+the menu. It was not like that before, and each time there was a reason —
+which is exactly the point.
 
-| | Linksklick | Rechtsklick | Warum |
+| | Left click | Right click | Why |
 |---|---|---|---|
-| Linux | **Live-Leitung an/aus** | das Menü, von der Leiste gezeigt | Der einzige Klick, der bei uns ankommt, ist der linke; also schaltet er, und das Menü bleibt dort, wo es ohnehin aufgeht |
-| macOS | **Live-Leitung an/aus** | das Menü | **bewusste Abweichung.** Ein `NSStatusItem` mit Menü zeigt es üblicherweise bei jedem Klick; für Menüleisten-Extras gibt es keine zweite Gestik. Ein Tray, der sich je Leiste anders bedienen lässt, sind aber drei Trays — und das Menü bleibt über den Rechtsklick vollständig erreichbar, samt Zugehen |
-| Windows | **Live-Leitung an/aus** | das Menü | **jetzt die Norm.** Der Infobereich trennt Linksklick (Standardaktion) von Rechtsklick (Kontextmenü), und die Standardaktion dieses Trays ist das Schalten. Von v0.5.3 bis v0.6.0 wichen wir hier ab |
+| Linux | **live relay on/off** | the menu, shown by the bar | The only click that reaches us is the left one; so it switches, and the menu stays where it opens anyway |
+| macOS | **live relay on/off** | the menu | **deliberate deviation.** An `NSStatusItem` with a menu usually shows it on every click; menu bar extras have no second gesture. But a tray that works differently on each bar is three trays — and the menu stays fully reachable via right click, closing included |
+| Windows | **live relay on/off** | the menu | **now the norm.** The notification area separates left click (default action) from right click (context menu), and this tray's default action is switching. From v0.5.3 to v0.6.0 we deviated here |
 
-> Dass eine Begründung technisch richtig ist, heißt nicht, dass das Ergebnis
-> stimmt — und dass eine Rückfrage beantwortet wurde, heißt nicht, dass die
-> Antwort so gemeint war, wie wir sie gelesen haben. Beides hat diesen Klick je
-> eine Fassung gekostet. Und „auf unserer Seite nicht umgehbar" galt für den
-> Weg, den wir gegangen waren, nicht für die Aufgabe: Das Menü selbst zu
-> zeichnen stand die ganze Zeit offen.
+> A reason being technically right does not mean the result is right — and a
+> follow-up question being answered does not mean the answer was meant the way
+> we read it. Each of these cost this click one version. And "cannot be worked
+> around on our side" was true for the path we had taken, not for the task:
+> drawing the menu ourselves was an option the whole time.
 >
-> Die sechste Fassung hat eine eigene Lehre, und sie zeigt in die andere
-> Richtung: **Eine Bitte kann zwei Hälften haben, die sich ausschließen.**
-> „Links schalten" und „rechts unser Menü" waren einzeln beide machbar und
-> zusammen nicht, weil auf Omarchy nur ein Klick bei uns ankommt. Wer erst
-> baut und dann merkt, liefert die halbe Bitte und nennt es fertig. Deshalb
-> steht hier, was diese Fassung **nicht** kann, bevor jemand es sucht.
+> The sixth version has its own lesson, and it points the other way: **a
+> request can have two halves that exclude each other.** "Left switches" and
+> "right opens our menu" were each doable alone and not together, because on
+> Omarchy only one click reaches us. Building first and noticing later delivers
+> half the request and calls it done. That is why this says what this version
+> **cannot** do before anyone goes looking for it.
 
-Das Symbol wird **selbst gezeichnet** und nennt keinen Theme-Symbolnamen. Mit
-`network-*` aus dem Theme kam es auf einer dunklen Leiste als dunkel auf dunkel
-heraus. Ein Theme liefert eine Form, aber keine Zusage über den Kontrast.
-Gezeichnet wird deshalb mit beiden Kontrastkanten — weißer Saum nach innen,
-dunkle Kante nach außen —, und damit braucht es kein Theme-Wissen:
+The icon is **drawn by us** and names no theme icon. With `network-*` from the
+theme it came out dark on dark on a dark bar. A theme provides a shape, but no
+promise about contrast. So it is drawn with both contrast edges — white rim
+inside, dark edge outside — and needs no knowledge of the theme:
 
 | | |
 |---|---|
-| grau | nicht verbunden |
-| blau | verbunden, Leitung aus |
-| grün | Leitung läuft und überträgt |
-| gelb | unterwegs |
-| rot | gestört (aufgelegt, getrennt, Harness stumm) |
+| grey | not connected |
+| blue | connected, relay off |
+| green | relay running and transmitting |
+| yellow | on its way |
+| red | broken (hung up, disconnected, harness silent) |
 
-Gefüllt heißt Leitung an, hohl heißt aus.
+Filled means relay on, hollow means off.
 
-Den Harness sucht der Tray **neben sich selbst**, dann in `~/.local/bin`, dann
-im `PATH` (oder unter `AI_BRAIN_HARNESS`). Autostart startet ihn ohne die Shell
-des Nutzers, und dort fehlt `~/.local/bin` im `PATH` regelmäßig — er hing dann
-in der Leiste und fand sein eigenes Programm nicht.
+The tray looks for the harness **next to itself**, then in `~/.local/bin`,
+then in `PATH` (or at `AI_BRAIN_HARNESS`). Autostart launches it without the
+user's shell, and there `~/.local/bin` is regularly missing from `PATH` — it
+then sat in the bar and could not find its own program.
 
-#### Ein Programm, drei Leisten
+#### One program, three bars
 
-| | Leiste | Kiste | Autostart |
+| | Bar | Crate | Autostart |
 |---|---|---|---|
 | Linux | StatusNotifierItem (D-Bus) | `ksni` | `~/.config/autostart/*.desktop` |
 | macOS | NSStatusItem | `tray-icon` + `tao` | `~/Library/LaunchAgents` |
-| Windows | Shell_NotifyIcon | `tray-icon` + `tao` | Run-Key unter `HKCU` |
+| Windows | Shell_NotifyIcon | `tray-icon` + `tao` | Run key under `HKCU` |
 
-Bis zum 27.10.2026 gab es ihn nur für Linux, mit der Begründung: ksni spricht
-D-Bus, das gibt es dort nicht, ein Tray wäre ein **eigenes Programm**. Richtig
-war die Technik, falsch die Folgerung — ein eigenes Programm wäre eine zweite
-Bedienung, die auseinanderläuft. Jetzt ist nur das Anbinden an die Leiste je
-Plattform eigen; was angezeigt wird (`ansicht`), wie das Symbol aussieht
-(`symbol`), was ein Klick tut (`kern`) und wie der Harness gefunden wird
-(`harness`) ist geteilt und ohne Plattformbezug — also überall testbar.
+Until 27.10.2026 it existed only for Linux, with the reasoning: ksni speaks
+D-Bus, which does not exist there, so a tray would be a **separate program**.
+The technology was right, the conclusion wrong — a separate program would be a
+second interface that drifts apart. Now only the binding to the bar is
+platform-specific; what is shown (`ansicht`), what the icon looks like
+(`symbol`), what a click does (`kern`) and how the harness is found
+(`harness`) are shared and platform-free — so testable everywhere.
 
-Unter Windows **kein** Autostart-Ordner: Dort müsste eine `.lnk` liegen, und die
-schreibt man nicht ohne COM; eine `.cmd` an derselben Stelle würde bei jeder
-Anmeldung ein Konsolenfenster aufblitzen lassen. Der Run-Key unter `HKCU`
-braucht keine Administratorrechte und zeigt kein Fenster.
+On Windows **no** autostart folder: a `.lnk` would have to go there, and you
+don't write one without COM; a `.cmd` in the same place would flash a console
+window at every login. The run key under `HKCU` needs no admin rights and
+shows no window.
 
-#### Er kommt mit der Installation — aber nicht überall
+#### It comes with the install — but not everywhere
 
-`install.sh` (Linux, macOS) und `install.ps1` (Windows) bringen ihn mit, und
-zwar nur dort, wo er etwas anzeigen kann. Die Frage „gibt es hier eine Leiste"
-ist je Plattform eine andere:
+`install.sh` (Linux, macOS) and `install.ps1` (Windows) bring it along, but
+only where it can show something. The question "is there a bar here" is a
+different one per platform:
 
-- **Linux.** `DBUS_SESSION_BUS_ADDRESS` *und* ein
-  `org.kde.StatusNotifierWatcher` auf dem Sitzungsbus. Ohne Bus findet der Tray
-  niemanden; ohne Watcher startet er und bleibt **unsichtbar** — der
-  unangenehmere Fall, weil nichts darauf hinweist.
-- **macOS.** `launchctl managername` muss `Aqua` sagen, also eine
-  Fenster-Sitzung. Über SSH steht dort `Background` oder `StandardIO`.
-- **Windows.** `SESSIONNAME` darf nicht `Services` sein.
+- **Linux.** `DBUS_SESSION_BUS_ADDRESS` *and* an
+  `org.kde.StatusNotifierWatcher` on the session bus. Without a bus the tray
+  finds nobody; without a watcher it starts and stays **invisible** — the
+  nastier case, because nothing points to it.
+- **macOS.** `launchctl managername` must say `Aqua`, i.e. a window session.
+  Over SSH it says `Background` or `StandardIO`.
+- **Windows.** `SESSIONNAME` must not be `Services`.
 
-Die beiden letzten sind weniger genau als der Watcher: Sie sagen „hier ist eine
-Sitzung", nicht „hier nimmt etwas Symbole an". Mehr ist dort nicht zu holen —
-dafür ist der stille Fall, den der Watcher abfängt, dort auch nicht bekannt:
-Menüleiste und Infobereich sind Teil des Systems, nicht ein Programm, das
-fehlen kann. `ai-brain-tray --pruefen` beantwortet die Frage je Plattform mit
-dem Rückgabewert.
+The last two are less exact than the watcher: they say "there is a session
+here", not "something here accepts icons". Nothing more can be had there — in
+return, the silent case the watcher catches is not known there either: menu
+bar and notification area are part of the system, not a program that can be
+missing. `ai-brain-tray --pruefen` answers the question per platform with its
+exit code.
 
-- **Nie auf einem Rechner, an dem niemand sitzt** — etwa dem, auf dem AI Brain
-  selbst und die Agenten laufen. Er *kann* eine Desktop-Sitzung haben, die
-  Prüfung darüber fängt ihn also nicht ab; es braucht einen eigenen Riegel:
-  `touch ~/.config/ai-brain-cli/kein-tray`. **Nicht am Hostnamen** erkannt: der
-  lautet etwa auf jedem Omarchy-Rechner `omarchy`.
+- **Never on a machine nobody sits at** — such as the one AI Brain itself and
+  the agents run on. It *can* have a desktop session, so the check above does
+  not catch it; it needs its own lock:
+  `touch ~/.config/ai-brain-cli/kein-tray`. **Not detected by hostname**: on
+  every Omarchy machine, for example, that is `omarchy`.
 
-#### Unsigniert — und das wird angesagt
+#### Unsigned — and the installer says so
 
-Die Entscheidung: **jetzt ausliefern**, unsigniert. Die
-Signier- und Notarisierungsschritte stehen im Release-Workflow bereit und
-laufen, sobald die Zertifikate als Secrets hinterlegt sind; fehlen sie, werden
-sie übersprungen — ein Release, das ohne Zertifikat rot wird, hielte die
-Auslieferung für alle auf.
+The decision: **ship now**, unsigned. The signing and notarisation steps are
+ready in the release workflow and run as soon as the certificates are stored
+as secrets; if they are missing, they are skipped — a release that turns red
+without a certificate would hold up delivery for everyone.
 
-Die Installationsausgabe sagt es, statt es den Nutzer finden zu lassen:
+The install output says so instead of letting the user find out:
 
-- **macOS.** Per `curl` geholt startet der Tray **ohne** Rückfrage: curl setzt
-  kein `com.apple.quarantine`. Nur wenn die Datei das Merkmal doch trägt (im
-  Browser geholt, aus einem Archiv entpackt), blockt Gatekeeper — dann
-  `xattr -d com.apple.quarantine …` oder „Dennoch öffnen" in den
-  Systemeinstellungen. Genau dieser Unterschied gehört dazu, sonst sucht man
-  den Fehler an der falschen Stelle.
-- **Windows.** Das Skript entfernt die Herunterladen-Markierung schon
-  (`Unblock-File`), damit SmartScreen meist gar nicht erst fragt. Tut es es
-  doch: „Weitere Informationen" → „Trotzdem ausführen".
+- **macOS.** Fetched with `curl`, the tray starts **without** a prompt: curl
+  does not set `com.apple.quarantine`. Only if the file carries the attribute
+  after all (downloaded in a browser, unpacked from an archive) does Gatekeeper
+  block it — then `xattr -d com.apple.quarantine …` or "Open Anyway" in System
+  Settings. This exact difference belongs here, or you look for the error in
+  the wrong place.
+- **Windows.** The script already removes the downloaded-file mark
+  (`Unblock-File`), so SmartScreen usually does not ask at all. If it does:
+  "More info" → "Run anyway".
 
-Der Autostart wird **gefragt**, nicht gesetzt. Und gefragt wird über `/dev/tty`,
-nicht über die Standardeingabe: Das Skript läuft über `curl | sh`, dort ist die
-Standardeingabe die Leitung mit dem Skript darin — ein `read` würde das Skript
-anfressen. Gibt es kein Terminal (Cron, Bereitstellung, Container), wird nicht
-gefragt und nichts eingerichtet.
+Autostart is **asked**, not set. And the question goes through `/dev/tty`, not
+standard input: the script runs via `curl | sh`, where standard input is the
+pipe with the script in it — a `read` would eat into the script. If there is no
+terminal (cron, provisioning, container), nothing is asked and nothing is set
+up.
 
-| Variable | Wirkung |
+| Variable | Effect |
 |---|---|
-| `AI_BRAIN_TRAY=0` | nie anbieten |
-| `AI_BRAIN_TRAY=1` | anbieten, auch wenn die Erkennung daneben liegt |
+| `AI_BRAIN_TRAY=0` | never offer |
+| `AI_BRAIN_TRAY=1` | offer, even if detection gets it wrong |
 
-Auf der Instanz holt `php artisan companion:fetch` die Trays mit (Linux, beide
-macOS-Architekturen, Windows); ausgeliefert werden sie unter
-`/install/tray/<ziel>`, und `/install.json` nennt sie unter `tray` — getrennt
-von `available`, weil das PowerShell-Skript dort den ersten Windows-Eintrag
-nimmt und darin nichts liegen darf, was kein Harness ist.
+On the instance, `php artisan companion:fetch` fetches the trays as well
+(Linux, both macOS architectures, Windows); they are served under
+`/install/tray/<ziel>`, and `/install.json` lists them under `tray` — apart
+from `available`, because the PowerShell script takes the first Windows entry
+there, and nothing that is not a harness may be in it.
 
-## Der eigene Loop
+## The own loop
 
-Bis Oktober 2026 mietete der Harness fremde Schleifen: `claude` und `codex`. Das
-hiess, er konnte nur, was die können — und wer ihn benutzen wollte, musste erst
-die Befehlszeile eines Wettbewerbers installieren. Für OpenRouter, Ollama und
-alles OpenAI-kompatible gab es überhaupt keinen Weg.
+Until October 2026 the harness rented other people's loops: `claude` and
+`codex`. That meant it could only do what they can — and anyone who wanted to
+use it first had to install a competitor's command line. For OpenRouter,
+Ollama and anything OpenAI-compatible there was no way at all.
 
-Jetzt gibt es einen eigenen. Er ist **kein Ersatz** für `claude`: Kompaktierung,
-Unteragenten, Hooks und der Plan-Modus bleiben dort, und `--durchreichen` bleibt
-der Weg dahin. Der eigene Loop ist der Weg zu allem anderen.
+Now there is one of its own. It is **not a replacement** for `claude`:
+compaction, subagents, hooks and plan mode stay there, and `--durchreichen`
+stays the way to get there. The own loop is the way to everything else.
 
-### Zwei Formen, nicht eine pro Anbieter
+### Two shapes, not one per provider
 
-| Form | Weg | Deckt ab |
+| Shape | Endpoint | Covers |
 |---|---|---|
 | `openai` | `/v1/chat/completions` | OpenRouter, Ollama, vLLM, Groq, LM Studio … |
-| `anthropic` | `/v1/messages` | Anthropic mit API-Schlüssel |
+| `anthropic` | `/v1/messages` | Anthropic with an API key |
 
 ```bash
-ai-brain-harness schleife --eintragen ollama --form openai \
-  --basis http://127.0.0.1:11434/v1 --modell llama3.1:8b
+ai-brain-harness loop --register ollama --form openai \
+  --base http://127.0.0.1:11434/v1 --model llama3.1:8b
 
-ai-brain-harness schleife --eintragen openrouter --form openai \
-  --basis https://openrouter.ai/api/v1 --modell qwen/qwen3-235b-a22b \
-  --schluessel-variable OPENROUTER_API_KEY
+ai-brain-harness loop --register openrouter --form openai \
+  --base https://openrouter.ai/api/v1 --model qwen/qwen3-235b-a22b \
+  --key-variable OPENROUTER_API_KEY
 ```
 
-Der Schlüssel selbst steht **nicht** in der Ablage, nur der Name der
-Umgebungsvariable, aus der er kommt.
+The key itself is **not** stored, only the name of the environment variable it
+comes from.
 
-### Erst messen, dann laufen lassen
+### Measure first, then let it run
 
 ```bash
-ai-brain-harness schleife --messen            # alle Anbieter
-ai-brain-harness schleife --liste             # was eingetragen ist
+ai-brain-harness loop --measure            # all providers
+ai-brain-harness loop --list               # what is registered
 ```
 
-Die Messung ist kein Beiwerk, sondern der Kern. Drei Dinge lassen sich **nicht**
-aus Dokumentation ableiten, und jedes hat hier eine Stunde gekostet:
+The measurement is not an extra, it is the core. Three things **cannot** be
+derived from documentation, and each one cost an hour here:
 
-**Werkzeugfähigkeit gehört zum Modell, nicht zum Anbieter.** Auf demselben
-Ollama greift `llama3.1:8b` Werkzeuge und `qwen2.5:14b` zunächst nicht. Deshalb
-ist die Angabe dreiwertig: `ja`, `nein`, **ungemessen** — und ein neuer Eintrag
-ist ungemessen, nicht fähig.
+**Tool use belongs to the model, not the provider.** On the same Ollama,
+`llama3.1:8b` calls tools and `qwen2.5:14b` at first does not. So the value has
+three states: `ja` (yes), `nein` (no), **unmeasured** — and a new entry is
+unmeasured, not capable.
 
-**Eine Stichprobe von eins ist keine Messung.** Der erste Befund zu
-`qwen2.5:14b` lautete „kann nicht". Bei drei Proben kamen zwei richtige Griffe
-und einer als Text. Das Modell kann es, nur unzuverlässig — und das ist der
-Unterschied zwischen „anderes Modell nehmen" und „Adapter härten". Darum nimmt
-jede Messung mehrere Proben und nennt die Rate.
+**A sample of one is not a measurement.** The first finding on `qwen2.5:14b`
+was "can't". With three samples, two were proper calls and one came as text.
+The model can do it, just unreliably — and that is the difference between
+"take another model" and "harden the adapter". So every measurement takes
+several samples and reports the rate.
 
-**Das Kontextfenster des Servers ist nicht das des Modells.** `llama3.1:8b`
-kann 131072 Marken. Ollama wertet trotzdem nur 4096 aus, wenn
-`OLLAMA_CONTEXT_LENGTH` nicht gesetzt ist — und *meldet das nicht*. Über den
-OpenAI-kompatiblen Weg lässt sich das pro Anfrage auch nicht heben; geprüft sind
-`options.num_ctx` und ein Feld auf oberster Ebene, beide ohne Wirkung.
+**The server's context window is not the model's.** `llama3.1:8b` can handle
+131072 tokens. Ollama still only evaluates 4096 if `OLLAMA_CONTEXT_LENGTH` is
+not set — and *does not say so*. Over the OpenAI-compatible endpoint it cannot
+be raised per request either; `options.num_ctx` and a top-level field were
+both tried, neither had an effect.
 
-Im Betrieb sah das wie Modelldummheit aus: mit 188 angebotenen Werkzeugen griff
-das Modell etwas völlig Unverwandtes und reichte eine *Fehlermeldung* als
-Argumente durch. Es hatte den Katalog nur zur Hälfte gesehen. Deshalb misst
-`--messen` auch, wo der Server abschneidet, und der Loop hält davor an:
+In use it looked like a dumb model: offered 188 tools, the model called
+something entirely unrelated and passed an *error message* as arguments. It had
+only seen half the catalogue. So `--measure` also measures where the server
+cuts off, and the loop stops before that:
 
 ```
-Fehler: Der Werkzeugkatalog passt nicht in das gemessene Kontextfenster von
-'ollama': rund 42018 Marken bei 4096 Platz (183 Werkzeuge aus AI Brain, 5 von
-diesem Rechner).
+Error: The tool catalogue does not fit into the measured context window of
+'ollama': about 42018 tokens with room for 4096 (183 tools from AI Brain, 5 from
+this machine).
 
-Der Server wuerde den Rest stillschweigend abschneiden — das Modell saehe einen
-halben Katalog und griffe ins Leere.
+The server would silently cut off the rest — the model would see half a
+catalogue and reach into nothing.
 ```
 
-### Laufen
+### Running
 
 ```bash
-ai-brain-harness schleife "Wie lange laeuft dieser Rechner?"
-ai-brain-harness schleife --ohne-ai-brain "…"     # nur Rechnerwerkzeuge
-ai-brain-harness schleife --rechte steuernd "…"   # darf auch anfassen
-ai-brain-harness schleife --anbieter openrouter "…"
-ai-brain-harness schleife --ohne-werkzeuge "…"   # reines Gespraech
-ai-brain-harness schleife --still "…"            # nur die Antwort, keine Zwischenmeldungen
+ai-brain-harness loop "How long has this machine been up?"
+ai-brain-harness loop --no-ai-brain "…"     # only this machine's tools
+ai-brain-harness loop --rights control "…"  # may also change things
+ai-brain-harness loop --provider openrouter "…"
+ai-brain-harness loop --no-tools "…"        # plain conversation
+ai-brain-harness loop --quiet "…"           # only the answer, no progress lines
 ```
 
-Welcher Anbieter ohne `--anbieter` genommen wird, legt `--standard` fest:
+Which provider is used without `--provider` is set with `--default`:
 
 ```bash
-ai-brain-harness schleife --standard openrouter
+ai-brain-harness loop --default openrouter
 ```
 
-Die Werkzeuge kommen aus beiden Quellen: AI Brain über `tools/list`, dieser
-Rechner im selben Prozess. Die Rechte bleiben, wo sie waren — derselbe Riegel
-wie bei der Maske entscheidet, ob ein Lauf etwas ändern darf.
+The tools come from both sources: AI Brain via `tools/list`, this machine in
+the same process. The rights stay where they were — the same lock as in the
+chat screen decides whether a run may change anything.
 
-Zwei Härtungen arbeiten unsichtbar mit:
+Two hardenings work in the background:
 
-- **Erfundene Argumente werden verworfen.** `llama3.1:8b` schickte
-  `{"Laufzeit":"true"}` für ein Werkzeug mit *leerem* Schema. Durchgereicht
-  trifft so etwas serverseitige Prüfungen, und die Meldung sieht aus, als hätte
-  der Harness Unsinn gebaut. Verworfenes wird genannt, nicht geschluckt.
-- **Griffe im Textfeld werden eingesammelt.** Ollama klammert Werkzeuggriffe in
-  Marken und liest sie zurück; stolpert das Modell beim öffnenden Teil, landet
-  der fertige Griff unzerlegt im Text — erkennbar an einem durchgesickerten
-  `</tool_call>`. Das Modell hat seine Arbeit getan, die Form ist auf dem Weg
-  kaputtgegangen. Eingesammelt wird nur, was auf ein **angebotenes** Werkzeug
-  zeigt; sonst löste ein Modell, das über JSON spricht, echte Griffe aus.
+- **Made-up arguments are dropped.** `llama3.1:8b` sent `{"Laufzeit":"true"}`
+  for a tool with an *empty* schema. Passed on, something like that hits
+  server-side validation, and the message looks as if the harness had built
+  nonsense. What is dropped is named, not swallowed.
+- **Calls in the text field are collected.** Ollama wraps tool calls in tokens
+  and parses them back; if the model stumbles on the opening part, the finished
+  call ends up unparsed in the text — recognisable by a leaked
+  `</tool_call>`. The model did its job, the shape broke on the way. Only
+  calls that point to an **offered** tool are collected; otherwise a model
+  talking about JSON would trigger real calls.
 
-### Sitzungen
+### Sessions
 
 ```bash
-ai-brain-harness schleife --sitzungen
-ai-brain-harness schleife --fortsetzen 1792079880 "Und die Platte?"
+ai-brain-harness loop --sessions
+ai-brain-harness loop --continue 1792079880 "And the disk?"
 ```
 
-Gespeichert wird **auch bei einem Fehler**: ein Lauf, der am dritten Griff
-scheitert, hat zwei brauchbare Ergebnisse gesammelt. Was hier *nicht* passiert,
-ist Kürzen — wächst eine Sitzung über das Fenster, hält der Riegel oben an und
-sagt es. Stilles Kürzen ist genau der Fehler, der bei Ollamas Deckel so teuer
-war.
+The session is saved **even on an error**: a run that fails on the third call
+has collected two useful results. What does *not* happen here is trimming — if
+a session grows past the window, the lock above stops and says so. Silent
+trimming is exactly the mistake that was so expensive with Ollama's cap.
 
-## Verbrauch melden
+## Reporting usage
 
-Claude Code und Codex schreiben in ihre Protokolldateien, wie viele Token und
-wie viel Zeit eine Sitzung gekostet hat. Der Harness liest das, bildet je
-Sitzung eine Summe und meldet den **Endstand** an AI Brain — dort landet er
-neben dem Verbrauch der Channels, in derselben Auswertung.
+Claude Code and Codex write to their log files how many tokens and how much
+time a session took. The harness reads that, adds it up per session and
+reports the **final count** to AI Brain — where it sits next to the usage of
+the channels, in the same report.
 
-**Nur Zahlen.** Kein Gesprächsinhalt verlässt den Rechner: gelesen werden
-ausschliesslich `usage`-Objekte, Sitzungskennungen, Arbeitsverzeichnisse und
-Modellnamen.
+**Numbers only.** No conversation content leaves the machine: only `usage`
+objects, session IDs, working directories and model names are read.
 
 ```bash
-ai-brain-harness verbrauch zeigen      # was gemeldet würde
-ai-brain-harness verbrauch melden      # nachholend alles Offene
-ai-brain-harness verbrauch hook ein    # am Sitzungsende automatisch
-ai-brain-harness verbrauch aus         # auf diesem Rechner abschalten
+ai-brain-harness usage show          # what would be reported
+ai-brain-harness usage report        # catch up on everything still open
+ai-brain-harness usage hook ein      # automatically at the end of a session
+ai-brain-harness usage off           # switch off on this machine
 ```
 
-Zusätze: `--zeigen` (nur anzeigen statt melden), `--grenze <n>` (höchstens n
-Sitzungen je Lauf, Vorgabe 50), `--sitzung <id>` (nur diese eine), `--vom-hook`
-(Kennung aus der Hook-Eingabe auf stdin lesen), `--konto <name>` (nur nötig,
-wenn der Harness es nicht selbst aus `CLAUDE_CONFIG_DIR` sieht), `--still`.
+Extras: `--show` (only show instead of report), `--limit <n>` (at most n
+sessions per run, default 50), `--session <id>` (only this one), `--from-hook`
+(read the session ID from the hook input on stdin), `--account <name>` (only
+needed when the harness cannot see it itself from `CLAUDE_CONFIG_DIR`),
+`--quiet`.
 
-Erfasst wird **standardmässig**, abschaltbar je Rechner (hier) und je Person
-(in AI Brain). Beim ersten Lauf sagt der Harness einmal sichtbar, dass gemessen
-wird und wie man es abstellt.
+Usage is recorded **by default**, and can be switched off per machine (here)
+and per person (in AI Brain). On its first run the harness says once, visibly,
+that it measures and how to stop it.
 
-### Warum der Server die Differenz bildet, nicht der Harness
+### Why the server computes the difference, not the harness
 
-Eine Meldung trägt den Endstand einer Sitzung, nicht den Zuwachs eines Laufs —
-der Harness liest ja eine Datei und kennt nur Summen. Würde der Server
-addieren, zählte jede Nachmeldung die ganze Sitzung erneut, und nachgemeldet
-wird dauernd. Also differenziert **der Server** gegen den letzten Stand
-derselben Sitzung. Zweimal dasselbe melden ändert damit keine Summe.
+A report carries the final count of a session, not what one run added — the
+harness reads a file and only knows totals. If the server added them up, every
+late report would count the whole session again, and late reports happen all
+the time. So **the server** takes the difference against the last count of the
+same session. Reporting the same thing twice changes no total.
 
-Dass der Harness die Differenz nicht selbst bildet, ist Absicht: zwei Zähler
-laufen irgendwann auseinander, und nur der Server sieht alle Rechner.
+That the harness does not compute the difference itself is on purpose: two
+counters drift apart sooner or later, and only the server sees every machine.
 
-### Drei Dinge, die gemessen wurden und den Entwurf geändert haben
+### Three things that were measured and changed the design
 
-**Die Konten teilen sich ein Verzeichnis.** Unter
-`~/.local/state/imkr/accounts/claude/<konto>/` sind fast alle Einträge Symlinks
-auf `~/.claude` — `projects/` eingeschlossen. Ein Lauf „über alle
-Konfigurationen" läse jede Datei mehrfach; deshalb werden die Verzeichnisse
-über ihren aufgelösten Pfad entdoppelt. Aus demselben Grund steht in einem
-Transcript **kein Konto**: es ist aus der Datei nicht ableitbar.
+**The accounts share a directory.** Under
+`~/.local/state/imkr/accounts/claude/<account>/` almost every entry is a symlink
+to `~/.claude` — `projects/` included. A run "over all configurations" would
+read every file several times; so the directories are deduplicated by their
+resolved path. For the same reason a transcript has **no account** in it: it
+cannot be derived from the file.
 
-Nur der `SessionEnd`-Hook läuft innerhalb des Gesprächs und kennt
-`CLAUDE_CONFIG_DIR` — er ist damit die einzige Quelle für das Konto.
-Nachgeholte Sitzungen bleiben ohne, sichtbar leer statt geraten.
+Only the `SessionEnd` hook runs inside the conversation and knows
+`CLAUDE_CONFIG_DIR` — so it is the only source for the account. Sessions
+reported later stay without one, visibly empty instead of guessed.
 
-**Codex nennt seinen Verbrauch anders.** `turn.completed` gibt es nicht (0 von
-20 Dateien); der Satz heisst `token_usage_record`. Und dort enthält
-`input_tokens` die gecachten **mit** — anders als bei Claude. Ohne das
-Herausrechnen zählte der Cache doppelt.
+**Codex names its usage differently.** There is no `turn.completed` (0 of 20
+files); the record is called `token_usage_record`. And there `input_tokens`
+**includes** the cached ones — unlike Claude. Without taking them out, the
+cache would be counted twice.
 
-**Die Transcripts nennen keine Kosten**, weder bei Claude noch bei Codex. Über
-eine vollständige Sitzung mit 4280 `usage`-Objekten geprüft: kein `costUSD`,
-kein `total_cost_usd`. In `stats-cache.json` gibt es ein `costUSD`, das steht
-auf einem Abo aber für jedes Modell auf `0` — und eine 0 läse sich als „hat
-nichts gekostet" statt als „unbekannt".
+**The transcripts state no costs**, neither Claude's nor Codex's. Checked
+across a complete session with 4280 `usage` objects: no `costUSD`, no
+`total_cost_usd`. `stats-cache.json` has a `costUSD`, but on a subscription it
+is `0` for every model — and a 0 would read as "cost nothing" instead of
+"unknown".
 
-Dafür kommt die **Zeit**: Claude schreibt die Zugdauer in eigene Sätze
-(`subtype=turn_duration`), in einer Sitzung 104 Stück mit zusammen 10,1
-Stunden. Auf einem Abo ist das ohnehin die aussagekräftigere Zahl.
+What you do get is **time**: Claude writes the turn duration into records of
+its own (`subtype=turn_duration`), 104 of them in one session, 10.1 hours in
+total. On a subscription that is the more telling number anyway.
 
-### Der Hook steht neben den anderen
+### The hook sits next to the others
 
-`verbrauch hook ein` hängt sich an `SessionEnd` **zusätzlich** ein; vorhandene
-Einträge bleiben stehen (auf dieser Maschine etwa imkrs Zustandsmeldung). Vor
-dem Schreiben wird die Datei gesichert. Entfernt wird nur der eigene Eintrag,
-erkannt an seiner Marke — nicht an seiner Position.
+`usage hook ein` hooks into `SessionEnd` **in addition**; existing entries stay
+(on this machine, for example, imkr's state report). The file is backed up
+before writing. Only its own entry is removed, recognized by its marker — not
+by its position.
 
-Eingerichtet wird er **ausdrücklich**, nicht still über `sync`: ein Hook läuft
-bei jedem Sitzungsende mit, und so etwas gehört nicht nebenbei installiert.
+It is set up **explicitly**, not silently through `sync`: a hook runs at the
+end of every session, and something like that should not be installed in
+passing.
 
-Der Hook liest **nur die Datei der endenden Sitzung** (Claude benennt sie nach
-der Sitzung, Codex nennt sie im Namen). Früher las er bei jedem Sitzungsende
-alle Protokolle des Rechners — auf dem Agenten-Rechner 5,9 GB — und wurde von
-Claude abgebrochen („Hook cancelled"), bevor er etwas gemeldet hatte.
+The hook reads **only the file of the session that is ending** (Claude names
+it after the session, Codex has it in the name). It used to read all logs of
+the machine at every session end — 5.9 GB on the agent machine — and Claude
+cancelled it ("Hook cancelled") before it had reported anything.
 
-### Was imkr dazugibt: Agent, Auftraggeber, Keeper, Kontowechsel
+### What imkr adds: agent, requester, keeper, account switch
 
-Läuft die Sitzung in imkr, schreibt imkr nach
-`~/.local/state/imkr/agent-sessions/<kennung>.json`, in welcher imkr-Sitzung sie
-lief, wer die gestartet hat, ob sie ein Keeper ist und **unter welchem Konto von
-wann bis wann** — auch über einen Kontowechsel im selben Gespräch
-(`Ctrl+B s c`). Die Meldung trägt dann `agent`, `auftraggeber`, `keeper`,
-`aktiv_ab` und `abschnitte`: je Konto der Endstand der Zählungen, die in seine
-Zeit fallen. Ein Protokoll nennt kein Konto, deshalb diese Aufteilung über die
-Zeitstempel. Die Summe oben ist die der Abschnitte, ein einzelnes `konto` fällt
-dann weg. Ohne imkr-Datei bleibt alles wie zuvor.
+When the session runs in imkr, imkr writes to
+`~/.local/state/imkr/agent-sessions/<id>.json` which imkr session it ran in,
+who started it, whether it is a keeper and **under which account from when to
+when** — even across an account switch in the same conversation
+(`Ctrl+B s c`). The report then carries `agent`, `auftraggeber`, `keeper`,
+`aktiv_ab` and `abschnitte`: per account, the final count of what falls into
+its time. A log names no account, hence this split by timestamps. The total at
+the top is the sum of the sections, and a single `konto` is then left out.
+Without an imkr file everything stays as before.
 
-## Den Browser zeigen lassen
+## Letting the browser show
 
-Ein Agent auf einem anderen Rechner startet seinen Browser **dort** — also
-ohne Bildschirm. Zum Prüfen und Testen genügt das. Soll der Mensch aber zusehen,
-sich einloggen oder ein Captcha lösen, muss es der Browser des Rechners sein,
-**an dem er gerade sitzt**.
+An agent on another machine starts its browser **there** — that is, without a
+screen. That is enough for checking and testing. But if the human is to watch,
+log in or solve a captcha, it has to be the browser of the machine **they are
+sitting at right now**.
 
 ```bash
-ai-brain-harness tunnel start           # findet den Rechner des Menschen selbst
-ai-brain-harness tunnel start --von workstation
+ai-brain-harness tunnel start           # finds the human's machine by itself
+ai-brain-harness tunnel start --from workstation
 ai-brain-harness tunnel status
 ai-brain-harness tunnel stop
 ```
 
-Zusätze: `--port <n>` (Vorgabe 9222, je Port ein eigener Browser),
-`--nach <host>` (unter welchem Namen der Rechner des Menschen diesen hier
-erreicht — Vorgabe ist der eigene Hostname) und `--hier` (nicht über den
-Rechner des Menschen gehen, sondern lokal ausführen; das setzt der Fernaufruf
-selbst).
+Extras: `--port <n>` (default 9222, one browser per port), `--to <host>` (the
+name under which the human's machine reaches this one — default is our own
+hostname) and `--here` (do not go through the human's machine, run locally;
+the remote call sets this itself).
 
-Am Bildschirm selbst gestartet (auch über das MCP-Werkzeug `tunnel-start`)
-braucht der Tunnel den Rechner der Agenten: `--nach <host>`, sonst
-`AI_BRAIN_TUNNEL_NACH`, sonst die erste Zeile von
-`~/.config/ai-brain-cli/tunnel-nach`. Ohne eines davon bricht er mit einem
-Hinweis ab.
+Started at the screen itself (also through the MCP tool `tunnel-start`), the
+tunnel needs the agents' machine: `--to <host>`, otherwise
+`AI_BRAIN_TUNNEL_NACH`, otherwise the first line of
+`~/.config/ai-brain-cli/tunnel-nach`. Without any of these it stops with a
+hint.
 
-Danach zeigt `127.0.0.1:9222` hier auf jenen Browser:
-`agent-browser --cdp 9222`, oder die `-tunnel`-MCPs.
+After that, `127.0.0.1:9222` here points at that browser:
+`agent-browser --cdp 9222`, or the `-tunnel` MCPs.
 
-Gewachsen aus einem Shell-Skript `agent-tunnel`. Im
-Harness, damit `install.sh` es überall mitbringt und es **ohne chezmoi und ohne
-imkr** funktioniert — imkr wird benutzt, wenn es da ist.
+Grown out of a shell script, `agent-tunnel`. In the harness so that
+`install.sh` brings it everywhere and it works **without chezmoi and without
+imkr** — imkr is used when it is there.
 
-### Auch als Werkzeug, nicht nur als Befehl
+### A tool too, not only a command
 
-Am `ai-brain`-MCP-Server stehen `tunnel-start`, `tunnel-status` und
-`tunnel-stop`. Damit genügt „öffne den Tunnel" — jeder Agent kann es rufen,
-ohne die Befehlszeile zu kennen.
+The `ai-brain` MCP server offers `tunnel-start`, `tunnel-status` and
+`tunnel-stop`. So "open the tunnel" is enough — any agent can call it without
+knowing the command line.
 
-**Warum im Proxy und nicht bei den Rechnerwerkzeugen.** `rechner-mcp` bekommt
-nur die Maske; eine gewöhnliche Claude-Code-Sitzung sieht ausschliesslich den
-`ai-brain`-Server. Und der Riegel von `rechner.rs` passt hier nicht: er trennt
-lesen von ändern, aber den eigenen Browser auf dem eigenen Rechner zu öffnen ist
-keine Rechteerhöhung — es ist genau das, was der Mensch gerade verlangt.
+**Why in the proxy and not with the machine tools.** `rechner-mcp` only gets
+the chat screen; an ordinary Claude Code session sees only the `ai-brain`
+server. And the lock in `rechner.rs` does not fit here: it separates reading
+from changing, but opening your own browser on your own machine is no raise in
+rights — it is exactly what the human is asking for.
 
-Zwei Feinheiten, die dabei zählen:
+Two details that matter here:
 
-- Die drei Werkzeuge werden **vor** dem Token-Abruf bedient. Der Tunnel hat mit
-  AI Brain nichts zu tun; ihn von einer erreichbaren Instanz abhängig zu machen
-  wäre eine Kopplung ohne Gegenwert.
-- Scheitert das Anreichern der Werkzeugliste — unerwartete Antwortform, kaputtes
-  JSON —, geht die Antwort der Instanz **unverändert** durch. Eine Werkzeugliste
-  halb zu ersetzen wäre schlimmer als eine ohne unsere drei.
+- The three tools are served **before** the token is fetched. The tunnel has
+  nothing to do with AI Brain; making it depend on a reachable instance would
+  be a coupling with no benefit.
+- If enriching the tool list fails — an unexpected response shape, broken
+  JSON —, the instance's answer goes through **unchanged**. Replacing half a
+  tool list would be worse than one without our three.
 
-Im MCP-Modus ist stdout der JSON-RPC-Kanal. Deshalb geben die Tunnel-Funktionen
-ihren Bericht **zurück**, statt ihn zu drucken; nur die Befehlszeile druckt, und
-die einzige Zwischenmeldung geht nach stderr.
+In MCP mode stdout is the JSON-RPC channel. So the tunnel functions
+**return** their report instead of printing it; only the command line prints,
+and the one progress message goes to stderr.
 
-### `stop` erwischt auch Tunnel ohne Merker
+### `stop` also catches tunnels without a marker
 
-Ein Tunnel, den das alte Shell-Skript gestartet hat, führt keinen Merker — `stop`
-meldete dort „lief nicht", während der Port weiter belegt war und für alle
-anderen blockiert blieb. Jetzt sucht `stop` zusätzlich die Läufe zum Port und
-beendet sie.
+A tunnel started by the old shell script keeps no marker — `stop` used to say
+"was not running" while the port stayed taken and blocked for everyone else.
+Now `stop` also looks for the processes on the port and ends them.
 
-Gesucht wird eng: nur Prozesse, die diesen Port in der Befehlszeile tragen, und
-nur die beiden Formen, die ein Tunnel hat (`remote-debugging-port=<n>` und
-`<n>:127.0.0.1:<n>`). Ein weiteres Muster fände den eigenen Aufruf mit.
+The search is narrow: only processes that carry this port in their command
+line, and only the two forms a tunnel has (`remote-debugging-port=<n>` and
+`<n>:127.0.0.1:<n>`). Any further pattern would also match the search's own
+call.
 
-### Wie der Rechner des Menschen gefunden wird
+### How the human's machine is found
 
-In dieser Reihenfolge, und nur so:
+In this order, and only this way:
 
-1. `--von` — was der Mensch sagt, gilt.
-2. `imkr operator` — weiss es, wenn er in imkr arbeitet. **Optional:** fehlt
-   imkr, geht es weiter statt zu scheitern.
-3. `SSH_CONNECTION` — der Rechner, über den er gerade hier ist; die IP wird
-   über `~/.ssh/config` zum Namen aufgelöst, damit Nutzer, Schlüssel und Port
-   stimmen.
+1. `--from` — what the human says counts.
+2. `imkr operator` — knows it when they work in imkr. **Optional:** if imkr is
+   missing, it moves on instead of failing.
+3. `SSH_CONNECTION` — the machine they are here from right now; the IP is
+   resolved to a name through `~/.ssh/config`, so that user, key and port are
+   right.
 
-Findet sich nichts, wird **nicht geraten**: ein falscher Rechner startet einen
-Browser vor einem leeren Stuhl, und der Agent wartet auf etwas, das niemand
-sieht. Dann fragt der Befehl nach `--von`.
+If nothing is found, there is **no guessing**: a wrong machine starts a
+browser in front of an empty chair, and the agent waits for something nobody
+sees. Then the command asks for `--from`.
 
-### Zwei Riegel, die aus dem Betrieb kommen
+### Two locks that come from practice
 
-**Nie das Hauptprofil.** Der Fernsteuerungs-Port gibt volle Kontrolle über den
-Browser, der ihn öffnet — jede Seite, jedes Cookie, jede angemeldete Sitzung.
-Deshalb ein eigenes Profil unter `~/.cache/agent-chrome`, und je Port ein
-eigenes: zwei Tunnel sind zwei Browser.
+**Never the main profile.** The remote debugging port gives full control over
+the browser that opens it — every page, every cookie, every logged-in session.
+So a profile of its own under `~/.cache/agent-chrome`, and one per port: two
+tunnels are two browsers.
 
-**Ein fremder Browser auf dem Port ist kein Geschenk.** Antwortet dort etwas,
-das nicht von diesem Befehl stammt, bricht `start` ab. Sonst reichte der Tunnel
-den Browser einer anderen Sitzung durch, und der Agent dahinter steuerte fremde
-Tabs. Auf einem Rechner mit parallelen Sitzungen ist das der Normalfall, nicht
-die Ausnahme — am 16.10.2026 lag auf Port 9333 genau so einer.
+**Someone else's browser on the port is no gift.** If something answers there
+that did not come from this command, `start` stops. Otherwise the tunnel would
+pass through the browser of another session, and the agent behind it would
+drive someone else's tabs. On a machine with parallel sessions that is the
+normal case, not the exception — on 16.10.2026 exactly such a browser sat on
+port 9333.
 
-### Unterschied zum Skript
+### Difference from the script
 
-`agent-tunnel` hält am Bildschirm Browser und Tunnel im Vordergrund, Ctrl+C
-beendet beides. Hier läuft immer **abgekoppelt**, und `tunnel stop` räumt auf:
-dieser Befehl wird von einem Agenten gerufen, der keine Taste drücken kann und
-auf eine Antwort wartet. Ein Vordergrundprozess wäre dort ein hängender Aufruf.
+At the screen, `agent-tunnel` keeps browser and tunnel in the foreground,
+Ctrl+C ends both. Here it always runs **detached**, and `tunnel stop` cleans
+up: this command is called by an agent that cannot press a key and is waiting
+for an answer. A foreground process would be a hanging call there.
 
-### Wenn die Gegenseite alt ist
+### When the other side is old
 
-Läuft auf dem Rechner des Menschen ein Harness ohne `tunnel`, sagt der Befehl
-das — und zwar als Zustand **jener** Maschine:
+If the harness on the human's machine has no `tunnel`, the command says so —
+as the state of **that** machine:
 
 ```
-Fehler: Auf my-laptop laeuft ein Harness, der 'tunnel' noch nicht kennt.
-Dort aktualisieren: curl -fsSL <instanz>/install.sh | sh
+Error: my-laptop runs a harness that does not know 'tunnel' yet.
+Update it there: curl -fsSL <instance>/install.sh | sh
 ```
 
-Das ist mit Absicht so deutlich. Vorher wurde die Ausgabe des Fernaufrufs
-durchgereicht, und dessen „Unbekannter Befehl: tunnel" erschien **hier** — als
-hätte der Befehl auf diesem Rechner nicht existiert. Eine halbe Stunde
-Fehlersuche am falschen Ende, bis eine Marke im Code bewies, dass er läuft.
+It is this blunt on purpose. Before, the output of the remote call was passed
+through, and its "Unknown command: tunnel" showed up **here** — as if the
+command did not exist on this machine. Half an hour of debugging at the wrong
+end, until a marker in the code proved that it runs.
 
-## Für imkr: Nachrichten und Meldungen
+## For imkr: messages and notices
 
-Zwei Befehle, die nicht für Menschen gedacht sind, sondern für imkr auf demselben
-Rechner. imkr hält keine Anmeldung bei AI Brain — die hält dieser Harness. Beide
-Antworten mit `--json` sind **Maschinenverträge**: imkr zerlegt sie, also werden sie
-unverändert durchgereicht und nicht hier neu zusammengesetzt.
+Two commands not meant for humans but for imkr on the same machine. imkr holds
+no login to AI Brain — this harness does. Both answers with `--json` are
+**machine contracts**: imkr parses them, so they are passed through unchanged
+and not rebuilt here.
 
-### `nachricht` — zwischen den imkrs verschiedener Personen
+### `message` — between the imkrs of different people
 
 ```bash
-ai-brain-harness nachricht kontakte [--json]          # wen dieser Rechner erreicht
-ai-brain-harness nachricht senden <person> <text> [--von A] [--ziel S/P]
-ai-brain-harness nachricht abholen [--json]           # was für diesen Rechner anliegt
-ai-brain-harness nachricht bestaetigen <nummer>       # eingereiht, kommt nicht wieder
+ai-brain-harness message contacts [--json]          # whom this machine reaches
+ai-brain-harness message send <person> <text> [--from A] [--to S/P]
+ai-brain-harness message fetch [--json]             # what is waiting for this machine
+ai-brain-harness message confirm <number>           # queued, will not come again
 ```
 
-`abholen --json` antwortet
+`fetch --json` answers
 `{"nachrichten":[{"id","von_person","von","ziel","text","angelegt","abholungen"}]}`.
 
-### `meldung` — imkr-Ereignisse im gemeinsamen Posteingang
+### `notice` — imkr events in the shared inbox
 
-Wartet ein Agent auf eine Antwort, ist er fertig, abgebrochen, ist sein Konto
-erschöpft oder hat ein Kontakt geschrieben, legt imkr das in den Posteingang von
-AI Brain — **zusätzlich** zu Klingel und ntfy, nicht statt. Eine Klingel vergeht,
-eine Zeile im Posteingang bleibt stehen, bis jemand sie abhakt.
+When an agent waits for an answer, is done, has failed, its account is used up
+or a contact has written, imkr puts that into AI Brain's inbox — **in
+addition** to the bell and ntfy, not instead. A bell passes; a line in the
+inbox stays until someone ticks it off.
 
 ```bash
-ai-brain-harness meldung senden --art <blocked|done|failed|account|message> \
-    --rechner <name> --sitzung <name> --pane <nummer> \
-    [--fenster <nummer>] [--agent <name>] [--link <url>] <titel…>
-    # Der Begleittext (woran der Agent arbeitet, seine Frage, der Fehler) kommt
-    # auf stdin; leer ist erlaubt, über 8 KB wird gekürzt.
+ai-brain-harness notice send --kind <blocked|done|failed|account|message> \
+    --machine <name> --session <name> --pane <number> \
+    [--window <number>] [--agent <name>] [--link <url>] <title…>
+    # The accompanying text (what the agent is working on, its question, the
+    # error) comes on stdin; empty is allowed, over 8 KB is cut.
 
-ai-brain-harness meldung gelesen [--json]      # was im Posteingang abgehakt wurde
-ai-brain-harness meldung bestaetigen <nummer>  # imkr hat das ✦ genommen
+ai-brain-harness notice read [--json]          # what was ticked off in the inbox
+ai-brain-harness notice confirm <number>       # imkr has taken the ✦
 ```
 
-`gelesen --json` antwortet
+`read --json` answers
 `{"gelesen":[{"id","sitzung","pane","art","rechner","abholungen"}]}`.
 
-**Der Titel steht am Schluss.** Alles, was keine Flagge und kein Flaggenwert ist,
-gehört zum Titel — eine Flagge dahinter würde von ihm verschluckt.
+**The title comes last.** Everything that is not a flag or a flag value
+belongs to the title — a flag after it would be swallowed by it.
 
-**Warum es einen Rückweg gibt.** imkr führt sein eigenes ✦ („da war was, du hast es
-noch nicht gesehen"). Wer die Zeile im Posteingang abhakt, hat sie gesehen; ein ✦,
-das danach im Terminal stehen bleibt, wäre eine zweite Wahrheit. imkr fragt deshalb
-alle 30 Sekunden `gelesen`, nimmt das ✦ und bestätigt erst dann.
+**Why there is a way back.** imkr keeps its own ✦ ("something happened, you
+have not seen it yet"). Whoever ticks off the line in the inbox has seen it; a
+✦ that stays in the terminal after that would be a second truth. So imkr asks
+`read` every 30 seconds, takes the ✦ and only then confirms.
 
-**Mindestens einmal, nicht genau einmal.** Eine Zeile kommt wieder, solange sie nicht
-bestätigt ist. Dasselbe ✦ zweimal wegzunehmen kostet nichts, es einmal stehen zu
-lassen schon. Dieselbe Mechanik wie bei `nachricht`.
+**At least once, not exactly once.** A line comes again as long as it is not
+confirmed. Taking the same ✦ away twice costs nothing; leaving it there once
+does. The same mechanism as with `message`.
 
-Auf der Instanz hängen daran die Werkzeuge `report-imkr-event-tool`,
-`fetch-imkr-read-tool` und `confirm-imkr-read-tool`, die Tabelle `imkr_meldungen` und
-die Posteingangs-Art `imkr`. Abgehaktes und Bestätigtes räumt AI Brain nach 30 Tagen
-weg, Ungelesenes bleibt.
+On the instance this rests on the tools `report-imkr-event-tool`,
+`fetch-imkr-read-tool` and `confirm-imkr-read-tool`, the table
+`imkr_meldungen` and the inbox kind `imkr`. AI Brain clears what was ticked off
+and confirmed after 30 days; unread lines stay.
 
-## Weitere Befehle
+## More commands
 
 ```bash
-ai-brain-harness status            # Hängt dieser Rechner? — echt geprüft
-ai-brain-harness status --json     # Dasselbe für Anzeigen (imkr-Sidebar, Leisten)
-ai-brain-harness configure         # Trägt den MCP-Server nachträglich ein (Claude + Codex)
-ai-brain-harness disconnect        # Entfernt die lokale Verbindung
-ai-brain-harness mcp               # Läuft als MCP-Server (startet Claude Code selbst)
+ai-brain-harness status            # Is this machine stuck? — checked for real
+ai-brain-harness status --json     # The same for displays (imkr sidebar, bars)
+ai-brain-harness configure         # Registers the MCP server later (Claude + Codex)
+ai-brain-harness disconnect        # Removes the local connection
+ai-brain-harness mcp               # Runs as an MCP server (Claude Code starts it itself)
 ```
 
-### `status` — eine Antwort statt vier Befehle
+The German command and flag names of earlier versions keep working (`ai-brain-harness einrichten`, `leitung an`, …).
+
+### `status` — one answer instead of four commands
 
 ```
-Instanz       : AI Brain (https://brain.example.com)
-Gerät         : my-laptop (linux x86_64)
-Zugerechnet an: Alice
-MCP-Endpunkt  : https://brain.example.com/mcp/brain
-Erreichbar    : ja
-Leitung       : an automatisch — verbunden
-Tunnel        : aus (Port 9222)
-Taktgeber     : active
-Läufe         : 1 laufen, 0 warten
+Instance      : AI Brain (https://brain.example.com)
+Device        : my-laptop (linux x86_64)
+Owner         : Alice
+MCP endpoint  : https://brain.example.com/mcp/brain
+Reachable     : yes
+Relay         : on automatically — connected
+Tunnel        : off (port 9222)
+Scheduler     : active
+Runs          : 1 running, 0 waiting
 ```
 
-**`Erreichbar` ist echt gemessen**, nicht abgelesen: ein kurzer angemeldeter
-Aufruf (`GET /api/v1/geraete/ich`) mit **drei Sekunden** Frist. Bis zum
-29.10.2026 zeigte `status` nur die hinterlegte Verbindung — ein Rechner, dessen
-Zugang längst entzogen war, las sich dort wie ein verbundener.
+**`Reachable` is really measured**, not read from a file: a short logged-in
+call (`GET /api/v1/geraete/ich`) with a **three-second** timeout. Until
+29.10.2026 `status` only showed the stored connection — a machine whose access
+had long been revoked looked like a connected one there.
 
-`--json` liefert dieselbe Messung für Programme:
+`--json` gives the same measurement to programs:
 
 ```json
 {
@@ -1886,103 +1865,105 @@ Zugang längst entzogen war, las sich dort wie ein verbundener.
 }
 ```
 
-`grund` ist eines von **drei Wörtern** — `ok`, `abgemeldet`, `nicht erreichbar`.
-Darauf darf eine Anzeige vergleichen; der Satz daneben in `meldung` ist für
-Menschen und wird umformuliert.
+`grund` is one of **three words** — `ok`, `abgemeldet` (logged out),
+`nicht erreichbar` (unreachable). A display may compare against them; the
+sentence next to it in `meldung` is for humans and gets reworded.
 
-| `grund` | Was es heißt | Was zu tun ist |
+| `grund` | What it means | What to do |
 |---|---|---|
-| `ok` | Die Instanz hat auf einen angemeldeten Aufruf geantwortet | nichts |
-| `abgemeldet` | Kein Zugang hinterlegt, oder die Instanz weist ihn ab (401/403) | `ai-brain-harness connect <domain>` |
-| `nicht erreichbar` | Kein Netz, Zeitüberschreitung, Proxy, Neustart | warten |
+| `ok` | The instance answered a logged-in call | nothing |
+| `abgemeldet` | No access stored, or the instance rejects it (401/403) | `ai-brain-harness connect <domain>` |
+| `nicht erreichbar` | No network, timeout, proxy, restart | wait |
 
-**Das kostet eine Anfrage, und nur eine.** Das Token kommt aus der Ablage —
-geprägt wird höchstens einmal je Stunde, und nur, wenn ohnehin keins gilt.
-Alles andere (Leitung, Tunnel, Taktgeber, Läufe) liest Dateien dieses Rechners.
-Gemessen am 29.10.2026 auf dem Agenten-Rechner: **90 ms** je Aufruf.
+**This costs one request, and only one.** The token comes from storage — a
+new one is minted at most once an hour, and only when none is valid anyway.
+Everything else (relay, tunnel, scheduler, runs) reads files on this machine.
+Measured on 29.10.2026 on the agent machine: **90 ms** per call.
 
-> **Warum `leitung status --json` die Erreichbarkeit weiter NICHT prüft:** Den
-> liest der Tray im **Zwei**-Sekunden-Takt, und eine HTTP-Anfrage in diesem
-> Takt wäre Dauerlast auf der Instanz. `status` wird alle 30 Sekunden gelesen
-> (imkr-Plugin), und damit ist die echte Messung bezahlbar. Wer den Takt von
-> `status` verkürzt, muss diese Rechnung neu machen.
+> **Why `relay status --json` still does NOT check reachability:** the tray
+> reads it every **two** seconds, and an HTTP request at that rate would be a
+> constant load on the instance. `status` is read every 30 seconds (imkr
+> plugin), and at that rate the real measurement is affordable. Whoever
+> shortens the interval of `status` has to redo this sum.
 
-`mcp` rufst du nicht von Hand auf — das macht Claude Code. Der Befehl hält die
-Gerätezugangsdaten, besorgt sich damit Zugangstoken, erneuert sie rechtzeitig
-und reicht die Aufrufe an die Instanz weiter.
+You do not call `mcp` by hand — Claude Code does. The command holds the device
+credentials, uses them to get access tokens, renews them in time and passes
+the calls on to the instance.
 
-Genau dafür gibt es die CLI überhaupt als dauerhaft laufendes Programm:
-Ein Zugangstoken lebt eine Stunde, Claude Codes Konfiguration kann aber nur
-einen festen Wert halten. Ohne etwas, das erneuert, wäre die Verbindung nach
-einer Stunde tot.
+That is exactly why the CLI exists as a long-running program at all: an
+access token lives for one hour, but Claude Code's configuration can only hold
+a fixed value. Without something that renews it, the connection would be dead
+after an hour.
 
-## Wo was liegt
+## Where things are
 
-| Datei | Inhalt |
+| File | Content |
 |---|---|
-| `~/.config/ai-brain-cli/connection.json` | Gerätezugangsdaten, Rechte `0600` |
-| `~/.claude.json` | Eintrag `mcpServers.ai-brain` |
-| `~/.claude.json.vor-companion` | Sicherung, angelegt vor dem ersten Eintrag |
-| `~/.local/state/ai-brain-cli/laeufe/` | Zustand der Agentenläufe |
-| `~/.config/systemd/user/ai-brain-daueraufgaben.{service,timer}` | der Abholer |
+| `~/.config/ai-brain-cli/connection.json` | Device credentials, mode `0600` |
+| `~/.claude.json` | Entry `mcpServers.ai-brain` |
+| `~/.claude.json.vor-companion` | Backup, made before the first entry |
+| `~/.local/state/ai-brain-cli/laeufe/` | State of the agent runs |
+| `~/.config/systemd/user/ai-brain-daueraufgaben.{service,timer}` | the fetcher |
 
-Der Name `vor-companion` ist historisch: Das Programm hiess bis Oktober 2026
-`ai-brain-companion`. Die Datei behaelt ihren Namen, damit auf den verbundenen
-Rechnern keine zweite Sicherung neben der vorhandenen entsteht.
+The name `vor-companion` ("before companion") is historical: until October
+2026 the program was called `ai-brain-companion`. The file keeps its name so
+that the connected machines do not get a second backup next to the existing
+one.
 
-### Umstieg von `ai-brain-companion`
+### Moving from `ai-brain-companion`
 
-Nichts zu tun. Beim ersten Start holt `ai-brain-harness` die Ablage von
-`~/.config/ai-brain-companion/` herueber — die Verbindung, den Abgleichstand
-und die gesicherten Fassungen — und sagt, dass es das getan hat. Neu koppeln
-ist **nicht** noetig und waere schaedlich: `connect` legte einen zweiten
-Geraetezugang an, derselbe Rechner stuende zweimal unter „Meine Geraete", und
-die Zeiterfassung verteilte sich auf zwei Namen.
+Nothing to do. On its first start `ai-brain-harness` moves the storage over
+from `~/.config/ai-brain-companion/` — the connection, the sync state and the
+backed-up versions — and says that it did. Pairing again is **not** needed and
+would do harm: `connect` would create a second device access, the same machine
+would be listed twice under "My devices", and time tracking would be split
+across two names.
 
-Was schon unter dem neuen Namen liegt, bleibt unangetastet. Konnte etwas nicht
-uebernommen werden, bleibt der alte Ordner stehen und das Programm nennt den
-Grund — eine halb umgezogene Ablage waere schlimmer als keine.
+Whatever already exists under the new name is left alone. If something could
+not be moved, the old folder stays and the program names the reason — storage
+moved halfway would be worse than none.
 
-`disconnect` entfernt nur die lokale Ablage. Der Gerätezugang besteht auf der
-Instanz weiter — endgültig entziehst du ihn unter „Meine Geräte".
+`disconnect` only removes the local storage. The device access stays on the
+instance — you revoke it for good under "My devices".
 
-## Voraussetzungen auf der Instanz
+## Requirements on the instance
 
-Die Instanz muss den Kopplungs-Client kennen. Einmalig dort ausführen:
+The instance has to know the pairing client. Run this there once:
 
 ```bash
 php artisan mcp:companion-client
 ```
 
-Fehlt er, sagt die CLI genau das — statt in einen OAuth-Fehler zu laufen.
+If it is missing, the CLI says exactly that — instead of running into an
+OAuth error.
 
-## Wenn etwas klemmt
+## When something is stuck
 
-| Meldung | Bedeutung |
+| Message | Meaning |
 |---|---|
-| `command not found` | `~/.local/bin` fehlt im `PATH`. Neue Shell öffnen oder `. ~/.zshrc` |
-| `… kennt noch keinen Companion-Zugang` | Auf der Instanz fehlt `php artisan mcp:companion-client` |
-| `Der Code ist abgelaufen` | Zu lange gewartet. `connect` einfach neu starten |
-| `Die Kopplung wurde im Browser abgelehnt` | Im Bestätigungsdialog auf „Ablehnen" geklickt |
-| `Der Gerätezugang wurde abgelehnt` | Gerät wurde unter „Meine Geräte" entzogen. Neu koppeln |
+| `command not found` | `~/.local/bin` is missing from `PATH`. Open a new shell or `. ~/.zshrc` |
+| `… does not know a companion access yet` | `php artisan mcp:companion-client` is missing on the instance |
+| `The code has expired` | Waited too long. Just start `connect` again |
+| `Pairing was rejected in the browser` | "Reject" was clicked in the confirmation dialog |
+| `The device access was rejected` | The device was revoked under "My devices". Pair again |
 
-Läuft die Instanz mit Octane, werden Änderungen an ihrem PHP-Code erst nach
-einem Neustart des Dienstes wirksam — das betrifft dich nur, wenn du selbst an
-AI Brain entwickelst.
+If the instance runs with Octane, changes to its PHP code only take effect
+after the service restarts — that only concerns you if you work on AI Brain
+yourself.
 
-## Sicherheit
+## Security
 
-Der Kopplungs-Client ist öffentlich und hat **kein** Secret. Das ist Absicht:
-Ein Programm, das auf fremden Rechnern läuft, kann kein Geheimnis hüten. Die
-Berechtigung entsteht nicht durch den Besitz des Programms, sondern durch deine
-Bestätigung im Browser.
+The pairing client is public and has **no** secret. That is on purpose: a
+program that runs on other people's machines cannot keep a secret. The
+permission does not come from having the program, but from your confirmation
+in the browser.
 
-Der Token, mit dem die CLI seinen Gerätezugang abholt, wird dabei
-**verbraucht**. Ein zweiter Versuch mit demselben Token läuft ins Leere.
+The token the CLI uses to fetch its device access is **used up** in the
+process. A second try with the same token goes nowhere.
 
-Bekannte Grenze: Die Gerätezugangsdaten liegen als Datei mit `0600` statt im
-Schlüsselbund des Betriebssystems. Das steht auf der Liste.
+Known limit: the device credentials are stored as a file with mode `0600`
+instead of in the operating system's keyring. That is on the list.
 
-## Lizenz
+## License
 
 MIT

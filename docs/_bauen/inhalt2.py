@@ -2,121 +2,121 @@
 import svg
 
 ARCHITEKTUR = ('''
-<p>Hermes war ein Programm, in dem alles sass: Agentenschleife, Sitzungen, Messenger, Zeitplan,
-Kanban, Gedaechtnis. Bei uns liegt dasselbe auf drei Schichten. Das ist kein Nachbau mit anderen
-Mitteln, sondern eine andere Bauform.</p>
+<p>Hermes was one program that held everything: agent loop, sessions, messengers, schedule,
+kanban, memory. With us the same things live on three layers. That is not a copy built with
+other means, but a different design.</p>
 
 <figure>''' + svg.drei_schichten() + '''
-<figcaption>Wer Arbeit einstellt, wo sie liegt, wo sie ausgefuehrt wird. Die mittlere Schicht
-ruft niemals nach unten an.</figcaption></figure>
+<figcaption>Who hands in work, where it lives, where it runs. The middle layer
+never calls down.</figcaption></figure>
 
-<h2>Warum das Holprinzip</h2>
-<p>AI Brain stellt nicht zu. Es legt einen Auftrag hin, und der Zielrechner fragt beim naechsten
-Lauf, ob etwas fuer ihn da ist. Drei Gruende:</p>
+<h2>Why the pull principle</h2>
+<p>AI Brain does not deliver. It puts a job down, and the target machine asks on its next
+run whether something is waiting for it. Three reasons:</p>
 <ul>
-<li><strong>Kein Arbeitsplatz braucht einen offenen Port.</strong> Die Vertrauensrichtung bleibt
-immer Geraet zur Instanz.</li>
-<li><strong>Ein ausgeschalteter Rechner ist kein Fehlerfall.</strong> Der Auftrag liegt einfach da.</li>
-<li><strong>Die Anmeldung ist dieselbe wie fuer alles andere.</strong> Kein zweiter Weg mit
-eigenen Geheimnissen.</li>
+<li><strong>No workstation needs an open port.</strong> Trust always flows from
+device to instance.</li>
+<li><strong>A machine that is switched off is not an error.</strong> The job simply waits.</li>
+<li><strong>The sign-in is the same as for everything else.</strong> No second path with
+its own secrets.</li>
 </ul>
 
 <figure>''' + svg.auftragsweg() + '''
-<figcaption>Der Weg eines Auftrags. Das Annehmen ist atomar — zwei Laeufe koennen denselben
-Auftrag nicht greifen.</figcaption></figure>
+<figcaption>The path of a job. Taking it is atomic — two runs cannot grab the same
+job.</figcaption></figure>
 
-<h2>Was wo liegt</h2>
+<h2>What lives where</h2>
 <table>
-<tr><th>Teil</th><th>Wo</th><th>Warum dort</th></tr>
-<tr><td>Agentenschleife</td><td>gemietet (claude, codex)</td><td>Das aelteste Stueck zuerst; wir
-wuerden es nur schlechter nachbauen.</td></tr>
-<tr><td>Hostzugriff</td><td>ai-brain-harness</td><td>Nur hier gibt es echten Shell- und Dateizugriff.
-NanoClaw hat ihn mit Absicht nicht.</td></tr>
-<tr><td>Auftraege, Wissen, Zeit</td><td>AI Brain</td><td>Damit es den Rechner ueberlebt und
-zwischen Menschen geteilt wird.</td></tr>
-<tr><td>Channels (WhatsApp, Mail)</td><td>NanoClaw</td><td>Container, ein Channel = ein Chat.
-Bewusst nicht angefasst beim Bau der CLI.</td></tr>
-<tr><td>Oberflaeche</td><td>imkr, Terminal, Web</td><td>Austauschbar. imkr ist eine Oberflaeche
-davor, kein Teil des Harness.</td></tr>
+<tr><th>Part</th><th>Where</th><th>Why there</th></tr>
+<tr><td>Agent loop</td><td>rented (claude, codex)</td><td>The oldest piece first; we would
+only build it worse.</td></tr>
+<tr><td>Host access</td><td>ai-brain-harness</td><td>Only here is there real shell and file access.
+NanoClaw does not have it, on purpose.</td></tr>
+<tr><td>Jobs, knowledge, time</td><td>AI Brain</td><td>So that it outlives the machine and
+is shared between people.</td></tr>
+<tr><td>Channels (WhatsApp, mail)</td><td>NanoClaw</td><td>Container, one channel = one chat.
+Left alone on purpose while building the CLI.</td></tr>
+<tr><td>Interface</td><td>imkr, terminal, web</td><td>Replaceable. imkr is an interface
+in front, not part of the harness.</td></tr>
 </table>
 
-<h2>Wie ein Lauf ablaeuft</h2>
-<pre><code>ai-brain-harness agent --task 7779 --projekt ai-brain --imkr --schreibend</code></pre>
+<h2>How a run goes</h2>
+<pre><code>ai-brain-harness agent --task 7779 --project ai-brain --imkr --write</code></pre>
 <ol>
-<li>Aufgabentext aus AI Brain holen (ueber MCP, mit dem Geraetezugang).</li>
-<li>Pruefen, ob das Arbeitsverzeichnis freigegeben ist — sonst bleibt es beim Fragen.</li>
-<li>Kennung vergeben und im Register eintragen, bevor etwas startet.</li>
-<li><code>claude -p</code> starten, bei <code>--imkr</code> in einem eigenen Pane.</li>
-<li>Der Lauf arbeitet und schreibt sein Ergebnis selbst nach AI Brain — Memories, Zeit, Status.</li>
-<li>Das Register merkt sich, wie es ausging. <code>agents</code>, <code>logs</code>, <code>stop</code>
-greifen darauf zu.</li>
+<li>Fetch the task text from AI Brain (via MCP, with the device access).</li>
+<li>Check whether the working directory is granted — otherwise the run keeps asking.</li>
+<li>Assign an ID and enter it in the register before anything starts.</li>
+<li>Start <code>claude -p</code>, with <code>--imkr</code> in a pane of its own.</li>
+<li>The run works and writes its result to AI Brain itself — memories, time, status.</li>
+<li>The register remembers how it ended. <code>agents</code>, <code>logs</code>, <code>stop</code>
+read it.</li>
 </ol>
 
-<div class="warn"><p><strong>Eine Grenze, die man kennen muss.</strong> Der Harness weiss nicht, ob
-die <em>Arbeit</em> getan ist — nur, ob der <em>Lauf</em> durchgelaufen ist. Deshalb schliesst ein
-erfolgreicher Lauf die Aufgabe nicht ab. Das bleibt eine Entscheidung, die ein Mensch trifft
-oder der Agent ausdruecklich per <code>complete-task-tool</code>.</p></div>
+<div class="warn"><p><strong>A limit you need to know.</strong> The harness does not know whether
+the <em>work</em> is done — only whether the <em>run</em> went through. That is why a
+successful run does not close the task. That stays a decision a person makes,
+or the agent makes explicitly via <code>complete-task-tool</code>.</p></div>
 
-<h2>Was austauschbar ist</h2>
-<p>Jede Schicht fuer sich. Ein anderes Modell: ein Schalter. Eine andere Oberflaeche: andockbar
-ueber MCP. Ein anderer Rechner: ein weiterer Geraetezugang. Was nicht austauschbar ist, ist
-AI Brain selbst — es ist der Ort, an dem die Wahrheit liegt, und genau das ist Absicht.</p>
+<h2>What can be swapped</h2>
+<p>Each layer on its own. Another model: one flag. Another interface: docks on
+via MCP. Another machine: one more device access. What cannot be swapped is
+AI Brain itself — it is the place where the truth lives, and that is exactly the point.</p>
 ''')
 
 GEDAECHTNIS = ('''
-<p>Das war die Frage, die am laengsten offen war. Hermes war ein Einzelplatz-Programm und hat sein
-Gedaechtnis auf der Platte gefuehrt — unter dem Konto, mit dem es lief. Fuer einen Menschen an
-einem Rechner ist das richtig. Fuer mehrere ist es eine Sackgasse.</p>
+<p>This was the question that stayed open longest. Hermes was a single-user program and kept its
+memory on the disk — under the account it ran as. For one person at
+one machine that is right. For several it is a dead end.</p>
 
 <figure>''' + svg.gedaechtnis() + '''
-<figcaption>Links der alte Zuschnitt, rechts unserer. Der Unterschied ist nicht die Technik,
-sondern wem das Wissen gehoert.</figcaption></figure>
+<figcaption>Left the old cut, right ours. The difference is not the technology,
+but who owns the knowledge.</figcaption></figure>
 
-<h2>Was auf dem Rechner bleibt</h2>
-<p>Unter <code>~/.config/ai-brain-cli/</code> — und das ist <em>alles</em>:</p>
+<h2>What stays on the machine</h2>
+<p>Under <code>~/.config/ai-brain-cli/</code> — and this is <em>all</em> of it:</p>
 <table>
-<tr><th>Datei</th><th>Was</th><th>Verlust, wenn weg?</th></tr>
-<tr><td><code>connection.json</code></td><td>Zugangsdaten des Geraets (0600)</td><td>Neu koppeln.</td></tr>
-<tr><td><code>token.json</code></td><td>Zugangstoken, eine Stunde gueltig</td><td>Nichts, wird neu geholt.</td></tr>
-<tr><td><code>sync-state.json</code></td><td>Welcher Stand zuletzt abgeglichen wurde</td><td>Der naechste Abgleich vergleicht Dateien statt Pruefsummen.</td></tr>
-<tr><td><code>freigaben.json</code></td><td>Welche Verzeichnisse mehr duerfen</td><td>Laeufe fragen wieder vor jeder Tat.</td></tr>
-<tr><td><code>gesicherte-fassungen/</code></td><td>Was <code>--force</code> ueberschrieben hat</td><td>Die Sicherungskopien.</td></tr>
-<tr><td><code>…/state/ai-brain-cli/laeufe/</code></td><td>Laufregister und Protokolle</td><td>Die Liste vergangener Laeufe.</td></tr>
+<tr><th>File</th><th>What</th><th>Loss if gone?</th></tr>
+<tr><td><code>connection.json</code></td><td>The device's credentials (0600)</td><td>Pair again.</td></tr>
+<tr><td><code>token.json</code></td><td>Access token, valid for one hour</td><td>Nothing, it is fetched again.</td></tr>
+<tr><td><code>sync-state.json</code></td><td>Which state was synced last</td><td>The next sync compares files instead of checksums.</td></tr>
+<tr><td><code>freigaben.json</code></td><td>Which directories may do more</td><td>Runs ask before every action again.</td></tr>
+<tr><td><code>gesicherte-fassungen/</code></td><td>What <code>--force</code> overwrote</td><td>The backup copies.</td></tr>
+<tr><td><code>…/state/ai-brain-cli/laeufe/</code></td><td>Run register and logs</td><td>The list of past runs.</td></tr>
 </table>
-<p>Das Programm hiess frueher <code>ai-brain-cli</code>. Die Verzeichnisse behalten den alten
-Namen, damit bestehende Kopplungen und Freigaben weiter gelten.</p>
-<p><strong>Kein Gedanke, keine Notiz, kein Gelerntes.</strong> Nichts davon ist Wissen — es ist
-Handwerkszeug. Wer das Verzeichnis loescht, verliert keinen Inhalt.</p>
+<p>The program used to be called <code>ai-brain-cli</code>. The directories keep the old
+name so existing pairings and grants keep working.</p>
+<p><strong>No thought, no note, nothing learned.</strong> None of it is knowledge — it is
+the tools of the trade. Whoever deletes the directory loses no content.</p>
 
-<h2>Wohin das Wissen geht</h2>
-<p>Alles, was ein Lauf lernt, schreibt er ueber MCP nach AI Brain. Dort liegt es zweifach:
-als Markdown-Datei in <code>~/knowledge-base/</code> und als Zeile in der Datenbank fuer die Suche.
-Die Datei ist die Quelle, die Datenbank der Index.</p>
+<h2>Where the knowledge goes</h2>
+<p>Everything a run learns it writes to AI Brain via MCP. There it lives twice:
+as a Markdown file in <code>~/knowledge-base/</code> and as a row in the database for search.
+The file is the source, the database the index.</p>
 <table>
-<tr><th>Art</th><th>Werkzeug</th><th>Liegt unter</th><th>Reichweite</th></tr>
-<tr><td>Projektwissen</td><td><code>add-memory-tool</code></td><td><code>projekte/&lt;slug&gt;/memories/</code></td><td>ein Projekt</td></tr>
-<tr><td>Uebergreifendes</td><td><code>add-wiki-tool</code></td><td><code>wiki/</code></td><td>alle Projekte</td></tr>
-<tr><td>Fehler</td><td><code>create-bug-tool</code></td><td><code>projekte/&lt;slug&gt;/bugs/</code></td><td>ein Projekt</td></tr>
-<tr><td>Aufgaben, Zeit, Pruefspur</td><td>eigene Werkzeuge</td><td>Datenbank</td><td>alle</td></tr>
+<tr><th>Kind</th><th>Tool</th><th>Lives under</th><th>Reach</th></tr>
+<tr><td>Project knowledge</td><td><code>add-memory-tool</code></td><td><code>projekte/&lt;slug&gt;/memories/</code></td><td>one project</td></tr>
+<tr><td>Cross-project</td><td><code>add-wiki-tool</code></td><td><code>wiki/</code></td><td>all projects</td></tr>
+<tr><td>Bugs</td><td><code>create-bug-tool</code></td><td><code>projekte/&lt;slug&gt;/bugs/</code></td><td>one project</td></tr>
+<tr><td>Tasks, time, audit trail</td><td>their own tools</td><td>database</td><td>all</td></tr>
 </table>
-<p>Gemessen am 15.10.2026: <strong>4239 Eintraege</strong> ueber <strong>47 Projekte</strong>.
-An 4227 davon haengt die Person, die sie geschrieben hat.</p>
+<p>Measured on 15.10.2026: <strong>4239 entries</strong> across <strong>47 projects</strong>.
+4227 of them carry the person who wrote them.</p>
 
-<h2>Ein drittes Gedaechtnis, das nicht unseres ist</h2>
-<div class="merk"><p>In der Datenbank steht ausserdem <code>agent_memories</code> mit rund 8600
-Zeilen. Das gehoert <strong>NanoClaw</strong>, nicht der CLI: Es ist das Gedaechtnis der
-Container, abgegrenzt je Channel-Gruppe — <code>avatar-3</code>, <code>email_alice</code> und so
-weiter. Wer dort sucht, sucht am falschen Ort.</p></div>
+<h2>A third memory that is not ours</h2>
+<div class="merk"><p>The database also holds <code>agent_memories</code> with about 8600
+rows. That belongs to <strong>NanoClaw</strong>, not the CLI: it is the memory of the
+containers, separated per channel group — <code>avatar-3</code>, <code>email_alice</code> and so
+on. Whoever searches there searches in the wrong place.</p></div>
 
-<h2>Der Unterschied in einem Satz</h2>
-<p>Bei Hermes gehoerte das Gedaechtnis dem <em>Rechner</em>. Bei uns gehoert es dem
-<em>Projekt</em> — und jeder Eintrag weiss, welche Person ihn beigesteuert hat.</p>
+<h2>The difference in one sentence</h2>
+<p>With Hermes the memory belonged to the <em>machine</em>. With us it belongs to the
+<em>project</em> — and every entry knows which person contributed it.</p>
 
-<h2>Was das praktisch heisst</h2>
+<h2>What that means in practice</h2>
 <ul>
-<li>Ein Lauf auf dem Laptop und einer auf dem Desktop schreiben in dasselbe Projektwissen.</li>
-<li>Ein zweiter Mensch am selben Rechner schreibt ebenfalls dorthin — unter seinem Namen.</li>
-<li>Ein neu aufgesetzter Rechner ist nach <code>connect</code> und <code>sync</code> sofort auf Stand.</li>
-<li>Was ein Agent gestern gelernt hat, steht heute im Kontext — unabhaengig davon, wo er lief.</li>
+<li>A run on the laptop and one on the desktop write into the same project knowledge.</li>
+<li>A second person at the same machine writes there too — under their own name.</li>
+<li>A freshly set up machine is up to date right after <code>connect</code> and <code>sync</code>.</li>
+<li>What an agent learned yesterday is in context today — no matter where it ran.</li>
 </ul>
 ''')

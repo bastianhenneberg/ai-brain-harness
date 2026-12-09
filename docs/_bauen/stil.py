@@ -45,12 +45,12 @@ a{color:var(--akzent)}
 '''
 
 SEITEN = [
-    ('index',               'Uebersicht'),
-    ('was-ist-ein-harness', 'Was ist ein Harness?'),
-    ('architektur',         'Wie unserer gebaut ist'),
-    ('gedaechtnis',         'Wo das Wissen liegt'),
-    ('mehrbenutzer',        'Mehrere Menschen'),
-    ('befehle',             'Alle Befehle'),
+    ('index',               'Overview'),
+    ('was-ist-ein-harness', 'What is a harness?'),
+    ('architektur',         'How ours is built'),
+    ('gedaechtnis',         'Where the knowledge lives'),
+    ('mehrbenutzer',        'Several people'),
+    ('befehle',             'All commands'),
 ]
 
 def seite(datei, titel, vorspann, rumpf):
@@ -58,7 +58,7 @@ def seite(datei, titel, vorspann, rumpf):
         '<a href="{}.html"{}>{}</a>'.format(d, ' class="hier"' if d == datei else '', t)
         for d, t in SEITEN)
     return '''<!doctype html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -70,14 +70,14 @@ def seite(datei, titel, vorspann, rumpf):
 <div class="huelle">
 <nav>
 <div class="marke">ai-brain-harness</div>
-<div class="unter">Der Harness, Stand 15.10.2026</div>
+<div class="unter">The harness, as of 15.10.2026</div>
 {nav}
 </nav>
 <main>
 <h1>{titel}</h1>
 <p class="vorspann">{vorspann}</p>
 {rumpf}
-<div class="fuss">ai-brain-harness &middot; Doku vom 15.10.2026 &middot; <a href="https://github.com/bastianhenneberg/ai-brain-harness">github.com/bastianhenneberg/ai-brain-harness</a></div>
+<div class="fuss">ai-brain-harness &middot; docs of 15.10.2026 &middot; <a href="https://github.com/bastianhenneberg/ai-brain-harness">github.com/bastianhenneberg/ai-brain-harness</a></div>
 </main>
 </div>
 </body>

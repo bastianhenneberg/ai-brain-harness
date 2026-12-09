@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Uebersicht &middot; ai-brain-harness</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,700;12..96,800&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;600&amp;display=swap">
+<style>
+:root{--bg:#f7f6f2;--surface:#fff;--ink:#1c1e23;--muted:#5c616c;--line:#e0ddd4;
+--akzent:#2f6f4e;--akzent-weich:#dfece5;--warn:#b4532a;--warn-weich:#f7e6dd;
+--term-bg:#16181d;--term-fg:#d8dae0;--term-dim:#7b818d;--brain:#3a6ea8;--cli:#2f6f4e;--nano:#8a5fb0;}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15171b;--surface:#1d2026;
+--ink:#e7e8ea;--muted:#9aa0ab;--line:#2d313a;--akzent:#6cc295;--akzent-weich:#1d3429;
+--warn:#e08a5f;--warn-weich:#3a2419;--term-bg:#0f1115;--term-fg:#d8dae0;--brain:#7fb0e8;--cli:#6cc295;--nano:#b894dc;}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+font-family:"IBM Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+font-size:16.5px;line-height:1.65;-webkit-font-smoothing:antialiased}
+.huelle{display:grid;grid-template-columns:230px minmax(0,1fr);gap:3rem;max-width:1180px;margin:0 auto;padding:2.5rem 1.5rem 6rem}
+@media(max-width:900px){.huelle{grid-template-columns:1fr;gap:1.5rem;padding-top:1.5rem}}
+nav{position:sticky;top:2rem;align-self:start;font-size:14.5px}
+@media(max-width:900px){nav{position:static}}
+nav .marke{font-family:"Bricolage Grotesque",sans-serif;font-weight:800;font-size:17px;letter-spacing:-.02em;margin-bottom:.2rem}
+nav .unter{color:var(--muted);font-size:13px;margin-bottom:1.3rem}
+nav a{display:block;padding:.3rem 0;color:var(--muted);text-decoration:none;border-left:2px solid transparent;padding-left:.7rem;margin-left:-.7rem}
+nav a:hover{color:var(--ink)}
+nav a.hier{color:var(--akzent);border-left-color:var(--akzent);font-weight:600}
+main{min-width:0;max-width:72ch}
+h1{font-family:"Bricolage Grotesque",sans-serif;font-weight:800;font-size:2.1rem;line-height:1.15;letter-spacing:-.025em;margin:0 0 .4rem}
+h2{font-family:"Bricolage Grotesque",sans-serif;font-weight:700;font-size:1.35rem;letter-spacing:-.015em;margin:2.6rem 0 .7rem;padding-top:1.2rem;border-top:1px solid var(--line)}
+h3{font-weight:600;font-size:1.05rem;margin:1.8rem 0 .4rem}
+.vorspann{color:var(--muted);font-size:1.07rem;margin:0 0 2rem}
+p{margin:0 0 1rem}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em;background:var(--akzent-weich);padding:.1em .35em;border-radius:3px}
+pre{background:var(--term-bg);color:var(--term-fg);padding:1rem 1.1rem;border-radius:8px;overflow-x:auto;font-size:13.5px;line-height:1.6}
+pre code{background:none;padding:0;color:inherit;font-size:inherit}
+pre .d{color:var(--term-dim)}
+figure{margin:1.8rem 0;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:1.2rem;overflow-x:auto}
+figure svg{display:block;max-width:100%;height:auto;min-width:520px}
+figcaption{margin-top:.9rem;font-size:14px;color:var(--muted);line-height:1.5}
+table{border-collapse:collapse;width:100%;font-size:14.5px;margin:1.3rem 0;display:block;overflow-x:auto}
+th,td{text-align:left;padding:.55rem .7rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--muted);font-size:13px;text-transform:uppercase;letter-spacing:.04em}
+.merk{background:var(--akzent-weich);border-left:3px solid var(--akzent);padding:.9rem 1.1rem;border-radius:0 8px 8px 0;margin:1.5rem 0}
+.warn{background:var(--warn-weich);border-left:3px solid var(--warn);padding:.9rem 1.1rem;border-radius:0 8px 8px 0;margin:1.5rem 0}
+.merk p:last-child,.warn p:last-child{margin-bottom:0}
+ul,ol{margin:0 0 1rem;padding-left:1.3rem}
+li{margin-bottom:.35rem}
+.fuss{margin-top:3.5rem;padding-top:1.2rem;border-top:1px solid var(--line);color:var(--muted);font-size:13.5px}
+a{color:var(--akzent)}
+</style>
+</head>
+<body>
+<div class="huelle">
+<nav>
+<div class="marke">ai-brain-harness</div>
+<div class="unter">Der Harness, Stand 15.10.2026</div>
+<a href="index.html" class="hier">Uebersicht</a>
+<a href="was-ist-ein-harness.html">Was ist ein Harness?</a>
+<a href="architektur.html">Wie unserer gebaut ist</a>
+<a href="gedaechtnis.html">Wo das Wissen liegt</a>
+<a href="mehrbenutzer.html">Mehrere Menschen</a>
+<a href="befehle.html">Alle Befehle</a>
+</nav>
+<main>
+<h1>Uebersicht</h1>
+<p class="vorspann">Was dieser Harness ist, woraus er besteht, wo das Wissen liegt und wer ihn benutzen kann.</p>
+
+<p>Diese Doku beantwortet vier Fragen, die beim Bauen immer wieder aufkamen.
+Sie ist fuer Menschen geschrieben, nicht fuer Maschinen.</p>
+
+<h2>Die vier Fragen</h2>
+<table>
+<tr><th>Frage</th><th>Kurzfassung</th><th>Seite</th></tr>
+<tr><td>Was ist ueberhaupt ein Harness?</td>
+    <td>Alles, was zwischen einem Modell und getaner Arbeit liegt. Sieben Teile.</td>
+    <td><a href="was-ist-ein-harness.html">Was ist ein Harness?</a></td></tr>
+<tr><td>Wie ist unserer gebaut?</td>
+    <td>Drei Schichten statt einem Programm. Das Denken ist gemietet.</td>
+    <td><a href="architektur.html">Wie unserer gebaut ist</a></td></tr>
+<tr><td>Wo liegt das Wissen?</td>
+    <td>In AI Brain. Auf dem Rechner bleibt nur Handwerkszeug.</td>
+    <td><a href="gedaechtnis.html">Wo das Wissen liegt</a></td></tr>
+<tr><td>Sind wir mehrbenutzerfaehig?</td>
+    <td>Ja — ein Geraetezugang je Konto, eine gemeinsame Wahrheit.</td>
+    <td><a href="mehrbenutzer.html">Mehrere Menschen</a></td></tr>
+</table>
+
+<h2>In drei Saetzen</h2>
+<p><strong>ai-brain-harness</strong> ist ein Rahmen, der auf deinen Rechnern laeuft und das Denken
+<em>mietet</em> — er startet <code>claude -p</code> oder <code>codex exec</code> und kuemmert sich um alles
+drumherum: Rechte, Sitzungen, Protokoll, Auftraege, Nachrichten, Wissensabgleich.</p>
+<p><strong>AI Brain</strong> ist das Gedaechtnis und die Auftragsablage. Es ruft nirgends an; es legt hin,
+und die Rechner holen ab.</p>
+<p><strong>Ein Geraetezugang</strong> verbindet beides. Er gehoert einer Person, ist einzeln entziehbar,
+und aus ihm folgt alles andere: welche Auftraege ein Rechner sieht, welche Nachrichten er bekommt,
+wem ein geschriebener Gedanke zugeschrieben wird.</p>
+
+<h2>Sofort loslegen</h2>
+<pre><code><span class="d"># einmal pro Rechner</span>
+curl -fsSL https://brain.example.com/install.sh | sh
+ai-brain-harness connect          <span class="d"># nur beim ersten Mal</span>
+ai-brain-harness configure        <span class="d"># MCP in Claude Code und Codex eintragen</span>
+ai-brain-harness sync --apply     <span class="d"># Skills und Agents auf die Platte</span>
+ai-brain-harness freigabe add ~/Development
+
+<span class="d"># taeglich</span>
+ai-brain-harness aufgaben --projekt ai-brain
+ai-brain-harness agent --task 7779 --imkr --schreibend
+ai-brain-harness auftraege</code></pre>
+<p>Alle Befehle mit Schaltern: <a href="befehle.html">Alle Befehle</a>.</p>
+
+<div class="merk"><p><strong>Was diese Doku nicht ist.</strong> Kein Vergleich mit anderen Harnessen
+und keine Begruendung, warum man einen braucht. Sie beschreibt, was gebaut ist, und zwar so,
+dass man es nachpruefen kann — jede Zahl darin ist gemessen, nicht geschaetzt.</p></div>
+
+<div class="fuss">ai-brain-harness &middot; Doku vom 15.10.2026 &middot; <a href="https://github.com/bastianhenneberg/ai-brain-harness">github.com/bastianhenneberg/ai-brain-harness</a></div>
+</main>
+</div>
+</body>
+</html>

@@ -1,0 +1,45 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+## Unreleased
+
+## 0.10.2 — 2026-12-09
+
+- First release from the open-source repository `bastianhenneberg/ai-brain-harness`;
+  `install.sh` and `install.ps1` download from there.
+- `tunnel start`: an empty `AI_BRAIN_TUNNEL_NACH` no longer hides the `tunnel-nach` file.
+
+## 0.10.1 — 2026-12-09
+
+- `tunnel start` at the screen (also the MCP tool `tunnel-start`) takes its target from
+  `--nach`, else `AI_BRAIN_TUNNEL_NACH`, else `~/.config/ai-brain-cli/tunnel-nach`, and
+  stops with a hint when none is set; there is no built-in host name any more.
+- `install.sh` skips the tray on a machine that has `~/.config/ai-brain-cli/kein-tray`.
+- Private data removed from code, docs and examples; LICENSE, SECURITY.md,
+  CONTRIBUTING.md added.
+
+## 0.10.0 — 2026-12-09
+
+### Added
+
+- `nachricht senden <person> -` reads the message text from stdin, so longer
+  or multi-line messages no longer have to pass through the shell.
+- CI runs `cargo fmt`, `clippy`, the test suite, `cargo deny` and
+  `cargo shear` on every push and pull request; `cargo-deny` configuration
+  added.
+
+### Security
+
+- Secret files are created with mode `0600` from the start instead of being
+  tightened after writing.
+- `Debug` output redacts `client_secret`.
+- Discovery enforces `https` and requires all endpoints to share the
+  instance's origin (plain `http` only for localhost).
+- All HTTP requests have timeouts.
+- The process check verifies the running binary, not only the command line
+  (`leitung aus` only signals a PID that is still this program).
+- Windows opens addresses with `explorer` instead of `cmd /C start`.
+- The screenshot target is fixed to a private directory.
+- The mask refuses tools that change state unless the device has the
+  required permission.

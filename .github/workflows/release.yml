@@ -1,0 +1,322 @@
+name: Release
+
+# Gebaute Programme statt „installier dir erst mal Rust".
+#
+# Die Läufer bauen dort, wo das Ziel auch läuft — Kreuzkompilieren von Linux
+# nach macOS bräuchte das Apple-SDK und ist die deutlich mühsamere Variante.
+# Für öffentliche Repositories sind macOS- und Windows-Läufer kostenlos.
+#
+# ## Signieren: vorbereitet, aber nur mit Schlüsseln (Stand 27.10.2026)
+#
+# Hier stand bis zum 27.10.2026: „Signieren ist bewusst NICHT dabei: Ein
+# Programm, das per curl im Terminal ankommt, bekommt unter macOS kein
+# Quarantäne-Merkmal und läuft ohne Signatur. Nötig wäre sie für .dmg/.pkg
+# oder alles, was jemand im Finder doppelklickt."
+#
+# Das galt, solange nur die CLI ausgeliefert wurde. Der Tray ist etwas
+# anderes: Er steht in der Leiste, startet beim Anmelden und wird angeklickt.
+# Entschieden ist, ihn **jetzt unsigniert**
+# auszuliefern und die Signierschritte vorzubereiten — sie laufen, sobald die
+# Schlüssel als Secrets hinterlegt sind, und werden sonst übersprungen.
+#
+# **Übersprungen, nicht gescheitert.** Ein Release, das ohne Zertifikat rot
+# wird, hält die Auslieferung für alle auf — wegen einer Verbesserung, die
+# niemand bestellt hat. Deshalb entscheidet ein eigener Schritt zuerst, was
+# überhaupt da ist, und die Signierschritte hängen an seinem Ergebnis.
+#
+# Was dafür hinterlegt werden muss (alles optional):
+#
+# | Secret | Wofür |
+# |---|---|
+# | `APPLE_CERT_P12` | „Developer ID Application"-Zertifikat, base64 |
+# | `APPLE_CERT_PASSWORT` | Passwort des p12 |
+# | `APPLE_SIGNATUR_ID` | Name der Identität, z. B. `Developer ID Application: … (TEAMID)` |
+# | `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORT` | für die Notarisierung |
+# | `WINDOWS_CERT_PFX` | Code-Signing-Zertifikat, base64 |
+# | `WINDOWS_CERT_PASSWORT` | Passwort des pfx |
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version, z.B. v0.2.0'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: ${{ matrix.ziel }}
+    runs-on: ${{ matrix.os }}
+    # Ohne Grenze wartet ein Auftrag auf einem nicht verfuegbaren Laeufer
+    # stundenlang, statt zu scheitern. Lieber ein klarer Fehlschlag nach 30
+    # Minuten als ein Release, das nie kommt.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # `tray: true` ueberall (seit 27.10.2026). Vorher nur hier, weil
+          # ksni StatusNotifierItem ueber D-Bus spricht und es das unter macOS
+          # und Windows nicht gibt. Richtig war daran die Technik, falsch die
+          # Folgerung: Der Tray haelt jetzt beide Leisten in EINEM Programm
+          # (ksni unter Linux, tray-icon + tao unter macOS und Windows).
+          - os: ubuntu-latest
+            ziel: x86_64-unknown-linux-gnu
+            datei: ai-brain-harness
+            tray: true
+          # Linux/aarch64 — der Raspberry Pi. Kein Kreuzbau, sondern
+          # ein eigener Laeufer: `ubuntu-24.04-arm` ist fuer oeffentliche
+          # Repositories kostenlos, und wer dort baut, braucht weder
+          # Linker-Pakete noch ein fremdes Sysroot.
+          #
+          # ## Warum die Fassung dasteht und nicht `-latest`
+          #
+          # Ein gnu-Programm laeuft nur auf einer glibc, die MINDESTENS so neu
+          # ist wie die, gegen die es gebaut wurde — nach unten ist nichts
+          # verhandelbar. Ubuntu 24.04 bringt 2.39, der Testrechner
+          # (Raspberry Pi OS trixie) hat 2.43: passt. Mit `ubuntu-latest-arm`
+          # (gibt es ohnehin nicht als Marke) oder einem stillen Sprung auf
+          # 26.04 waere die Untergrenze ohne Zutun gewandert, und das faellt
+          # erst auf dem Pi auf.
+          #
+          # Nach unten begrenzt das zugleich: Raspberry Pi OS bookworm (2.36)
+          # bekommt mit diesem Bau KEIN laufendes Programm. Wer das braucht,
+          # baut hier auf `ubuntu-22.04-arm` (2.35) — dieselbe Zeile, eine
+          # aeltere Marke, und das Ziel heisst unveraendert gnu.
+          - os: ubuntu-24.04-arm
+            ziel: aarch64-unknown-linux-gnu
+            datei: ai-brain-harness
+            tray: true
+          # Beide macOS-Ziele auf demselben Laeufer: Das SDK bringt beide
+          # Architekturen mit, Rust kann von Apple Silicon nach Intel bauen.
+          # Der frueher hier stehende `macos-13`-Laeufer ist ausgemustert — der
+          # Auftrag blieb dadurch stundenlang in der Warteschlange haengen und
+          # hat, weil das Release auf ALLE Ziele wartet, das ganze Release
+          # blockiert. Ein nicht verfuegbarer Laeufer scheitert nicht, er
+          # wartet: der unangenehmere Fehlermodus.
+          - os: macos-latest
+            ziel: aarch64-apple-darwin
+            datei: ai-brain-harness
+            tray: true
+          - os: macos-latest
+            ziel: x86_64-apple-darwin
+            datei: ai-brain-harness
+            tray: true
+          - os: windows-latest
+            ziel: x86_64-pc-windows-msvc
+            datei: ai-brain-harness.exe
+            tray: true
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rust einrichten
+        run: rustup target add ${{ matrix.ziel }}
+
+      - name: Bauen
+        run: cargo build --release --target ${{ matrix.ziel }}
+
+      - name: Umbenennen
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp "target/${{ matrix.ziel }}/release/${{ matrix.datei }}" \
+             "dist/ai-brain-harness-${{ matrix.ziel }}${{ matrix.datei == 'ai-brain-harness.exe' && '.exe' || '' }}"
+
+      # Der Tray ist ein eigenes Paket im Workspace. `cargo build` im
+      # Wurzelverzeichnis baut nur das Harness-Paket — ohne `-p` kaeme er nie
+      # mit, und das Release saehe vollstaendig aus.
+      - name: Tray bauen
+        if: matrix.tray
+        run: cargo build --release --target ${{ matrix.ziel }} -p ai-brain-tray
+
+      - name: Tray umbenennen
+        if: matrix.tray
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cp "target/${{ matrix.ziel }}/release/ai-brain-tray.exe" \
+               "dist/ai-brain-tray-${{ matrix.ziel }}.exe"
+          else
+            cp "target/${{ matrix.ziel }}/release/ai-brain-tray" \
+               "dist/ai-brain-tray-${{ matrix.ziel }}"
+          fi
+
+      # ------------------------------------------------------------------
+      # Signieren — nur, wenn die Schluessel da sind
+      # ------------------------------------------------------------------
+      #
+      # Warum ein eigener Schritt und kein `if: secrets.X != ''`: In der
+      # `if`-Bedingung eines Schritts steht der `secrets`-Kontext nicht zur
+      # Verfuegung, und Secrets als Auftrags-Umgebung zu setzen, legt sie
+      # JEDEM Schritt vor — auch `cargo build`. Hier liest ein Schritt sie,
+      # gibt nur ein ja/nein weiter, und die Schluessel selbst bleiben in den
+      # Schritten, die sie brauchen.
+      - name: Liegen Schluessel bereit?
+        id: schluessel
+        shell: bash
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_APP_PASSWORT: ${{ secrets.APPLE_APP_PASSWORT }}
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+        run: |
+          # `if`, nicht `[ … ] && x=ja`: GitHub startet die Shell mit `-e`,
+          # und ein Test, der nein sagt, beendet dann den ganzen Schritt.
+          # „Keine Schluessel" ist hier aber die Normallage.
+          apple=nein; notar=nein; windows=nein
+
+          if [ -n "$APPLE_CERT_P12" ]; then
+            apple=ja
+
+            if [ -n "$APPLE_APP_PASSWORT" ]; then
+              notar=ja
+            fi
+          fi
+
+          if [ -n "$WINDOWS_CERT_PFX" ]; then
+            windows=ja
+          fi
+
+          {
+            echo "apple=$apple"
+            echo "notar=$notar"
+            echo "windows=$windows"
+          } >> "$GITHUB_OUTPUT"
+
+          echo "Apple-Zertifikat: $apple, Notarisierung: $notar, Windows-Zertifikat: $windows"
+
+      - name: macOS — signieren
+        if: runner.os == 'macOS' && steps.schluessel.outputs.apple == 'ja'
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORT: ${{ secrets.APPLE_CERT_PASSWORT }}
+          APPLE_SIGNATUR_ID: ${{ secrets.APPLE_SIGNATUR_ID }}
+        run: |
+          set -eu
+
+          # Ein eigener Schluesselbund, nicht der Anmeldebund: Der Laeufer ist
+          # ein Wegwerfrechner, und ein Passwort fuer einen Bund, den es in 20
+          # Minuten nicht mehr gibt, ist die harmlose Variante.
+          bund="$RUNNER_TEMP/signieren.keychain-db"
+          bundpass="$(uuidgen)"
+
+          security create-keychain -p "$bundpass" "$bund"
+          security set-keychain-settings -lut 1200 "$bund"
+          security unlock-keychain -p "$bundpass" "$bund"
+
+          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/zert.p12"
+          security import "$RUNNER_TEMP/zert.p12" -k "$bund" \
+            -P "$APPLE_CERT_PASSWORT" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: \
+            -k "$bundpass" "$bund" >/dev/null
+          security list-keychains -d user -s "$bund" login.keychain-db
+
+          # `--options runtime` ist Pflicht fuer die Notarisierung, und
+          # `--timestamp` auch: Ohne Zeitstempel verfaellt die Signatur mit
+          # dem Zertifikat, statt den Zeitpunkt zu belegen.
+          for f in dist/*; do
+            codesign --force --timestamp --options runtime \
+              --sign "$APPLE_SIGNATUR_ID" "$f"
+            codesign --verify --strict --verbose=2 "$f"
+          done
+
+          rm -f "$RUNNER_TEMP/zert.p12"
+
+      - name: macOS — notarisieren
+        if: runner.os == 'macOS' && steps.schluessel.outputs.notar == 'ja'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORT: ${{ secrets.APPLE_APP_PASSWORT }}
+        run: |
+          set -eu
+
+          # notarytool nimmt kein nacktes Programm, nur ein Archiv.
+          ditto -c -k --keepParent dist "$RUNNER_TEMP/zur-notarisierung.zip"
+
+          xcrun notarytool submit "$RUNNER_TEMP/zur-notarisierung.zip" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORT" \
+            --wait
+
+          # `xcrun stapler` gibt es hier NICHT: Ein Ticket laesst sich nur an
+          # ein Bundle (.app/.dmg/.pkg) heften, nicht an eine nackte
+          # Programmdatei. Gatekeeper fragt fuer die stattdessen online nach —
+          # was reicht, solange der Rechner Netz hat. Wer das nicht will,
+          # braucht ein Bundle, und das ist eine eigene Entscheidung.
+
+      - name: Windows — signieren
+        if: runner.os == 'Windows' && steps.schluessel.outputs.windows == 'ja'
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORT: ${{ secrets.WINDOWS_CERT_PASSWORT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $pfx = Join-Path $env:RUNNER_TEMP 'zert.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+
+          # signtool liegt im Windows SDK und ist auf dem Laeufer da, aber
+          # nicht im PATH — deshalb gesucht und die neueste Fassung genommen.
+          $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
+            Sort-Object FullName | Select-Object -Last 1
+
+          if (-not $signtool) { throw 'signtool.exe nicht gefunden.' }
+
+          # Zeitstempel (/tr) nicht weglassen: Ohne ihn gilt die Signatur nur,
+          # solange das Zertifikat gilt.
+          Get-ChildItem dist | ForEach-Object {
+            & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORT `
+              /fd sha256 /tr http://timestamp.digicert.com /td sha256 $_.FullName
+            if ($LASTEXITCODE -ne 0) { throw "signtool scheiterte an $($_.Name)" }
+          }
+
+          Remove-Item $pfx -Force
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.ziel }}
+          path: dist/*
+
+  release:
+    needs: build
+    # `always()` ist hier kein Schlamperei-Schalter, sondern die Lehre aus dem
+    # ersten Versuch: Drei Ziele waren fertig, das vierte hing auf einem
+    # ausgemusterten Laeufer — und weil der Release-Schritt auf ALLE wartete,
+    # kam gar nichts heraus. Ein Release mit drei von vier Programmen ist
+    # besser als keins: install.sh faellt fuer die fehlende Plattform ohnehin
+    # auf den Quelltext zurueck.
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Was ist angekommen?
+        run: |
+          ls -la dist/ || true
+          # Ohne ein einziges Programm waere ein Release sinnlos — dann lieber
+          # scheitern, damit es auffaellt.
+          [ -n "$(ls -A dist 2>/dev/null)" ] || { echo "Kein einziges Ziel gebaut."; exit 1; }
+
+      - name: Pruefsummen
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Veroeffentlichen
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ github.event.inputs.tag || github.ref_name }}
+          files: dist/*
+          generate_release_notes: true

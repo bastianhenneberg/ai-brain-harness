@@ -1,0 +1,12 @@
+[package]
+name = "ai-brain-plattform"
+version = "0.6.1"
+edition = "2021"
+description = "Was Harness und Tray ueber die Plattform wissen muessen: beim Anmelden starten, etwas oeffnen"
+license = "MIT"
+publish = false
+repository = "https://github.com/bastianhenneberg/ai-brain-harness"
+
+# Keine. Alles hier ist Dateitext oder ein Aufruf von `launchctl`, `reg.exe`,
+# `xdg-open`, `open` bzw. `cmd /C start`.
+[dependencies]

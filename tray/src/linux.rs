@@ -1,40 +1,37 @@
-//! Die Leiste unter Linux: `StatusNotifierItem` über D-Bus (ksni).
+//! The bar on Linux: `StatusNotifierItem` over D-Bus (ksni).
 //!
-//! Reines Rust, ohne GTK. Läuft in quickshell (Omarchy), waybar, KDE und
-//! GNOME mit AppIndicator-Erweiterung.
+//! Pure Rust, without GTK. Runs in quickshell (Omarchy), waybar, KDE and
+//! GNOME with the `AppIndicator` extension.
 //!
-//! Hier steht nur das Anbinden an die Leiste. Was im Menü steht, steht in
-//! `menue`, was angezeigt wird in `ansicht`, was passiert in `kern` — alle
-//! drei ohne D-Bus, damit macOS und Windows dieselbe Bedienung bekommen und
-//! nicht eine zweite, ähnliche.
+//! Only the binding to the bar is here. What the menu holds is in `menue`,
+//! what is shown in `ansicht`, what happens in `kern`, all three without
+//! D-Bus, so macOS and Windows get the same controls and not a second,
+//! similar set.
 //!
-//! ## Ein Menü, und der Linksklick schaltet (Stand 29.10.2026)
+//! ## One menu, and the left click switches
 //!
-//! | | Linksklick | Rechtsklick |
+//! | | Left click | Right click |
 //! |---|---|---|
-//! | **`schalter`** (Vorgabe) | Live-Leitung an (30 min) oder aus | **das** Menü, von der Leiste gezeigt |
-//! | `eigen` | unser Menüfenster auf und zu | Menü der Leiste — also wieder zwei |
-//! | `leiste` | Menü der Leiste | Menü der Leiste |
+//! | **`schalter`** (default) | live relay on (30 min) or off | **the** menu, shown by the bar |
+//! | `eigen` | our menu window open and closed | the bar's menu, so two again |
+//! | `leiste` | the bar's menu | the bar's menu |
 //!
-//! Bis v0.6.0 war `eigen` die Vorgabe. Damit gab es auf einem
-//! Hyprland-Rechner **zwei** Menüs über dieselbe Sache: unser Fenster am
-//! Linksklick, das der Leiste am Rechtsklick. Die Rückmeldung dazu,
-//! wörtlich: *„Es gibt jetzt ein Rechtsklick und ein Linksklick-Tray-Menü.
-//! Das macht ja keinen Sinn."*
+//! With `eigen` as the default, a Hyprland machine had **two** menus for the
+//! same thing: our window on the left click, the bar's on the right click.
+//! That made no sense to the people using it.
 //!
-//! Gebeten hat er um „Linksklick = Schalter, Rechtsklick = unser Menü, und
-//! der zweite Rechtsklick macht es wieder zu". Die erste Hälfte steht hier.
-//! Die zweite ist auf Omarchy nicht zu bauen, und warum, steht gemessen an
-//! `MENU_ON_ACTIVATE`.
+//! Asked for was "left click = switch, right click = our menu, a second
+//! right click closes it". The first half is here. The second cannot be built
+//! on Omarchy; why is measured at `MENU_ON_ACTIVATE`.
 //!
-//! `MENU_ON_ACTIVATE` ist eine **Konstante** in `ksni::Tray`, also nicht zur
-//! Laufzeit umschaltbar. Deshalb ist `Tray` über `LEISTE` generisch: Es gibt
-//! zwei Ausprägungen derselben Struktur, und `starten` wählt eine. Was der
-//! Klick dann *tut*, steht als `Klick` daneben — dafür braucht es keine
-//! Konstante, und zwei Betriebsarten teilen sich dieselbe Ausprägung.
+//! `MENU_ON_ACTIVATE` is a **constant** in `ksni::Tray`, so it cannot be
+//! switched at runtime. That is why `Tray` is generic over `BAR_MENU`: there
+//! are two instances of the same struct, and `starten` picks one. What the
+//! click then *does* is `Click` next to it; that needs no constant, and two
+//! modes share the same instance.
 //!
-//! Die Entscheidung fällt beim Start, nicht je Klick: Eine Oberfläche
-//! wechselt ihre Fähigkeiten nicht, während ein Tray läuft.
+//! The decision is made at start, not per click: a desktop does not change
+//! its capabilities while a tray runs.
 
 use std::sync::mpsc;
 
@@ -45,144 +42,131 @@ use crate::menue::{self, Eintrag};
 use crate::popup;
 use crate::symbol;
 
-/// Die Kantenlänge der Pixmap. 22 Pixel ist das Mass, in dem Leisten
-/// Tray-Symbole erwarten; grössere werden heruntergerechnet und matschig.
-const KANTE: u32 = 22;
+/// The edge length of the pixmap. 22 pixels is the size bars expect tray
+/// icons in; bigger ones get scaled down and blurry.
+const EDGE: u32 = 22;
 
-/// Womit sich die Betriebsart von Hand festlegen lässt.
+/// The environment variable that sets the mode by hand.
 ///
-/// `schalter` (oder nichts) heisst: Der Linksklick schaltet die Leitung.
-/// `eigen` erzwingt unser Menüfenster am Linksklick, `leiste` das Menü der
-/// Leiste. Alles andere zählt wie nichts.
+/// `schalter` (or nothing) means: the left click switches the relay. `eigen`
+/// forces our menu window on the left click, `leiste` the bar's menu.
+/// Anything else counts as nothing.
 ///
-/// Dass es diesen Schalter gibt, ist keine Unentschlossenheit, sondern der
-/// Rückweg. Die sechs Fassungen des Symbolklicks seit v0.4.1 haben eins
-/// gezeigt: Wenn etwas an diesem Klick klemmt, sitzt jemand an einem
-/// Arbeitsrechner und braucht die andere Fassung **jetzt**, nicht nach einem
-/// Release.
+/// This switch is not indecision but the way back. The icon click has gone
+/// through several versions, and they showed one thing: when something about
+/// this click is stuck, someone sits at a work machine and needs the other
+/// version **now**, not after a release.
 ///
-/// Seit v0.6.1 wird nicht mehr von vornherein nachgesehen, ob es layer-shell
-/// gibt: Die Vorgabe braucht keins. Nur `eigen` braucht es — und genau dort
-/// wird gemessen.
-const SCHALTER: &str = "AI_BRAIN_TRAY_MENUE";
+/// The default needs no layer-shell, so it is not probed up front. Only
+/// `eigen` needs it, and that is exactly where it is measured.
+const MODE_VAR: &str = "AI_BRAIN_TRAY_MENUE";
 
-/// Was der Linksklick auf das Symbol tut.
+/// What the left click on the icon does.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Klick {
-    /// Die Live-Leitung an (30 min) oder aus — die Vorgabe seit v0.6.1,
-    /// und dasselbe, was das Häkchen im Menü tut (`Kern::umschalten`).
-    Schalter,
-    /// Unser eigenes Menüfenster auf und zu (v0.5.4 bis v0.6.0).
-    EigenesFenster,
-    /// Die Leiste öffnet ihr Menü (v0.5.3). `Activate` kommt dann nicht an.
-    MenueDerLeiste,
+enum Click {
+    /// The live relay on (30 min) or off: the default, and the same as the
+    /// checkbox in the menu (`Kern::umschalten`).
+    Switch,
+    /// Our own menu window open and closed.
+    OwnWindow,
+    /// The bar opens its menu. `Activate` does not arrive then.
+    BarMenu,
 }
 
-struct Tray<const LEISTE: bool> {
+struct Tray<const BAR_MENU: bool> {
     kern: Kern,
-    /// Was der Linksklick tut. Bei `LEISTE = true` wird er nie gefragt —
-    /// dann ruft `ksni` `activate` gar nicht.
-    klick: Klick,
-    /// Das eigene Menüfenster — nur bei `Klick::EigenesFenster` benutzt.
-    fenster: popup::Fenster,
+    /// What the left click does. With `BAR_MENU = true` it is never asked:
+    /// `ksni` does not call `activate` at all then.
+    click: Click,
+    /// Our own menu window, only used with `Click::OwnWindow`.
+    window: popup::Fenster,
 }
 
-impl<const LEISTE: bool> ksni::Tray for Tray<LEISTE> {
-    /// **Wer das Menü öffnet: wir oder die Leiste.**
+impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
+    /// **Who opens the menu: us or the bar.**
     ///
-    /// `true` heisst: Die Leiste behandelt das Item als Menü (`ItemIsMenu`),
-    /// öffnet es beim Linksklick selbst und ruft kein `Activate`. `ksni`
-    /// setzt dafür die SNI-Eigenschaft **und** antwortet auf `Activate` mit
-    /// `UnknownMethod("ItemIsMenu")`, woran GNOME und KDE &lt; 6.4 den
-    /// Menüweg erkennen.
+    /// `true` means: the bar treats the item as a menu (`ItemIsMenu`), opens
+    /// it itself on the left click and calls no `Activate`. For that `ksni`
+    /// sets the SNI property **and** answers `Activate` with
+    /// `UnknownMethod("ItemIsMenu")`, which GNOME and KDE &lt; 6.4 take as the
+    /// menu path.
     ///
-    /// `false` heisst: Der Linksklick kommt als `Activate` bei uns an — und
-    /// genau das braucht die Vorgabe, denn der Linksklick **schaltet**.
+    /// `false` means: the left click arrives at us as `Activate`, and that is
+    /// exactly what the default needs, because the left click **switches**.
     ///
-    /// ## Das ist die sechste Fassung dieses Klicks (29.10.2026)
+    /// ## Why the right click can NOT show our window
     ///
-    /// Sie geht dahin zurück, wo v0.4.2 angefangen hat: Der Linksklick
-    /// schaltet die Live-Leitung. Dazwischen lagen vier Fassungen, und die
-    /// Liste steht im README.
+    /// Asked for was: left switches, right shows our menu, a second right
+    /// click closes it. Measured against the source of Omarchy 4.0.4-1 /
+    /// quickshell 0.3.1, the second half fails there, not with us:
     ///
-    /// ## Warum der Rechtsklick NICHT unser Fenster zeigen kann
-    ///
-    /// Gebeten war: links schalten, rechts unser Menü, zweiter Rechtsklick
-    /// macht es zu. Gemessen am Quelltext von Omarchy 4.0.4-1 /
-    /// quickshell 0.3.1 am 29.10.2026 — und daran scheitert die zweite
-    /// Hälfte, nicht an uns:
-    ///
-    /// | Frage | Befund |
+    /// | Question | Finding |
     /// |---|---|
-    /// | Wie meldet quickshell den Rechtsklick? | `Tray.qml`, `MouseArea.onPressed` → `displayMenu()` → `openTrayMenu()`. Bieten wir ein dbusmenu an, endet das **immer** mit `trayMenuOpen = true` — die Karte der Leiste, ohne Umschalten. |
-    /// | Und wenn wir keins anbieten? | `openTrayMenu` nimmt den Zweig `!item.menu` und ruft `item.display(…)`. Das endet in quickshell mit `qCritical "No menu present for"`: Es passiert **nichts**. |
-    /// | Ruft quickshell `ContextMenu`? | **Nie.** Im Programm gibt es genau eine Fundstelle der Zeichenkette, und die liegt im `qt_static_metacall` des erzeugten DBus-Stellvertreters. Die QML-Schnittstelle (`quickshell-service-statusnotifier.qmltypes`) kennt nur `activate`, `secondaryActivate`, `scroll` und `display` — kein `contextMenu`. |
-    /// | Könnte ein spec-treuer Host uns erreichen? | Heute nicht: `ksni` 0.3.7 beantwortet `ContextMenu` selbst mit `UnknownMethod("Not supported, please use `menu`")` und gibt die Eigenschaft `Menu` fest als `/MenuBar` heraus. „Kein dbusmenu anbieten" geht damit gar nicht. |
+    /// | How does quickshell report the right click? | `Tray.qml`, `MouseArea.onPressed` → `displayMenu()` → `openTrayMenu()`. If we offer a dbusmenu, it **always** ends in `trayMenuOpen = true`: the bar's card, without toggling. |
+    /// | And if we offer none? | `openTrayMenu` takes the `!item.menu` branch and calls `item.display(…)`. In quickshell that ends in `qCritical "No menu present for"`: **nothing** happens. |
+    /// | Does quickshell call `ContextMenu`? | **Never.** The binary has exactly one occurrence of the string, in the `qt_static_metacall` of the generated D-Bus proxy. The QML interface (`quickshell-service-statusnotifier.qmltypes`) only knows `activate`, `secondaryActivate`, `scroll` and `display`, no `contextMenu`. |
+    /// | Could a spec-conforming host reach us? | Not today: `ksni` 0.3.7 answers `ContextMenu` itself with `UnknownMethod("Not supported, please use `menu`")` and hands out the `Menu` property fixed as `/MenuBar`. "Offer no dbusmenu" is not possible at all. |
     ///
-    /// **Folge: Auf Omarchy erfahren wir nur den Linksklick.** „Links
-    /// schaltet" und „unser Fenster bleibt erreichbar" schliessen sich dort
-    /// also aus — es gibt nur einen Klick, den wir bekommen, und das Menü
-    /// muss erreichbar bleiben. Deshalb zeigt es die Leiste, am Rechtsklick,
-    /// und es ist das einzige.
+    /// **Consequence: on Omarchy we only learn of the left click.** "Left
+    /// switches" and "our window stays reachable" exclude each other there:
+    /// there is only one click we get, and the menu has to stay reachable.
+    /// So the bar shows it, on the right click, and it is the only one.
     ///
-    /// Was dabei verloren geht, und das ist benannt statt behauptet: Ein
-    /// zweiter Rechtsklick schliesst die Karte der Leiste nicht, und Esc
-    /// schliesst sie auch nicht (`Ui/PopupCard.qml` hat keine Tastenbehandlung).
-    /// Ein Klick daneben schliesst sie — ihr `HyprlandFocusGrab` listet
-    /// `[Karte, Leistenfenster]`, also alles ausser Leiste und Karte.
+    /// What is lost, named rather than claimed: a second right click does not
+    /// close the bar's card, and Esc does not either (`Ui/PopupCard.qml` has
+    /// no key handling). A click next to it does: its `HyprlandFocusGrab`
+    /// lists `[card, bar window]`, so everything except bar and card.
     ///
-    /// Der Befund liegt bei Omarchy, nicht bei uns; nachgebaut wird er hier
-    /// nicht.
+    /// The finding is with Omarchy, not with us; it is not rebuilt here.
     ///
-    /// Verworfen, weil jeder Weg schlimmer wäre als das, was er behebt:
+    /// Rejected, because each way would be worse than what it fixes:
     ///
-    /// | Weg | Warum nicht |
+    /// | Way | Why not |
     /// |---|---|
-    /// | Eine eigene Fläche dauerhaft über dem Symbol | Wir wüssten nicht verlässlich, wo das Symbol liegt (der Bereich fährt ein und aus, Symbole kommen und gehen), und sie würde Hover und Tooltip der Leiste schlucken. |
-    /// | `Tray.qml` ändern | Eine Paketdatei, beim nächsten `omarchy`-Update weg. |
-    /// | Ein leeres dbusmenu anbieten | Die Karte geht trotzdem auf: `fittedContentHeight` setzt den Innenabstand als Untergrenze, es erscheint ein leerer Kasten von etwa 232×20 px. |
-    /// | Bei `AboutToShow` einen Auffänger aufziehen | Er läge **über** der Karte und würde deren Zeilen schlucken. Nur die Leistenzeile abzudecken wäre denkbar, hängt aber daran, wie Hyprland den Fokus-Griff löst — vorgemerkt, bis die jetzige Fassung im Alltag erprobt ist. |
+    /// | A surface of our own permanently over the icon | We would not reliably know where the icon is (the area slides in and out, icons come and go), and it would swallow the bar's hover and tooltip. |
+    /// | Change `Tray.qml` | A package file, gone at the next `omarchy` update. |
+    /// | Offer an empty dbusmenu | The card opens anyway: `fittedContentHeight` uses the padding as a lower bound, and an empty box of about 232×20 px appears. |
+    /// | Put up a catcher on `AboutToShow` | It would lie **over** the card and swallow its rows. Covering only the bar row would be conceivable, but depends on how Hyprland releases the focus grab; noted until the current version has proven itself in daily use. |
     ///
-    /// Auf waybar, KDE, GNOME, macOS und Windows ist die Bitte damit
-    /// **vollständig** erfüllt: Dort ist das Menü am Rechtsklick ein
-    /// richtiges Menü mit Griff, das beim zweiten Klick und beim Klick
-    /// daneben zugeht. Fehlen tut nur Omarchys Karte etwas.
-    const MENU_ON_ACTIVATE: bool = LEISTE;
+    /// On waybar, KDE, GNOME, macOS and Windows the request is **fully** met:
+    /// there the right-click menu is a proper menu with a grab that closes on
+    /// the second click and on a click next to it. Only Omarchy's card lacks
+    /// something.
+    const MENU_ON_ACTIVATE: bool = BAR_MENU;
 
-    /// Der Linksklick.
+    /// The left click.
     ///
-    /// Kommt nur an, solange `MENU_ON_ACTIVATE` falsch ist — und bei
-    /// `Klick::EigenesFenster` zusätzlich nur, solange kein Menü offen ist:
-    /// Steht eins, liegt unser Auffänger über der Leiste und nimmt den Klick.
+    /// Only arrives while `MENU_ON_ACTIVATE` is false, and with
+    /// `Click::OwnWindow` additionally only while no menu is open: if one is,
+    /// our catcher lies over the bar and takes the click.
     fn activate(&mut self, _x: i32, _y: i32) {
-        match self.klick {
-            // Die Vorgabe. Was dabei entschieden wird — und dass ohne
-            // Antwort NICHT geschaltet wird —, steht in `Kern::umschalten`
-            // und gilt für das Häkchen im Menü genauso.
-            Klick::Schalter => self.kern.umschalten(),
+        match self.click {
+            // The default. What is decided here, and that nothing is switched
+            // without an answer, is in `Kern::umschalten` and applies to the
+            // checkbox in the menu just the same.
+            Click::Switch => self.kern.umschalten(),
 
-            Klick::EigenesFenster => {
-                if self.fenster.offen() {
-                    self.fenster.schliessen();
+            Click::OwnWindow => {
+                if self.window.offen() {
+                    self.window.schliessen();
                     return;
                 }
 
-                let eintraege = menue::bauen(&self.kern);
+                let entries = menue::bauen(&self.kern);
 
-                if let Err(grund) = self.fenster.oeffnen(&eintraege, self.kern.signalweg()) {
-                    // Kein stilles Scheitern: Ein Klick, der nichts tut, ist
-                    // genau die Beschwerde, mit der alles angefangen hat. Die
-                    // Zeile steht im Protokoll des Trays, und der Fehler im
-                    // Menü selbst.
-                    eprintln!("Menu window did not open: {grund}");
-                    crate::kern::fehler_melden(grund);
+                if let Err(reason) = self.window.oeffnen(&entries, self.kern.signalweg()) {
+                    // No silent failure: a click that does nothing is exactly
+                    // the complaint this started with. The line goes to the
+                    // tray's log, and the error into the menu itself.
+                    eprintln!("Menu window did not open: {reason}");
+                    crate::kern::fehler_melden(reason);
                 }
             }
 
-            // Mit `MENU_ON_ACTIVATE = true` ruft `ksni` das hier nicht
-            // einmal. Der Zweig steht da, damit niemand aus dem Vorhandensein
-            // der Methode schliesst, dass der Klick etwas tut.
-            Klick::MenueDerLeiste => {}
+            // With `MENU_ON_ACTIVATE = true` `ksni` does not even call this.
+            // The arm is here so nobody concludes from the method's existence
+            // that the click does something.
+            Click::BarMenu => {}
         }
     }
 
@@ -194,58 +178,59 @@ impl<const LEISTE: bool> ksni::Tray for Tray<LEISTE> {
         "AI Brain".into()
     }
 
-    /// Leer, mit Absicht.
+    /// Empty, on purpose.
     ///
-    /// Nennt ein Item einen Symbolnamen, nimmt die Leiste **den** und lässt
-    /// die Pixmap liegen. Genau das war der Grund für „dunkel auf dunkel":
-    /// Das Theme entscheidet über die Farbe, und keine Zusage über den
-    /// Kontrast zur Leiste kommt dabei heraus. Siehe `symbol.rs`.
+    /// If an item names an icon, the bar takes **that** and ignores the
+    /// pixmap. That was the cause of "dark on dark": the theme decides the
+    /// colour, and no promise about the contrast to the bar comes with it.
+    /// See `symbol.rs`.
     fn icon_name(&self) -> String {
         String::new()
     }
 
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         let a = self.kern.ansicht();
-        let bild = symbol::zeichnen(a.farbe, a.gefuellt, KANTE);
+        let image = symbol::zeichnen(a.farbe, a.gefuellt, EDGE);
+        #[expect(clippy::cast_possible_wrap, reason = "the edge is EDGE, 22 pixels")]
+        let edge = image.kante as i32;
 
         vec![ksni::Icon {
-            width: bild.kante as i32,
-            height: bild.kante as i32,
-            data: bild.argb(),
+            width: edge,
+            height: edge,
+            data: image.argb(),
         }]
     }
 
     fn tool_tip(&self) -> ksni::ToolTip {
         let a = self.kern.ansicht();
 
-        let mut zeilen = vec![a.leitung];
+        let mut lines = vec![a.leitung];
 
-        if let Some(lage) = a.lage {
-            zeilen.push(lage);
+        if let Some(situation) = a.lage {
+            lines.push(situation);
         }
 
-        if let Some(quelle) = a.quelle {
-            zeilen.push(quelle);
+        if let Some(source) = a.quelle {
+            lines.push(source);
         }
 
         ksni::ToolTip {
             title: format!("AI Brain — {}", a.verbindung),
-            description: zeilen.join("\n"),
+            description: lines.join("\n"),
             ..Default::default()
         }
     }
 
-    /// Das Menü — in der Vorgabe **das** Menü, am Rechtsklick.
+    /// The menu: by default **the** menu, on the right click.
     ///
-    /// Gebaut aus `menue::bauen`, nicht hier zusammengestellt: Unter
-    /// `AI_BRAIN_TRAY_MENUE=eigen` gibt es zwei Menüs für dieselbe Sache
-    /// (unser Fenster am Linksklick, dieses am Rechtsklick), und zwei Listen
-    /// wären zwei Gelegenheiten, verschieden zu sein — bis v0.5.3 war das
-    /// zwischen Linux und macOS schon so.
+    /// Built from `menue::bauen`, not put together here: under
+    /// `AI_BRAIN_TRAY_MENUE=eigen` there are two menus for the same thing (our
+    /// window on the left click, this one on the right click), and two lists
+    /// would be two chances to differ.
     ///
-    /// Dass diese Liste da ist, ist ausserdem die Bedingung dafür, dass der
-    /// Rechtsklick überhaupt etwas tut: Ohne dbusmenu zeigt quickshell gar
-    /// nichts. Siehe `MENU_ON_ACTIVATE`.
+    /// This list being there is also the condition for the right click doing
+    /// anything at all: without a dbusmenu quickshell shows nothing. See
+    /// `MENU_ON_ACTIVATE`.
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::{CheckmarkItem, MenuItem, StandardItem};
 
@@ -280,13 +265,12 @@ impl<const LEISTE: bool> ksni::Tray for Tray<LEISTE> {
                     aktiv,
                     aktion,
                 } => {
-                    // Kein `process::exit` im Rückruf: Der läuft im
-                    // D-Bus-Faden, und ein Prozess, der mitten in einer
-                    // Antwort endet, lässt die Leiste auf eine Antwort
-                    // warten, die nicht mehr kommt. `Aktion::Beenden` geht
-                    // deshalb über ein Signal an den Haupt-Faden — siehe
-                    // `Kern::beenden`.
-                    let symbol_name = if matches!(aktion, crate::menue::Aktion::Beenden) {
+                    // No `process::exit` in the callback: it runs in the
+                    // D-Bus thread, and a process ending in the middle of a
+                    // reply leaves the bar waiting for an answer that never
+                    // comes. `Aktion::Beenden` therefore goes through a signal
+                    // to the main thread, see `Kern::beenden`.
+                    let icon_name = if matches!(aktion, crate::menue::Aktion::Beenden) {
                         "application-exit"
                     } else {
                         ""
@@ -295,7 +279,7 @@ impl<const LEISTE: bool> ksni::Tray for Tray<LEISTE> {
                     StandardItem {
                         label: text,
                         enabled: aktiv,
-                        icon_name: symbol_name.to_string(),
+                        icon_name: icon_name.to_string(),
                         activate: Box::new(move |t: &mut Self| t.kern.tun(&aktion)),
                         ..Default::default()
                     }
@@ -306,55 +290,55 @@ impl<const LEISTE: bool> ksni::Tray for Tray<LEISTE> {
     }
 }
 
-/// Was der Linksklick auf diesem Rechner tun soll.
+/// What the left click should do on this machine.
 ///
-/// Getrennt von der Umgebungsvariablen, damit die Entscheidung prüfbar ist:
-/// Ein Test, der `set_var` ruft, greift in alle gleichzeitig laufenden Tests
-/// hinein — und seit Rust 2024 ist `set_var` zu Recht `unsafe`.
+/// Separate from the environment variable so the decision can be tested: a
+/// test calling `set_var` reaches into every test running at the same time,
+/// and since Rust 2024 `set_var` is rightly `unsafe`.
 ///
-/// `layer_shell` ist die Messung, ob es hier `zwlr_layer_shell_v1` gibt. Sie
-/// zählt **nur** für `eigen`: Wer ein Fenster verlangt, das wir nicht
-/// zeichnen können, bekommt den Schalter und eine Zeile im Protokoll — ein
-/// Klick, der nichts tut, ist schlimmer als der falsche Klick.
-fn entscheiden(wert: &str, layer_shell: impl FnOnce() -> bool) -> Klick {
-    match wert.trim() {
+/// `layer_shell` measures whether `zwlr_layer_shell_v1` exists here. It
+/// counts **only** for `eigen`: whoever asks for a window we cannot draw gets
+/// the switch and a line in the log; a click that does nothing is worse than
+/// the wrong click.
+fn decide(value: &str, layer_shell: impl FnOnce() -> bool) -> Click {
+    match value.trim() {
         "eigen" => {
             if layer_shell() {
-                Klick::EigenesFenster
+                Click::OwnWindow
             } else {
                 eprintln!(
-                    "{SCHALTER}=eigen, but there is no wlr-layer-shell here — \
+                    "{MODE_VAR}=eigen, but there is no wlr-layer-shell here — \
                      a left click switches the relay instead."
                 );
-                Klick::Schalter
+                Click::Switch
             }
         }
-        "leiste" => Klick::MenueDerLeiste,
-        _ => Klick::Schalter,
+        "leiste" => Click::BarMenu,
+        _ => Click::Switch,
     }
 }
 
-fn klick_art() -> Klick {
-    entscheiden(
-        &std::env::var(SCHALTER).unwrap_or_default(),
+fn click_mode() -> Click {
+    decide(
+        &std::env::var(MODE_VAR).unwrap_or_default(),
         popup::moeglich,
     )
 }
 
-/// Gibt es hier eine Leiste, die Symbole annimmt?
+/// Is there a bar here that accepts icons?
 ///
-/// Der Versuch selbst ist die Prüfung: Bei fehlendem Watcher gibt `spawn`
-/// einen Fehler, und ein Tray ohne Watcher startet sonst und bleibt
-/// **unsichtbar** — der unangenehmere Fall, weil nichts darauf hinweist.
+/// The attempt itself is the check: without a watcher `spawn` returns an
+/// error, while a tray without a watcher would otherwise start and stay
+/// **invisible**, the nastier case, because nothing points to it.
 pub fn pruefen() -> Result<(), String> {
     let (tx, _rx) = mpsc::channel();
 
-    // Die Betriebsart ist für diese Frage gleichgültig — es geht um den
-    // Watcher, nicht um den Klick.
+    // The mode does not matter for this question: it is about the watcher,
+    // not the click.
     let handle = Tray::<false> {
         kern: Kern::neu(tx),
-        klick: Klick::Schalter,
-        fenster: popup::Fenster::keins(),
+        click: Click::Switch,
+        window: popup::Fenster::keins(),
     }
     .spawn()
     .map_err(|e| format!("No bar with StatusNotifier: {e}"))?;
@@ -365,21 +349,21 @@ pub fn pruefen() -> Result<(), String> {
 }
 
 pub fn starten() -> Result<(), String> {
-    match klick_art() {
-        // Nur hier darf die Leiste das Menü am Linksklick öffnen, und nur
-        // hier ist `ItemIsMenu` wahr.
-        Klick::MenueDerLeiste => laufen::<true>(Klick::MenueDerLeiste),
-        andere => laufen::<false>(andere),
+    match click_mode() {
+        // Only here may the bar open the menu on the left click, and only
+        // here is `ItemIsMenu` true.
+        Click::BarMenu => run::<true>(Click::BarMenu),
+        other => run::<false>(other),
     }
 }
 
-fn laufen<const LEISTE: bool>(klick: Klick) -> Result<(), String> {
-    let (signal, geweckt) = mpsc::channel();
+fn run<const BAR_MENU: bool>(click: Click) -> Result<(), String> {
+    let (signal, woken) = mpsc::channel();
 
-    let handle = Tray::<LEISTE> {
+    let handle = Tray::<BAR_MENU> {
         kern: Kern::neu(signal),
-        klick,
-        fenster: popup::Fenster::keins(),
+        click,
+        window: popup::Fenster::keins(),
     }
     .spawn()
     .map_err(|e| {
@@ -388,12 +372,12 @@ fn laufen<const LEISTE: bool>(klick: Klick) -> Result<(), String> {
 
     loop {
         let wissen = crate::harness::abfragen();
-        let fehler = crate::kern::fehler_abholen();
+        let error = crate::kern::fehler_abholen();
 
-        handle.update(|t: &mut Tray<LEISTE>| {
+        handle.update(|t: &mut Tray<BAR_MENU>| {
             t.kern.wissen = wissen;
-            if fehler.is_some() {
-                t.kern.letzter_fehler = fehler;
+            if error.is_some() {
+                t.kern.letzter_fehler = error;
             }
         });
 
@@ -401,32 +385,30 @@ fn laufen<const LEISTE: bool>(klick: Klick) -> Result<(), String> {
             return Ok(());
         }
 
-        // Nach einer Aktion sofort, sonst im Takt.
-        match geweckt.recv_timeout(TAKT) {
-            Ok(Signal::Gewaehlt(aktion)) => {
-                // Der Punkt kam aus unserem Menüfenster. Ausgeführt wird er
-                // hier und nicht dort: `Kern` liegt im Tray, und was ein
-                // Punkt bedeutet, soll es nur einmal geben.
-                handle.update(|t: &mut Tray<LEISTE>| t.kern.tun(&aktion));
+        // Right away after an action, otherwise at the tick.
+        match woken.recv_timeout(TAKT) {
+            Ok(Signal::Gewaehlt(action)) => {
+                // The item came from our menu window. It is carried out here
+                // and not there: `Kern` lives in the tray, and what an item
+                // means should exist only once.
+                handle.update(|t: &mut Tray<BAR_MENU>| t.kern.tun(&action));
             }
 
             Ok(Signal::Ende) => {
-                // Dem Menue-Aufruf noch seine Antwort lassen.
+                // Let the menu call have its reply first.
                 //
-                // Gemessen am 27.10.2026: Ohne diese Atempause meldet der
-                // Aufrufer „Remote peer disconnected", weil der Prozess
-                // endet, bevor ksni auf das `Event` des Menues antworten
-                // konnte. Der Tray verschwindet dabei korrekt — aber die
-                // Leiste sieht einen Verbindungsabbruch statt eines
-                // beantworteten Klicks, und das steht dann in ihrem
-                // Protokoll.
+                // Measured: without this pause the caller reports "Remote
+                // peer disconnected", because the process ends before ksni
+                // could answer the menu's `Event`. The tray disappears
+                // correctly, but the bar sees a dropped connection instead of
+                // an answered click, and that ends up in its log.
                 std::thread::sleep(std::time::Duration::from_millis(250));
 
                 handle.shutdown().wait();
                 return Ok(());
             }
 
-            _ => continue,
+            _ => {}
         }
     }
 }
@@ -435,97 +417,92 @@ fn laufen<const LEISTE: bool>(klick: Klick) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    /// Die Zusage an den Klick, in zwei Zeilen festgenagelt.
+    /// The promise to the click, nailed down in two lines.
     ///
-    /// Diese Konstante ist die ganze Entscheidung darüber, ob wir den
-    /// Linksklick überhaupt **sehen**, und sie hat zwischen v0.5.0, v0.5.1,
-    /// v0.5.3 und v0.5.4 viermal den Wert gewechselt — jedes Mal auf eine
-    /// ausdrückliche Rückmeldung hin, nie beim Aufräumen nebenbei. Deshalb steht
-    /// hier eine Probe und kein Kommentar.
+    /// This constant is the whole decision on whether we **see** the left
+    /// click at all, and it has changed value several times, each time on
+    /// explicit feedback, never while tidying up on the side. So there is a
+    /// probe here and not a comment.
     ///
-    /// Geprüft wird in einem `const`-Block, nicht zur Laufzeit: Der Wert ist
-    /// zur Übersetzungszeit bekannt, also soll der Übersetzer schimpfen und
-    /// nicht erst der Testlauf.
+    /// Checked in a `const` block, not at runtime: the value is known at
+    /// compile time, so the compiler should complain and not only the test
+    /// run.
     #[test]
-    fn nur_die_leisten_fassung_laesst_den_klick_liegen() {
+    fn only_the_bar_menu_version_leaves_the_click_alone() {
         const {
             assert!(
                 !<Tray<false> as ksni::Tray>::MENU_ON_ACTIVATE,
-                "Ohne ItemIsMenu=false kommt kein Activate an — dann schaltet der Linksklick nicht"
-            )
+                "Without ItemIsMenu=false no Activate arrives, and the left click does not switch"
+            );
         };
 
         const {
             assert!(
                 <Tray<true> as ksni::Tray>::MENU_ON_ACTIVATE,
-                "In der Leisten-Fassung muss die Leiste das Menü öffnen — sonst tut der Klick nichts"
-            )
+                "In the bar-menu version the bar has to open the menu, or the click does nothing"
+            );
         };
     }
 
-    /// Die Vorgabe ist der Schalter — und sie fragt nicht nach layer-shell.
-    ///
-    /// Das ist der Unterschied zu v0.5.4 bis v0.6.0: Dort entschied die
-    /// Messung, und auf einem Hyprland-Rechner kam dabei das eigene Fenster
-    /// heraus. Jetzt braucht die Vorgabe nichts, was gemessen werden müsste.
+    /// The default is the switch, and it does not ask for layer-shell.
     #[test]
-    fn ohne_schalter_schaltet_der_linksklick() {
-        for wert in ["", "ja", "1", "wayland", "unsinn", "schalter"] {
+    fn without_the_variable_the_left_click_switches() {
+        for value in ["", "ja", "1", "wayland", "unsinn", "schalter"] {
             assert_eq!(
-                entscheiden(wert, || panic!("gemessen, obwohl nicht nötig")),
-                Klick::Schalter,
-                "{wert}"
+                decide(value, || panic!("measured although not needed")),
+                Click::Switch,
+                "{value}"
             );
         }
     }
 
-    /// Der Schalter von Hand schlägt die Vorgabe, in beide Richtungen.
+    /// The variable set by hand beats the default, in both directions.
     #[test]
-    fn der_schalter_von_hand_waehlt_die_fassung() {
-        assert_eq!(entscheiden("eigen", || true), Klick::EigenesFenster);
-        assert_eq!(entscheiden("leiste", || true), Klick::MenueDerLeiste);
+    fn the_variable_picks_the_version() {
+        assert_eq!(decide("eigen", || true), Click::OwnWindow);
+        assert_eq!(decide("leiste", || true), Click::BarMenu);
         assert_eq!(
-            entscheiden(" eigen ", || true),
-            Klick::EigenesFenster,
-            "Leerzeichen zählen nicht"
+            decide(" eigen ", || true),
+            Click::OwnWindow,
+            "spaces do not count"
         );
     }
 
-    /// `eigen` ohne layer-shell gibt den Schalter, nicht einen toten Klick.
+    /// `eigen` without layer-shell gives the switch, not a dead click.
     ///
-    /// Ein Fenster, das wir nicht zeichnen können, wäre ein Klick, der nichts
-    /// tut — genau die Beschwerde, mit der alles angefangen hat.
+    /// A window we cannot draw would be a click that does nothing, exactly
+    /// the complaint this started with.
     #[test]
-    fn eigen_ohne_layer_shell_faellt_auf_den_schalter_zurueck() {
-        assert_eq!(entscheiden("eigen", || false), Klick::Schalter);
+    fn eigen_without_layer_shell_falls_back_to_the_switch() {
+        assert_eq!(decide("eigen", || false), Click::Switch);
 
-        // `leiste` braucht kein layer-shell und fragt auch nicht danach.
+        // `leiste` needs no layer-shell and does not ask for it either.
         assert_eq!(
-            entscheiden("leiste", || panic!("gemessen, obwohl nicht nötig")),
-            Klick::MenueDerLeiste
+            decide("leiste", || panic!("measured although not needed")),
+            Click::BarMenu
         );
     }
 
-    /// Beide Menüs kommen aus derselben Liste.
+    /// Both menus come from the same list.
     ///
-    /// Die Probe schaut nicht auf ksni (das braucht einen D-Bus), sondern auf
-    /// die Quelle: `menue::bauen` ist die einzige Stelle, an der Punkte
-    /// entstehen. Wer hier eine zweite anlegt, bricht diese Probe nicht —
-    /// aber die Zählung in `menue::tests` hält die Liste selbst fest.
+    /// The probe does not look at ksni (that needs a D-Bus) but at the
+    /// source: `menue::bauen` is the only place items come from. Adding a
+    /// second one does not break this probe, but the count in `menue::tests`
+    /// pins the list itself.
     #[test]
-    fn das_menue_kommt_aus_der_geteilten_liste() {
+    fn the_menu_comes_from_the_shared_list() {
         let (tx, _rx) = mpsc::channel();
         let kern = Kern::neu(tx);
 
-        let eintraege = menue::bauen(&kern);
+        let entries = menue::bauen(&kern);
 
         assert!(
-            eintraege.iter().any(|e| e.text() == Some("Live relay")),
-            "{eintraege:?}"
+            entries.iter().any(|e| e.text() == Some("Live relay")),
+            "{entries:?}"
         );
         assert!(
-            eintraege.iter().any(|e| e.text() == Some("Quit tray")),
-            "{eintraege:?}"
+            entries.iter().any(|e| e.text() == Some("Quit tray")),
+            "{entries:?}"
         );
     }
 }

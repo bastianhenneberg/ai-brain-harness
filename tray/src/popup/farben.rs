@@ -1,229 +1,219 @@
-//! Die Farben und Masse des Menüfensters — aus dem Theme, nicht erfunden.
+//! Colours and sizes of the menu window — taken from the theme, not invented.
 //!
-//! ## Woher sie kommen
+//! ## Where they come from
 //!
-//! Omarchy legt das aktuelle Theme unter
-//! `~/.local/state/omarchy/current/theme/` ab (ein Verweis auf das gewählte
-//! Theme). Drei Dateien zählen hier:
+//! Omarchy keeps the current theme under
+//! `~/.local/state/omarchy/current/theme/` (a link to the chosen theme).
+//! Three files matter here:
 //!
-//! | Datei | Was |
+//! | File | What |
 //! |---|---|
-//! | `<theme>/shell.toml` | die **Oberflächen**: `[bar]`, `[popups]`, `[controls]`, `[font]`, `[spacing]`, `[hyprland]` |
-//! | `<theme>/colors.toml` | die Grundtöne, auf die `shell.toml` zurückgeht |
-//! | `~/.config/omarchy/shell.toml` | die **Nutzer-Überlage**, die jeden Themewechsel überlebt |
+//! | `<theme>/shell.toml` | the **surfaces**: `[bar]`, `[popups]`, `[controls]`, `[font]`, `[spacing]`, `[hyprland]` |
+//! | `<theme>/colors.toml` | the base tones `shell.toml` refers to |
+//! | `~/.config/omarchy/shell.toml` | the **user overlay** that survives every theme switch |
 //!
-//! Die Überlage ist nicht Beiwerk: `omarchy display text size` schreibt
-//! genau dorthin, und zwar `[font] base-size`. Daran hängt in Omarchy die
-//! **ganze** Grössenrechnung — Schriftstufen *und* Abstände (`scale-with-font`).
-//! Wer nur die Themedatei liest, zeichnet auf einem Rechner mit vergrösserter
-//! Schrift ein Menü in Normalgrösse neben eine vergrösserte Leiste. Gelesen
-//! wird deshalb erst das Theme, dann die Überlage darüber — dieselbe
-//! Reihenfolge wie in `Commons/Color.qml` (`mergeShell`).
+//! The overlay matters: `omarchy display text size` writes exactly there,
+//! namely `[font] base-size`. Omarchy derives **all** sizes from it — font
+//! steps *and* spacing (`scale-with-font`). Reading only the theme file
+//! draws a normal-sized menu next to an enlarged bar on a machine with a
+//! larger text size. So the theme is read first and the overlay on top —
+//! the same order as in `Commons/Color.qml` (`mergeShell`).
 //!
-//! ## Welche Zahlen Omarchys Tray-Menü wirklich benutzt
+//! ## Which numbers Omarchy's tray menu really uses
 //!
-//! Abgelesen an `Ui/PopupCard.qml` und `plugins/bar/widgets/Tray.qml`
+//! Read off `Ui/PopupCard.qml` and `plugins/bar/widgets/Tray.qml`
 //! (Omarchy 4.0.4-1, quickshell 0.3.1):
 //!
-//! | Stelle | Omarchy | hier |
+//! | Place | Omarchy | here |
 //! |---|---|---|
-//! | Polster der Karte | `Style.space(8)` | [`Stil::polster`] |
-//! | Rahmen | `foreground` @ 0.45, `max(1, space(2))` | [`Stil::rahmen`], [`Stil::rahmenbreite`] |
-//! | Radius | `Style.cornerRadius` = Hyprlands `decoration:rounding` | [`Stil::radius`] |
-//! | Zeile | `Style.space(30)` | [`Stil::zeilenhoehe`] |
-//! | Hover | `hoverFillFor(fg, fg)`, Radius `max(2, radius)` | [`Stil::auswahl`], [`Stil::hover_radius`] |
-//! | Trenner | Zeile `space(11)`, 1 px, Einzug `space(10)`, `popups.border` × 0.45 | [`Stil::trennerhoehe`] … |
-//! | Häkchenspalte | `space(22)`, Text ab `space(28)` | [`Stil::haken_spalte`], [`Stil::text_einzug`] |
-//! | Schrift | `Style.font.bodySmall` = `round(base-size × 0.917)` | [`Stil::schriftgrad`] |
-//! | Ausgegraut | ganze Zeile `opacity: 0.45` | [`Stil::matt`] |
-//! | Soll-Breite | `space(232)` | [`Stil::breite_soll`] |
+//! | Card padding | `Style.space(8)` | [`Stil::polster`] |
+//! | Border | `foreground` @ 0.45, `max(1, space(2))` | [`Stil::rahmen`], [`Stil::rahmenbreite`] |
+//! | Radius | `Style.cornerRadius` = Hyprland's `decoration:rounding` | [`Stil::radius`] |
+//! | Row | `Style.space(30)` | [`Stil::zeilenhoehe`] |
+//! | Hover | `hoverFillFor(fg, fg)`, radius `max(2, radius)` | [`Stil::auswahl`], [`Stil::hover_radius`] |
+//! | Separator | row `space(11)`, 1 px, inset `space(10)`, `popups.border` × 0.45 | [`Stil::trennerhoehe`] … |
+//! | Check column | `space(22)`, text from `space(28)` | [`Stil::haken_spalte`], [`Stil::text_einzug`] |
+//! | Font | `Style.font.bodySmall` = `round(base-size × 0.917)` | [`Stil::schriftgrad`] |
+//! | Disabled | whole row `opacity: 0.45` | [`Stil::matt`] |
+//! | Target width | `space(232)` | [`Stil::breite_soll`] |
 //!
-//! **Wichtig und auf dem ersten Blick überraschend:** Das Tray-Menü setzt
-//! `padding` und die Zeilenhöhe als *Literale* (`Style.space(8)`,
-//! `Style.space(30)`) und nicht über die Token `[spacing] popup-padding`
-//! bzw. `popup-row-height`. Ein Theme, das diese Token verstellt, ändert
-//! Omarchys Tray-Menü also **nicht** — und darf unseres deshalb auch nicht
-//! ändern. Hier stand bis v0.5.5 genau das: `popup-row-height` wurde gelesen
-//! und hätte das Menü von der Leiste wegbewegt, an der es hängen soll.
-//! Was durchkommt, ist `[spacing] scale` und `[font] base-size` — über
-//! `space()` gehen beide in jede dieser Zahlen ein.
+//! **Important and surprising at first sight:** the tray menu sets `padding`
+//! and the row height as *literals* (`Style.space(8)`, `Style.space(30)`),
+//! not through the tokens `[spacing] popup-padding` and `popup-row-height`.
+//! A theme that changes those tokens does **not** change Omarchy's tray
+//! menu — so it must not change ours either; reading `popup-row-height`
+//! would move the menu away from the bar it hangs off. What does come
+//! through is `[spacing] scale` and `[font] base-size`: via `space()` both
+//! enter every one of these numbers.
 //!
-//! ## Warum ein eigener Mini-Leser statt der `toml`-Kiste
+//! ## Why a small reader of our own instead of the `toml` crate
 //!
-//! Gebraucht wird `[abschnitt]` plus `schluessel = wert` — sonst nichts, kein
-//! Array, keine Tabelle in einer Tabelle, keine mehrzeiligen Zeichenketten.
-//! Dafür eine Kiste samt `serde`-Ableitung mitzuschleppen, kostet mehr als es
-//! trägt; das hier sind dreissig Zeilen, die genau das können und an einer
-//! fremden Datei nicht scheitern, sondern auf die Vorgaben zurückfallen.
+//! All we need is `[section]` plus `key = value` — no arrays, no nested
+//! tables, no multi-line strings. A crate plus `serde` derive costs more
+//! than it gives; these thirty lines do exactly that and, on a foreign file,
+//! fall back to the defaults instead of failing.
 //!
-//! **Ohne Theme sieht es trotzdem gut aus.** Jede Angabe hat eine Vorgabe
-//! (Tokyo-Night-nahes Dunkel), und ein fehlendes Theme ist der Normalfall auf
-//! jedem Rechner, der nicht Omarchy ist — waybar, KDE, GNOME.
+//! **Without a theme it still looks right.** Every value has a default
+//! (a dark close to Tokyo Night), and a missing theme is the normal case on
+//! every machine that is not Omarchy — waybar, KDE, GNOME.
 //!
-//! ## Ein Themewechsel kommt von selbst mit
+//! ## A theme switch is picked up by itself
 //!
-//! Hier wacht nichts über eine Datei. Das Menüfenster ist ein eigener
-//! Prozess, der bei jedem Klick neu startet und dabei [`Stil::aus_theme`]
-//! aufruft: Es gibt keinen Zustand, der veralten könnte. `omarchy theme set`
-//! tauscht den Inhalt von `current/theme` (der Pfad bleibt, siehe Wiki
-//! *Omarchy: eigene Apps dynamisch ans Theme koppeln*) — das nächste Öffnen
-//! liest das Neue. Ein Wächter wäre Aufwand für einen Fall, den die Bauform
-//! schon abdeckt.
+//! Nothing watches a file here. The menu window is its own process that
+//! starts fresh on every click and calls [`Stil::aus_theme`]: there is no
+//! state that could go stale. `omarchy theme set` swaps the content of
+//! `current/theme` (the path stays the same), so the next opening reads the
+//! new theme. A watcher would be effort for a case the design already covers.
 
 use std::collections::HashMap;
 
-/// Eine Farbe, wie gezeichnet wird: vorgemultipliziertes ARGB kommt erst beim
-/// Malen, hier stehen die Kanäle einzeln.
+/// A colour as drawn: premultiplied ARGB only comes when painting, here the
+/// channels are kept separately.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Farbe {
     pub r: u8,
     pub g: u8,
     pub b: u8,
-    /// 0.0 unsichtbar bis 1.0 deckend.
+    /// 0.0 invisible to 1.0 opaque.
     pub a: f32,
 }
 
 impl Farbe {
-    pub const fn neu(r: u8, g: u8, b: u8, a: f32) -> Self {
+    pub const fn new(r: u8, g: u8, b: u8, a: f32) -> Self {
         Self { r, g, b, a }
     }
 
-    /// Dieselbe Farbe mit anderer Deckung.
+    /// The same colour with a different opacity.
     ///
-    /// **Ersetzt** die Deckung, multipliziert sie nicht — genau wie
-    /// `Util.alpha` in `Commons/Util.qml`, aus dem jedes `*-alpha` des Themes
-    /// kommt. Wer hier multipliziert, bekommt bei einem Theme mit
-    /// halbdurchsichtiger Vorgabe eine zweite Abschwächung obendrauf.
-    pub fn mit_alpha(self, a: f32) -> Self {
+    /// **Replaces** the opacity instead of multiplying it — exactly like
+    /// `Util.alpha` in `Commons/Util.qml`, where every `*-alpha` of the theme
+    /// comes from. Multiplying would fade a theme with a translucent default
+    /// a second time.
+    pub fn with_alpha(self, a: f32) -> Self {
         Self { a, ..self }
     }
 
-    /// Dieselbe Farbe, um `faktor` blasser — für das, was Omarchy mit
-    /// `opacity` auf einer ganzen Zeile macht.
-    pub fn blasser(self, faktor: f32) -> Self {
+    /// The same colour, faded by `factor` — for what Omarchy does with
+    /// `opacity` on a whole row.
+    pub fn blasser(self, factor: f32) -> Self {
         Self {
-            a: (self.a * faktor).clamp(0.0, 1.0),
+            a: (self.a * factor).clamp(0.0, 1.0),
             ..self
         }
     }
 
-    /// `#rrggbb`, `#rgb` oder `#rrggbbaa`.
+    /// `#rrggbb`, `#rgb` or `#rrggbbaa`.
     ///
-    /// Auch `rgba(1a1b26ff)` — so schreibt Hyprland Farben, und `shell.toml`
-    /// erlaubt diese Schreibweise für Rahmen samt Verlauf. Vom Verlauf nehmen
-    /// wir den ersten Ton: Ein Verlauf auf einem 2-Pixel-Rahmen ist nicht der
-    /// Unterschied, an dem dieses Fenster hängt.
-    pub fn lesen(wert: &str) -> Option<Self> {
-        let wert = wert.trim().trim_matches('"').trim();
+    /// Also `rgba(1a1b26ff)` — Hyprland writes colours that way, and
+    /// `shell.toml` allows it for borders including gradients. Of a gradient
+    /// we take the first tone: a gradient on a 2-pixel border is not what
+    /// this window depends on.
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().trim_matches('"').trim();
 
-        if let Some(rest) = wert
+        if let Some(rest) = value
             .strip_prefix("rgba(")
-            .or_else(|| wert.strip_prefix("rgb("))
+            .or_else(|| value.strip_prefix("rgb("))
         {
-            let inhalt = rest.split(')').next()?.trim();
-            return Self::aus_hex(inhalt);
+            let inner = rest.split(')').next()?.trim();
+            return Self::from_hex(inner);
         }
 
-        // Ein Verlauf: „#aaa #bbb 45deg" oder „rgba(…) rgba(…) 45deg".
-        let erster = wert.split_whitespace().next()?;
+        // A gradient: "#aaa #bbb 45deg" or "rgba(…) rgba(…) 45deg".
+        let first = value.split_whitespace().next()?;
 
-        Self::aus_hex(erster.trim_start_matches('#'))
+        Self::from_hex(first.trim_start_matches('#'))
     }
 
-    fn aus_hex(h: &str) -> Option<Self> {
+    fn from_hex(h: &str) -> Option<Self> {
         let h = h.trim().trim_start_matches('#');
-        let zahl = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
+        let byte = |i: usize| u8::from_str_radix(h.get(i..i + 2)?, 16).ok();
 
         match h.len() {
             3 => {
-                let einzeln = |i: usize| {
-                    u8::from_str_radix(h.get(i..i + 1)?, 16)
-                        .ok()
-                        .map(|v| v * 17)
-                };
-                Some(Self::neu(einzeln(0)?, einzeln(1)?, einzeln(2)?, 1.0))
+                let nibble = |i: usize| u8::from_str_radix(h.get(i..=i)?, 16).ok().map(|v| v * 17);
+                Some(Self::new(nibble(0)?, nibble(1)?, nibble(2)?, 1.0))
             }
-            6 => Some(Self::neu(zahl(0)?, zahl(2)?, zahl(4)?, 1.0)),
-            8 => Some(Self::neu(
-                zahl(0)?,
-                zahl(2)?,
-                zahl(4)?,
-                f32::from(zahl(6)?) / 255.0,
+            6 => Some(Self::new(byte(0)?, byte(2)?, byte(4)?, 1.0)),
+            8 => Some(Self::new(
+                byte(0)?,
+                byte(2)?,
+                byte(4)?,
+                f32::from(byte(6)?) / 255.0,
             )),
             _ => None,
         }
     }
 }
 
-/// Alles, was das Fenster zum Zeichnen braucht. Alle Masse **logisch**.
+/// Everything the window needs for drawing. All sizes are **logical**.
 #[derive(Clone, Debug)]
 pub struct Stil {
     pub hintergrund: Farbe,
     pub rahmen: Farbe,
     pub text: Farbe,
-    /// Die Infozeilen oben (Verbindung, Leitung, Lage) — unsere Zugabe, in
-    /// Omarchys Tray-Menü gibt es sie nicht.
+    /// The info rows at the top (connection, live link, status) — our
+    /// addition, Omarchy's tray menu has none.
     pub text_matt: Farbe,
     pub trenner: Farbe,
-    /// Die Fläche unter dem Punkt, auf dem die Maus steht.
+    /// The fill under the item the pointer is on.
     pub auswahl: Farbe,
-    /// Schriftgrad = `Style.font.bodySmall`.
+    /// Font size = `Style.font.bodySmall`.
     pub schriftgrad: f32,
-    /// Höhe einer klickbaren Zeile = `Style.space(30)`.
+    /// Height of a clickable row = `Style.space(30)`.
     pub zeilenhoehe: f32,
-    /// Höhe einer Infozeile — siehe [`Stil::text_matt`].
+    /// Height of an info row — see [`Stil::text_matt`].
     pub infohoehe: f32,
-    /// Höhe der Zeile, in deren Mitte der Trennstrich sitzt = `space(11)`.
+    /// Height of the row whose middle holds the separator line = `space(11)`.
     pub trennerhoehe: f32,
-    /// Einzug des Trennstrichs vom Inhaltsrand = `space(10)`.
+    /// Inset of the separator line from the content edge = `space(10)`.
     pub trenner_einzug: f32,
-    /// Luft zwischen Rahmen und Inhalt = `space(8)`.
+    /// Space between border and content = `space(8)`.
     pub polster: f32,
-    /// Breite der Spalte links vom Text, in der das Häkchen sitzt = `space(22)`.
+    /// Width of the column left of the text that holds the check mark = `space(22)`.
     pub haken_spalte: f32,
-    /// Wo der Text beginnt, vom Inhaltsrand = `space(28)`.
+    /// Where the text starts, from the content edge = `space(28)`.
     pub text_einzug: f32,
     pub rahmenbreite: f32,
-    /// Radius der Karte = Hyprlands `decoration:rounding`.
+    /// Card radius = Hyprland's `decoration:rounding`.
     pub radius: f32,
-    /// Radius der Hover-Fläche = `max(2, radius)`.
+    /// Radius of the hover fill = `max(2, radius)`.
     pub hover_radius: f32,
-    /// Die Breite, die Omarchys Tray-Menü hat = `space(232)`.
+    /// The width of Omarchy's tray menu = `space(232)`.
     ///
-    /// Omarchys Höhendeckel (`space(420)`) steht hier bewusst **nicht**: Er
-    /// ist dort nötig, weil ein fremdes Programm ein Menü mit fünfzig
-    /// Punkten anmelden kann, und dafür hat die Karte einen Rollbalken.
-    /// Unsere Liste ist bekannt und knapp dreihundert Pixel hoch; ein Deckel
-    /// ohne Rollbalken würde Punkte abschneiden, statt sie erreichbar zu
-    /// halten.
+    /// Omarchy's height cap (`space(420)`) is deliberately **not** here: it
+    /// is needed there because a foreign program can register a menu with
+    /// fifty items, and the card has a scroll bar for that. Our list is known
+    /// and just under three hundred pixels tall; a cap without a scroll bar
+    /// would cut items off instead of keeping them reachable.
     pub breite_soll: f32,
-    /// Abstand zur Leiste und zum Bildschirmrand = Hyprlands
-    /// `general:gaps_out` halbiert (`Style.gapsOut`).
+    /// Distance to the bar and the screen edge = Hyprland's
+    /// `general:gaps_out` halved (`Style.gapsOut`).
     pub rand: f32,
-    /// Deckung einer ausgegrauten Zeile.
+    /// Opacity of a disabled row.
     pub matt: f32,
 }
 
 impl Default for Stil {
-    /// Die Vorgabe, wenn kein Theme da ist.
+    /// The default when there is no theme.
     ///
-    /// Bewusst nicht Schwarz auf Weiss: Der Tray hängt in einer Leiste, und
-    /// Leisten sind in der überwiegenden Mehrheit dunkel. Ein helles Fenster
-    /// auf einem dunklen Schirm ist der unangenehmere Fehlgriff — das war
-    /// schon beim Symbol der Punkt („dunkel auf dunkel", siehe `symbol.rs`).
+    /// Deliberately not black on white: the tray lives in a bar, and bars are
+    /// dark in the vast majority of cases. A light window on a dark screen
+    /// is the worse mistake — the same point as with the icon ("dark on
+    /// dark", see `symbol.rs`).
     ///
-    /// Die Masse sind Omarchys Zahlen bei `base-size = 12` und
-    /// `scale = 1.0`, also das, was `space(px)` dort ohne Theme ergibt.
+    /// The sizes are Omarchy's numbers at `base-size = 12` and
+    /// `scale = 1.0`, i.e. what `space(px)` gives there without a theme.
     fn default() -> Self {
-        let fg = Farbe::neu(0xa9, 0xb1, 0xd6, 1.0);
+        let fg = Farbe::new(0xa9, 0xb1, 0xd6, 1.0);
 
         Self {
-            hintergrund: Farbe::neu(0x1a, 0x1b, 0x26, 1.0),
-            rahmen: fg.mit_alpha(RAHMEN_ALPHA),
+            hintergrund: Farbe::new(0x1a, 0x1b, 0x26, 1.0),
+            rahmen: fg.with_alpha(BORDER_ALPHA),
             text: fg,
-            text_matt: fg.mit_alpha(0.65),
-            trenner: Farbe::neu(0x7a, 0xa2, 0xf7, 1.0).mit_alpha(TRENNER_ALPHA),
-            auswahl: fg.mit_alpha(0.08),
+            text_matt: fg.with_alpha(0.65),
+            trenner: Farbe::new(0x7a, 0xa2, 0xf7, 1.0).with_alpha(SEPARATOR_ALPHA),
+            auswahl: fg.with_alpha(0.08),
             schriftgrad: 11.0,
             zeilenhoehe: 30.0,
             infohoehe: 22.0,
@@ -237,229 +227,218 @@ impl Default for Stil {
             hover_radius: 2.0,
             breite_soll: 232.0,
             rand: 5.0,
-            matt: MATT,
+            matt: DISABLED_OPACITY,
         }
     }
 }
 
-/// Die Deckung, mit der Omarchys Tray-Menü seinen Rahmen zeichnet.
+/// The opacity Omarchy's tray menu draws its border with.
 ///
-/// Steht wörtlich in `Tray.qml`:
-/// `borderColor: Qt.rgba(fg.r, fg.g, fg.b, 0.45)`. Das ist **nicht**
-/// `Color.popups.border` — das Tray-Menü überschreibt es ausdrücklich. Bis
-/// v0.5.5 nahmen wir `popups.border` (im Tokyo-Night-Theme ein deckendes
-/// Blau) und hatten damit einen Rahmen, den kein anderes Flyout der Leiste
-/// hat.
-const RAHMEN_ALPHA: f32 = 0.45;
+/// Literally in `Tray.qml`: `borderColor: Qt.rgba(fg.r, fg.g, fg.b, 0.45)`.
+/// That is **not** `Color.popups.border` — the tray menu overrides it on
+/// purpose. Taking `popups.border` (an opaque blue in the Tokyo Night theme)
+/// gives a border no other flyout of the bar has.
+const BORDER_ALPHA: f32 = 0.45;
 
-/// Mit dieser Deckung liegt der Trennstrich auf — `opacity: 0.45` auf einem
-/// Rechteck in `Color.popups.border`.
-const TRENNER_ALPHA: f32 = 0.45;
+/// The opacity of the separator line — `opacity: 0.45` on a rectangle in
+/// `Color.popups.border`.
+const SEPARATOR_ALPHA: f32 = 0.45;
 
-/// `opacity: 0.45` auf einer ganzen ausgegrauten Zeile.
-const MATT: f32 = 0.45;
+/// `opacity: 0.45` on a whole disabled row.
+const DISABLED_OPACITY: f32 = 0.45;
 
 impl Stil {
-    /// Den Stil aus dem laufenden Theme lesen.
+    /// Read the style from the running theme.
     ///
-    /// Scheitert nie: Was fehlt, bleibt auf der Vorgabe. Ein Menü, das wegen
-    /// einer unleserlichen Themedatei gar nicht aufgeht, wäre der schlechtere
-    /// Tausch — es geht hier um Farben.
+    /// Never fails: whatever is missing stays at the default. A menu that
+    /// does not open at all because of an unreadable theme file would be the
+    /// worse trade — this is only about colours.
     pub fn aus_theme() -> Self {
-        let werte = Themewerte::lesen();
-        let mut stil = Self::aus_werten(&werte);
+        let values = ThemeValues::read();
+        let mut style = Self::from_values(&values);
 
-        // Radius und Rand kommen nicht aus dem Theme, sondern von Hyprland —
-        // genau wie bei Omarchy (`Style.cornerRadius` aus
-        // `decoration:rounding`, `Style.gapsOut` aus `general:gaps_out`,
-        // halbiert). Ein Theme kann Hyprlands Rundung mitbringen, gefragt ist
-        // aber der laufende Wert: `omarchy toggle window-gaps` ändert ihn
-        // ohne Themewechsel.
+        // Radius and gap come from Hyprland, not from the theme — just like
+        // in Omarchy (`Style.cornerRadius` from `decoration:rounding`,
+        // `Style.gapsOut` from `general:gaps_out`, halved). A theme can bring
+        // Hyprland's rounding, but the running value is what counts:
+        // `omarchy toggle window-gaps` changes it without a theme switch.
         if let Some(r) = super::hyprland::rundung() {
-            stil.radius = r.clamp(0.0, 64.0);
-            stil.hover_radius = stil.radius.max(2.0);
+            style.radius = r.clamp(0.0, 64.0);
+            style.hover_radius = style.radius.max(2.0);
         }
 
         if let Some(l) = super::hyprland::aussenluft() {
-            stil.rand = l.clamp(0.0, 64.0);
+            style.rand = l.clamp(0.0, 64.0);
         }
 
-        stil
+        style
     }
 
-    /// Derselbe Stil, aber aus einem fertigen Wertesatz — damit die Rechnung
-    /// prüfbar ist, ohne eine Themedatei auf der Platte zu brauchen.
-    fn aus_werten(werte: &Themewerte) -> Self {
-        let mut stil = Self::default();
+    /// The same style, but from a ready set of values — so the computation
+    /// can be tested without a theme file on disk.
+    fn from_values(values: &ThemeValues) -> Self {
+        let mut style = Self::default();
 
-        // ## Die Grössenrechnung, Zeile für Zeile aus `Commons/Style.qml`
+        // ## The size computation, line by line from `Commons/Style.qml`
         //
         //   fontScale  = base-size / 12
         //   eff        = [spacing] scale × (scale-with-font ? fontScale : 1)
         //   space(px)  = max(1, round(px × eff))
         //   fontPx(m)  = max(1, round(base-size × m))
         //
-        // `base-size` ist die eine Zahl, an der alles hängt. Nur ein Boden
-        // von 1 Pixel, keine Obergrenze: Omarchy hat bewusst keine („if the
-        // shell gets ridiculous, that's their call"), und ein Deckel hier
-        // hiesse ein Menü in Normalgrösse neben einer riesigen Leiste.
-        let basis = werte
-            .zahl("font", "base-size")
+        // `base-size` is the one number everything depends on. Only a floor
+        // of 1 pixel, no ceiling: Omarchy deliberately has none ("if the
+        // shell gets ridiculous, that's their call"), and a cap here would
+        // mean a normal-sized menu next to a huge bar.
+        let base = values
+            .number("font", "base-size")
             .filter(|v| v.is_finite())
             .map_or(12.0, |v| v.max(1.0));
 
-        let schrift_faktor = basis / 12.0;
+        let font_factor = base / 12.0;
 
-        let mit_schrift = werte.wahrheit("spacing", "scale-with-font").unwrap_or(true);
+        let with_font = values.flag("spacing", "scale-with-font").unwrap_or(true);
 
-        let abstand_faktor = werte
-            .zahl("spacing", "scale")
+        let spacing_factor = values
+            .number("spacing", "scale")
             .filter(|v| v.is_finite() && *v >= 0.0)
             .unwrap_or(1.0)
-            * if mit_schrift { schrift_faktor } else { 1.0 };
+            * if with_font { font_factor } else { 1.0 };
 
-        let space = |px: f32| (px * abstand_faktor).round().max(1.0);
-        let font_px = |faktor: f32| (basis * faktor).round().max(1.0);
+        let space = |px: f32| (px * spacing_factor).round().max(1.0);
+        let font_px = |factor: f32| (base * factor).round().max(1.0);
 
-        stil.schriftgrad = werte
-            .zahl("font", "body-small")
+        style.schriftgrad = values
+            .number("font", "body-small")
             .filter(|v| v.is_finite() && *v > 0.0)
             .map_or_else(|| font_px(0.917), f32::round);
 
-        stil.zeilenhoehe = space(30.0);
-        stil.infohoehe = space(22.0);
-        stil.trennerhoehe = space(11.0);
-        stil.trenner_einzug = space(10.0);
-        stil.polster = space(8.0);
-        stil.haken_spalte = space(22.0);
-        stil.text_einzug = space(28.0);
-        stil.rahmenbreite = space(2.0).max(1.0);
-        stil.breite_soll = space(232.0);
+        style.zeilenhoehe = space(30.0);
+        style.infohoehe = space(22.0);
+        style.trennerhoehe = space(11.0);
+        style.trenner_einzug = space(10.0);
+        style.polster = space(8.0);
+        style.haken_spalte = space(22.0);
+        style.text_einzug = space(28.0);
+        style.rahmenbreite = space(2.0).max(1.0);
+        style.breite_soll = space(232.0);
 
-        // ## Die Farben
+        // ## The colours
         //
-        // Der Text des Menüs ist in Omarchy der **Leisten**-Vordergrund
-        // (`Tray.qml`: `root.foreground` → `bar.foreground` →
-        // `Color.bar.text`), nicht `popups.text`. In den mitgelieferten
-        // Themes ist beides derselbe Ton; ein Theme darf sie aber trennen,
-        // und dann gehört unser Menü zur Leiste, aus der es aufklappt.
-        let vordergrund = werte
-            .farbe("bar", "text")
-            .or_else(|| werte.farbe("popups", "text"))
-            .unwrap_or(stil.text);
+        // In Omarchy the menu text is the **bar** foreground (`Tray.qml`:
+        // `root.foreground` → `bar.foreground` → `Color.bar.text`), not
+        // `popups.text`. In the bundled themes both are the same tone; a
+        // theme may separate them, and then our menu belongs to the bar it
+        // drops from.
+        let foreground = values
+            .color("bar", "text")
+            .or_else(|| values.color("popups", "text"))
+            .unwrap_or(style.text);
 
-        stil.text = vordergrund;
-        stil.text_matt = vordergrund.mit_alpha(0.65);
-        stil.rahmen = vordergrund.mit_alpha(RAHMEN_ALPHA);
+        style.text = foreground;
+        style.text_matt = foreground.with_alpha(0.65);
+        style.rahmen = foreground.with_alpha(BORDER_ALPHA);
 
-        if let Some(f) = werte.farbe("popups", "background") {
-            stil.hintergrund = f.mit_alpha(werte.zahl("popups", "background-alpha").unwrap_or(1.0));
+        if let Some(f) = values.color("popups", "background") {
+            style.hintergrund =
+                f.with_alpha(values.number("popups", "background-alpha").unwrap_or(1.0));
         }
 
-        // Der Trennstrich ist `Color.popups.border` mit 0.45 — und
-        // `popups.border` ist seinerseits ein Verweis („hyprland.active-border")
-        // samt eigenem Alpha. Die Deckung des Themes fällt dabei weg, weil
-        // `opacity` in Qt auf dem gezeichneten Rechteck liegt; wir setzen sie
-        // deshalb direkt.
-        if let Some(f) = werte.farbe("popups", "border") {
-            stil.trenner = f.mit_alpha(TRENNER_ALPHA);
+        // The separator is `Color.popups.border` at 0.45 — and `popups.border`
+        // is itself a reference ("hyprland.active-border") with its own
+        // alpha. The theme's opacity drops out because in Qt `opacity` sits on
+        // the drawn rectangle; so we set it directly.
+        if let Some(f) = values.color("popups", "border") {
+            style.trenner = f.with_alpha(SEPARATOR_ALPHA);
         }
 
-        // Die Hover-Fläche: `Style.hoverFillFor(fg, fg)` — Farbe aus
-        // `[controls] hover-cursor-color` (Vorgabe: der Vordergrund), Deckung
-        // aus `[controls] hover-cursor-fill-alpha` (Vorgabe 0.08). Das ist
-        // dasselbe Token, das jeder Knopf der Leiste beim Überfahren nimmt;
-        // bis v0.5.5 stand hier `menu.selected-background`, also die Farbe
-        // der *Auswahl* im Startmenü — ein anderer Zustand.
-        stil.auswahl = werte
-            .farbe("controls", "hover-cursor-color")
-            .or_else(|| werte.farbe("style", "hover-cursor-color"))
-            .unwrap_or(vordergrund)
-            .mit_alpha(
-                werte
-                    .zahl("controls", "hover-cursor-fill-alpha")
-                    .or_else(|| werte.zahl("style", "hover-cursor-fill-alpha"))
+        // The hover fill: `Style.hoverFillFor(fg, fg)` — colour from
+        // `[controls] hover-cursor-color` (default: the foreground), opacity
+        // from `[controls] hover-cursor-fill-alpha` (default 0.08). It is the
+        // same token every bar button uses on hover; not
+        // `menu.selected-background`, which is the *selection* colour in the
+        // launcher — a different state.
+        style.auswahl = values
+            .color("controls", "hover-cursor-color")
+            .or_else(|| values.color("style", "hover-cursor-color"))
+            .unwrap_or(foreground)
+            .with_alpha(
+                values
+                    .number("controls", "hover-cursor-fill-alpha")
+                    .or_else(|| values.number("style", "hover-cursor-fill-alpha"))
                     .unwrap_or(0.08)
                     .clamp(0.0, 1.0),
             );
 
-        stil
+        style
     }
 }
 
-/// Die Werte aus `shell.toml`, Theme und Nutzer-Überlage zusammengelegt.
-struct Themewerte {
-    werte: HashMap<(String, String), String>,
+/// The values from `shell.toml`, theme and user overlay merged.
+struct ThemeValues {
+    values: HashMap<(String, String), String>,
 }
 
-impl Themewerte {
-    /// Erst das Theme, dann `~/.config/omarchy/shell.toml` darüber.
+impl ThemeValues {
+    /// The theme first, then `~/.config/omarchy/shell.toml` on top.
     ///
-    /// Die Reihenfolge ist die aus `Color.mergeShell()`: Nutzerschlüssel
-    /// gewinnen, damit eine Einstellung wie die Textgrösse einen
-    /// Themewechsel überlebt.
-    fn lesen() -> Self {
-        let mut werte = HashMap::new();
+    /// The order is that of `Color.mergeShell()`: user keys win, so a setting
+    /// like the text size survives a theme switch.
+    fn read() -> Self {
+        let mut values = HashMap::new();
 
-        if let Some(ordner) = theme_ordner() {
-            werte.extend(lesen_toml(&ordner.join("shell.toml")));
+        if let Some(dir) = theme_dir() {
+            values.extend(read_toml(&dir.join("shell.toml")));
         }
 
-        if let Some(datei) = nutzer_shell() {
-            werte.extend(lesen_toml(&datei));
+        if let Some(file) = user_shell() {
+            values.extend(read_toml(&file));
         }
 
-        Self { werte }
+        Self { values }
     }
 
     #[cfg(test)]
-    fn aus_text(theme: &str, nutzer: &str) -> Self {
-        let mut werte = aus_text_lesen(theme);
-        werte.extend(aus_text_lesen(nutzer));
+    fn from_text(theme: &str, user: &str) -> Self {
+        let mut values = parse_toml(theme);
+        values.extend(parse_toml(user));
 
-        Self { werte }
+        Self { values }
     }
 
-    /// Den rohen Wert holen und einen Verweis einmal auflösen.
+    /// Get the raw value and resolve a reference once.
     ///
-    /// `shell.toml` verweist mit „hyprland.active-border" auf einen anderen
-    /// Schlüssel in derselben Datei. Einmal auflösen reicht; eine Kette gibt
-    /// es dort nicht, und eine Schleife soll es nicht geben.
-    fn roh(&self, abschnitt: &str, schluessel: &str) -> Option<String> {
-        let wert = self
-            .werte
-            .get(&(abschnitt.to_string(), schluessel.to_string()))?;
-        let roh = wert.trim().trim_matches('"').to_string();
+    /// `shell.toml` refers to another key in the same file with
+    /// "hyprland.active-border". Resolving once is enough; there are no
+    /// chains there, and there must be no loop.
+    fn raw(&self, section: &str, key: &str) -> Option<String> {
+        let value = self.values.get(&(section.to_string(), key.to_string()))?;
+        let raw = value.trim().trim_matches('"').to_string();
 
-        if roh.starts_with('#') || roh.starts_with("rgb") {
-            return Some(roh);
+        if raw.starts_with('#') || raw.starts_with("rgb") {
+            return Some(raw);
         }
 
-        if let Some((a, s)) = roh.split_once('.') {
-            if let Some(ziel) = self.werte.get(&(a.to_string(), s.to_string())) {
-                return Some(ziel.trim().trim_matches('"').to_string());
+        if let Some((s, k)) = raw.split_once('.') {
+            if let Some(target) = self.values.get(&(s.to_string(), k.to_string())) {
+                return Some(target.trim().trim_matches('"').to_string());
             }
         }
 
-        Some(roh)
+        Some(raw)
     }
 
-    fn zahl(&self, abschnitt: &str, schluessel: &str) -> Option<f32> {
-        self.roh(abschnitt, schluessel)?.parse::<f32>().ok()
+    fn number(&self, section: &str, key: &str) -> Option<f32> {
+        self.raw(section, key)?.parse::<f32>().ok()
     }
 
-    fn farbe(&self, abschnitt: &str, schluessel: &str) -> Option<Farbe> {
-        Farbe::lesen(&self.roh(abschnitt, schluessel)?)
+    fn color(&self, section: &str, key: &str) -> Option<Farbe> {
+        Farbe::parse(&self.raw(section, key)?)
     }
 
-    /// `true`/`1`/`yes`/`on` und ihre Gegenstücke — wie `Style.boolToken`.
-    fn wahrheit(&self, abschnitt: &str, schluessel: &str) -> Option<bool> {
-        match self
-            .roh(abschnitt, schluessel)?
-            .trim()
-            .to_lowercase()
-            .as_str()
-        {
+    /// `true`/`1`/`yes`/`on` and their opposites — like `Style.boolToken`.
+    fn flag(&self, section: &str, key: &str) -> Option<bool> {
+        match self.raw(section, key)?.trim().to_lowercase().as_str() {
             "true" | "1" | "yes" | "on" => Some(true),
             "false" | "0" | "no" | "off" => Some(false),
             _ => None,
@@ -467,14 +446,14 @@ impl Themewerte {
     }
 }
 
-/// Der Ordner des laufenden Themes — oder nichts.
+/// The folder of the running theme — or nothing.
 ///
-/// Der Pfad steht so in `Commons/Color.qml`: `$HOME/.local/state` plus
-/// `/omarchy/current/theme`. `XDG_STATE_HOME` respektieren wir trotzdem; wer
-/// es setzt, hat einen Grund, und Omarchy selbst liest es nur deshalb nicht,
-/// weil es den Wert fest zusammensetzt.
-fn theme_ordner() -> Option<std::path::PathBuf> {
-    let basis = std::env::var_os("XDG_STATE_HOME")
+/// `Commons/Color.qml` builds the path as `$HOME/.local/state` plus
+/// `/omarchy/current/theme`. We still honour `XDG_STATE_HOME`; whoever sets
+/// it has a reason, and Omarchy only ignores it because it hard-codes the
+/// path.
+fn theme_dir() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_STATE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| {
             Some(
@@ -484,167 +463,165 @@ fn theme_ordner() -> Option<std::path::PathBuf> {
             )
         })?;
 
-    let ordner = basis.join("omarchy").join("current").join("theme");
+    let dir = base.join("omarchy").join("current").join("theme");
 
-    ordner.is_dir().then_some(ordner)
+    dir.is_dir().then_some(dir)
 }
 
-/// `~/.config/omarchy/shell.toml` — die Überlage, die Themewechsel überlebt.
-fn nutzer_shell() -> Option<std::path::PathBuf> {
-    let basis = std::env::var_os("XDG_CONFIG_HOME")
+/// `~/.config/omarchy/shell.toml` — the overlay that survives theme switches.
+fn user_shell() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;
 
-    let datei = basis.join("omarchy").join("shell.toml");
+    let file = base.join("omarchy").join("shell.toml");
 
-    datei.is_file().then_some(datei)
+    file.is_file().then_some(file)
 }
 
-/// `[abschnitt]` plus `schluessel = wert`, nach `(abschnitt, schluessel)`.
+/// `[section]` plus `key = value`, keyed by `(section, key)`.
 ///
-/// Kommentare (`#`) und leere Zeilen fallen weg, Werte behalten ihre
-/// Anführungszeichen — die nimmt erst der Leser weg, weil ein Zahlenwert
-/// keine hat.
-fn lesen_toml(pfad: &std::path::Path) -> HashMap<(String, String), String> {
-    let Ok(inhalt) = std::fs::read_to_string(pfad) else {
+/// Comments (`#`) and empty lines are dropped; values keep their quotes —
+/// only the reader removes them, because a number has none.
+fn read_toml(path: &std::path::Path) -> HashMap<(String, String), String> {
+    let Ok(content) = std::fs::read_to_string(path) else {
         return HashMap::new();
     };
 
-    aus_text_lesen(&inhalt)
+    parse_toml(&content)
 }
 
-fn aus_text_lesen(inhalt: &str) -> HashMap<(String, String), String> {
-    let mut werte = HashMap::new();
-    let mut abschnitt = String::new();
+fn parse_toml(content: &str) -> HashMap<(String, String), String> {
+    let mut values = HashMap::new();
+    let mut section = String::new();
 
-    for zeile in inhalt.lines() {
-        let zeile = zeile.trim();
+    for line in content.lines() {
+        let line = line.trim();
 
-        if zeile.is_empty() || zeile.starts_with('#') {
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
 
-        if let Some(name) = zeile.strip_prefix('[').and_then(|z| z.strip_suffix(']')) {
-            abschnitt = name.trim().to_string();
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim().to_string();
             continue;
         }
 
-        if let Some((schluessel, wert)) = zeile.split_once('=') {
-            werte.insert(
-                (abschnitt.clone(), schluessel.trim().to_string()),
-                ohne_kommentar(wert).to_string(),
+        if let Some((key, value)) = line.split_once('=') {
+            values.insert(
+                (section.clone(), key.trim().to_string()),
+                strip_comment(value).to_string(),
             );
         }
     }
 
-    werte
+    values
 }
 
-/// Einen Kommentar hinter dem Wert abschneiden — aber keine Farbe.
+/// Cut off a comment after the value — but not a colour.
 ///
-/// ## Die Falle, und sie hat beim ersten Lauf zugeschnappt
+/// ## The trap
 ///
-/// Hier stand `wert.split('#').next()`, und das ist in einer Datei voller
-/// Farben genau falsch: Aus `"#1a1b26"` wurde `"`. Jede Farbe des Themes
-/// wäre unlesbar geworden — und zwar **lautlos**, weil `Farbe::lesen` dann
-/// `None` gibt und `Stil::aus_theme` auf die Vorgabe zurückfällt. Das Menü
-/// hätte funktioniert und in jedem Theme gleich ausgesehen.
+/// A plain `value.split('#').next()` is exactly wrong in a file full of
+/// colours: `"#1a1b26"` becomes `"`. Every theme colour would become
+/// unreadable — **silently**, because `Farbe::parse` then returns `None` and
+/// `Stil::aus_theme` falls back to the default. The menu would work and look
+/// the same in every theme.
 ///
-/// Zwei Regeln, und beide sind an `shell.toml` abgelesen:
+/// Two rules, both read off `shell.toml`:
 ///
-/// * Steht der Wert in Anführungszeichen, endet er am schliessenden — was
-///   danach kommt, ist Kommentar.
-/// * Sonst zählt ein `#` nur als Kommentarbeginn, wenn **Leerraum davor**
-///   steht. `#1a1b26` ohne Anführungszeichen bleibt damit heil, und
-///   `0.9   # mit Kommentar` verliert seinen Kommentar.
-fn ohne_kommentar(wert: &str) -> &str {
-    let wert = wert.trim();
+/// * If the value is quoted, it ends at the closing quote — whatever follows
+///   is a comment.
+/// * Otherwise a `#` only starts a comment if **whitespace precedes** it.
+///   An unquoted `#1a1b26` stays intact, and `0.9   # with comment` loses its
+///   comment.
+fn strip_comment(value: &str) -> &str {
+    let value = value.trim();
 
-    if let Some(rest) = wert.strip_prefix('"') {
-        if let Some(ende) = rest.find('"') {
-            // Die Anführungszeichen bleiben dran; weg nimmt sie erst der
-            // Leser, weil ein Zahlenwert keine hat.
-            return &wert[..ende + 2];
+    if let Some(rest) = value.strip_prefix('"') {
+        if let Some(end) = rest.find('"') {
+            // The quotes stay; only the reader removes them, because a
+            // number has none.
+            return &value[..end + 2];
         }
     }
 
-    // `false`, nicht `true`: Ein `#` am Anfang des WERTES ist eine Farbe.
-    // Eine Kommentarzeile fängt mit `#` an, aber die hat der Leser schon
-    // weggelassen, bevor er hierher kommt — hier steht nur, was rechts vom
-    // `=` stand.
-    let mut vorher_leer = false;
+    // `false`, not `true`: a `#` at the start of the VALUE is a colour. A
+    // comment line starts with `#`, but the reader dropped those before
+    // getting here — this is only what stood right of the `=`.
+    let mut after_space = false;
 
-    for (i, c) in wert.char_indices() {
-        if c == '#' && vorher_leer {
-            return wert[..i].trim_end();
+    for (i, c) in value.char_indices() {
+        if c == '#' && after_space {
+            return value[..i].trim_end();
         }
 
-        vorher_leer = c.is_whitespace();
+        after_space = c.is_whitespace();
     }
 
-    wert
+    value
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Die Farbe bleibt heil, der Kommentar fällt weg.
+    /// The colour stays intact, the comment goes.
     ///
-    /// Diese Probe ist der Grund, warum `ohne_kommentar` eine eigene Funktion
-    /// ist: Ein `split('#')` mitten im Leser sah richtig aus und hätte jede
-    /// Themefarbe verschluckt.
+    /// This check is why `strip_comment` is a function of its own: a
+    /// `split('#')` inside the reader looked right and would have swallowed
+    /// every theme colour.
     #[test]
-    fn ein_kommentar_faellt_weg_eine_farbe_nicht() {
-        assert_eq!(ohne_kommentar(" \"#111222\" "), "\"#111222\"");
-        assert_eq!(ohne_kommentar(" \"#111222\"  # Kommentar"), "\"#111222\"");
-        assert_eq!(ohne_kommentar("#111222"), "#111222");
-        assert_eq!(ohne_kommentar("#111222 # weg"), "#111222");
-        assert_eq!(ohne_kommentar("0.9   # mit Kommentar"), "0.9");
-        assert_eq!(ohne_kommentar("1.0"), "1.0");
+    fn a_comment_is_dropped_a_colour_is_not() {
+        assert_eq!(strip_comment(" \"#111222\" "), "\"#111222\"");
+        assert_eq!(strip_comment(" \"#111222\"  # Kommentar"), "\"#111222\"");
+        assert_eq!(strip_comment("#111222"), "#111222");
+        assert_eq!(strip_comment("#111222 # weg"), "#111222");
+        assert_eq!(strip_comment("0.9   # mit Kommentar"), "0.9");
+        assert_eq!(strip_comment("1.0"), "1.0");
         assert_eq!(
-            ohne_kommentar("\"rgba(1a1b26ff) #aabbcc 45deg\""),
+            strip_comment("\"rgba(1a1b26ff) #aabbcc 45deg\""),
             "\"rgba(1a1b26ff) #aabbcc 45deg\""
         );
     }
 
     #[test]
-    fn farben_in_allen_schreibweisen() {
-        assert_eq!(Farbe::lesen("#1a1b26"), Some(Farbe::neu(26, 27, 38, 1.0)));
+    fn colours_in_every_notation() {
+        assert_eq!(Farbe::parse("#1a1b26"), Some(Farbe::new(26, 27, 38, 1.0)));
         assert_eq!(
-            Farbe::lesen("  \"#1a1b26\" "),
-            Some(Farbe::neu(26, 27, 38, 1.0))
+            Farbe::parse("  \"#1a1b26\" "),
+            Some(Farbe::new(26, 27, 38, 1.0))
         );
-        assert_eq!(Farbe::lesen("#abc"), Some(Farbe::neu(170, 187, 204, 1.0)));
+        assert_eq!(Farbe::parse("#abc"), Some(Farbe::new(170, 187, 204, 1.0)));
         assert_eq!(
-            Farbe::lesen("rgba(1a1b26ff)"),
-            Some(Farbe::neu(26, 27, 38, 1.0))
-        );
-
-        // Halbdurchsichtig über die letzten zwei Stellen.
-        let halb = Farbe::lesen("#1a1b2680").expect("acht Stellen");
-        assert!((halb.a - 0.5).abs() < 0.01, "{:?}", halb);
-
-        // Vom Verlauf der erste Ton.
-        assert_eq!(
-            Farbe::lesen("#7aa2f7 #bb9af7 45deg"),
-            Some(Farbe::neu(0x7a, 0xa2, 0xf7, 1.0))
+            Farbe::parse("rgba(1a1b26ff)"),
+            Some(Farbe::new(26, 27, 38, 1.0))
         );
 
-        assert_eq!(Farbe::lesen("hyprland.active-border"), None);
-        assert_eq!(Farbe::lesen(""), None);
+        // Translucent through the last two digits.
+        let half = Farbe::parse("#1a1b2680").expect("eight digits");
+        assert!((half.a - 0.5).abs() < 0.01, "{half:?}");
+
+        // Of a gradient, the first tone.
+        assert_eq!(
+            Farbe::parse("#7aa2f7 #bb9af7 45deg"),
+            Some(Farbe::new(0x7a, 0xa2, 0xf7, 1.0))
+        );
+
+        assert_eq!(Farbe::parse("hyprland.active-border"), None);
+        assert_eq!(Farbe::parse(""), None);
     }
 
     #[test]
-    fn der_mini_leser_findet_abschnitt_und_schluessel() {
-        let datei = std::env::temp_dir().join(format!(
+    fn the_small_reader_finds_section_and_key() {
+        let file = std::env::temp_dir().join(format!(
             "ai-brain-tray-probe-{}-{}.toml",
             std::process::id(),
             "stil"
         ));
 
         std::fs::write(
-            &datei,
+            &file,
             "# Kopf\n\
              [popups]\n\
              background       = \"#111222\"\n\
@@ -653,62 +630,60 @@ mod tests {
              [menu]\n\
              selected-text = \"#333444\"\n",
         )
-        .expect("schreiben");
+        .expect("write");
 
-        let werte = lesen_toml(&datei);
-        let _ = std::fs::remove_file(&datei);
+        let values = read_toml(&file);
+        let _ = std::fs::remove_file(&file);
 
         assert_eq!(
-            werte
+            values
                 .get(&("popups".into(), "background".into()))
                 .map(String::as_str),
             Some("\"#111222\"")
         );
         assert_eq!(
-            werte
+            values
                 .get(&("popups".into(), "background-alpha".into()))
                 .map(String::as_str),
             Some("0.9")
         );
         assert_eq!(
-            werte
+            values
                 .get(&("menu".into(), "selected-text".into()))
                 .map(String::as_str),
             Some("\"#333444\"")
         );
-        // Ein Schlüssel ohne Abschnitt wäre ein Treffer in „popups" — er ist
-        // keiner.
-        assert!(!werte.contains_key(&("".into(), "background".into())));
+        // A key without a section would be a hit in "popups" — it is none.
+        assert!(!values.contains_key(&(String::new(), "background".into())));
     }
 
-    /// Die Vorgabe muss **ohne** Theme vollständig sein.
+    /// The default must be complete **without** a theme.
     ///
-    /// Das ist keine Formsache: Auf jedem Rechner, der nicht Omarchy ist,
-    /// gibt es das Theme nicht, und ein Fenster mit durchsichtigem
-    /// Hintergrund und unsichtbarem Text wäre dort das Ergebnis.
+    /// Not a formality: on every machine that is not Omarchy there is no
+    /// theme, and a window with a transparent background and invisible text
+    /// would be the result there.
     #[test]
-    fn ohne_theme_ist_der_stil_lesbar() {
+    fn without_a_theme_the_style_is_readable() {
         let s = Stil::default();
 
-        assert!(s.hintergrund.a > 0.9, "Hintergrund muss deckend sein");
-        assert!(s.text.a > 0.9, "Text muss deckend sein");
+        assert!(s.hintergrund.a > 0.9, "background must be opaque");
+        assert!(s.text.a > 0.9, "text must be opaque");
         assert!(s.schriftgrad >= 8.0 && s.zeilenhoehe > s.schriftgrad);
-        // Text und Hintergrund dürfen nicht derselbe Ton sein.
+        // Text and background must not be the same tone.
         assert_ne!(
             (s.text.r, s.text.g, s.text.b),
             (s.hintergrund.r, s.hintergrund.g, s.hintergrund.b)
         );
     }
 
-    /// Das mitgelieferte Omarchy-Theme ergibt genau die Zahlen, die in
-    /// `Tray.qml` stehen.
+    /// The bundled Omarchy theme gives exactly the numbers in `Tray.qml`.
     ///
-    /// Das ist der eigentliche Nachweis dieses Moduls: Nicht „irgendein Wert
-    /// kommt an", sondern **dieselben** Werte wie bei quickshell. Die Zahlen
-    /// rechts sind aus `Ui/PopupCard.qml` und `plugins/bar/widgets/Tray.qml`
-    /// abgelesen, bei `base-size = 12` und `scale = 1.0`.
+    /// This is the real proof of this module: not "some value arrives", but
+    /// **the same** values as in quickshell. The numbers on the right are
+    /// read off `Ui/PopupCard.qml` and `plugins/bar/widgets/Tray.qml`, at
+    /// `base-size = 12` and `scale = 1.0`.
     #[test]
-    fn das_omarchy_theme_ergibt_omarchys_masse() {
+    fn the_omarchy_theme_gives_omarchys_sizes() {
         let theme = "\
             [bar]\n\
             text = \"#a9b1d6\"\n\
@@ -728,9 +703,9 @@ mod tests {
             [font]\n\
             base-size = 12\n";
 
-        let s = Stil::aus_werten(&Themewerte::aus_text(theme, ""));
+        let s = Stil::from_values(&ThemeValues::from_text(theme, ""));
 
-        // Masse: Style.space(px) bei eff = 1.0, und bodySmall = 12 × 0.917.
+        // Sizes: Style.space(px) at eff = 1.0, and bodySmall = 12 × 0.917.
         assert_eq!(s.schriftgrad, 11.0, "font.bodySmall");
         assert_eq!(s.zeilenhoehe, 30.0, "space(30)");
         assert_eq!(s.trennerhoehe, 11.0, "space(11)");
@@ -741,38 +716,37 @@ mod tests {
         assert_eq!(s.rahmenbreite, 2.0, "max(1, space(2))");
         assert_eq!(s.breite_soll, 232.0, "space(232)");
 
-        // Farben.
-        assert_eq!(s.text, Farbe::neu(0xa9, 0xb1, 0xd6, 1.0), "bar.text");
+        // Colours.
+        assert_eq!(s.text, Farbe::new(0xa9, 0xb1, 0xd6, 1.0), "bar.text");
         assert_eq!(
             s.rahmen,
-            Farbe::neu(0xa9, 0xb1, 0xd6, 0.45),
-            "Rahmen ist der Vordergrund bei 0.45, NICHT popups.border"
+            Farbe::new(0xa9, 0xb1, 0xd6, 0.45),
+            "border is the foreground at 0.45, NOT popups.border"
         );
         assert_eq!(
             s.trenner,
-            Farbe::neu(0x7a, 0xa2, 0xf7, 0.45),
-            "Trenner ist popups.border (hier der Verweis) bei 0.45"
+            Farbe::new(0x7a, 0xa2, 0xf7, 0.45),
+            "separator is popups.border (the reference here) at 0.45"
         );
         assert_eq!(
             s.auswahl,
-            Farbe::neu(0xa9, 0xb1, 0xd6, 0.08),
-            "Hover ist hover-cursor-color bei hover-cursor-fill-alpha"
+            Farbe::new(0xa9, 0xb1, 0xd6, 0.08),
+            "hover is hover-cursor-color at hover-cursor-fill-alpha"
         );
-        assert_eq!(s.hintergrund, Farbe::neu(0x1a, 0x1b, 0x26, 1.0));
+        assert_eq!(s.hintergrund, Farbe::new(0x1a, 0x1b, 0x26, 1.0));
     }
 
-    /// Eine grössere Textgrösse zieht Schrift **und** Abstände mit.
+    /// A larger text size scales font **and** spacing.
     ///
-    /// Das ist der Fall, den v0.5.5 verpasst hat: `omarchy display text size`
-    /// schreibt `[font] base-size` in die NUTZER-Datei, nicht ins Theme. Wer
-    /// nur das Theme liest, zeichnet ein Menü in Normalgrösse an eine
-    /// vergrösserte Leiste.
+    /// `omarchy display text size` writes `[font] base-size` into the USER
+    /// file, not the theme. Reading only the theme draws a normal-sized menu
+    /// next to an enlarged bar.
     #[test]
-    fn die_nutzer_ueberlage_gewinnt_und_skaliert_mit() {
+    fn the_user_overlay_wins_and_scales() {
         let theme = "[font]\nbase-size = 12\n[spacing]\nscale = 1.0\nscale-with-font = true\n";
-        let nutzer = "[font]\nbase-size = 18\n";
+        let user = "[font]\nbase-size = 18\n";
 
-        let s = Stil::aus_werten(&Themewerte::aus_text(theme, nutzer));
+        let s = Stil::from_values(&ThemeValues::from_text(theme, user));
 
         // 18/12 = 1.5.
         assert_eq!(s.schriftgrad, 17.0, "round(18 × 0.917)");
@@ -782,44 +756,44 @@ mod tests {
         assert_eq!(s.rahmenbreite, 3.0, "round(2 × 1.5)");
     }
 
-    /// `scale-with-font = false` trennt die beiden Faktoren wieder.
+    /// `scale-with-font = false` separates the two factors again.
     #[test]
-    fn abstaende_koennen_sich_von_der_schrift_loesen() {
+    fn spacing_can_detach_from_the_font() {
         let theme = "\
             [font]\nbase-size = 24\n\
             [spacing]\nscale = 1.0\nscale-with-font = false\n";
 
-        let s = Stil::aus_werten(&Themewerte::aus_text(theme, ""));
+        let s = Stil::from_values(&ThemeValues::from_text(theme, ""));
 
-        assert_eq!(s.schriftgrad, 22.0, "die Schrift wächst");
-        assert_eq!(s.zeilenhoehe, 30.0, "die Abstände nicht");
+        assert_eq!(s.schriftgrad, 22.0, "the font grows");
+        assert_eq!(s.zeilenhoehe, 30.0, "the spacing does not");
     }
 
-    /// Ein Theme, das `[spacing] popup-row-height` setzt, darf unser Menü
-    /// NICHT verstellen — Omarchys Tray-Menü setzt seine Zeilenhöhe als
-    /// Literal und liest das Token nicht.
+    /// A theme that sets `[spacing] popup-row-height` must NOT change our
+    /// menu — Omarchy's tray menu sets its row height as a literal and does
+    /// not read the token.
     ///
-    /// Bis v0.5.5 las `aus_theme` genau dieses Token. Das sah nach Treue zum
-    /// Theme aus und war das Gegenteil: eine Zeilenhöhe, die bei Omarchys
-    /// Dropdowns ankommt, bei seinem Tray-Menü aber nicht.
+    /// Reading the token looks like loyalty to the theme and is the
+    /// opposite: a row height that reaches Omarchy's dropdowns but not its
+    /// tray menu.
     #[test]
-    fn ein_popup_row_height_im_theme_bleibt_ohne_wirkung() {
+    fn popup_row_height_in_the_theme_has_no_effect() {
         let theme = "\
             [font]\nbase-size = 12\n\
             [spacing]\nscale = 1.0\npopup-row-height = 44\npopup-padding = 20\n";
 
-        let s = Stil::aus_werten(&Themewerte::aus_text(theme, ""));
+        let s = Stil::from_values(&ThemeValues::from_text(theme, ""));
 
         assert_eq!(s.zeilenhoehe, 30.0);
         assert_eq!(s.polster, 8.0);
     }
 
-    /// Ein gesetztes `[font] body-small` schlägt die abgeleitete Stufe.
+    /// A set `[font] body-small` beats the derived step.
     #[test]
-    fn eine_gepinnte_schriftstufe_gewinnt() {
+    fn a_pinned_font_step_wins() {
         let theme = "[font]\nbase-size = 12\nbody-small = 15\n";
 
-        let s = Stil::aus_werten(&Themewerte::aus_text(theme, ""));
+        let s = Stil::from_values(&ThemeValues::from_text(theme, ""));
 
         assert_eq!(s.schriftgrad, 15.0);
     }

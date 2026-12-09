@@ -1,41 +1,41 @@
-//! Den Menükasten rechnen und malen — ohne Wayland, also überall prüfbar.
+//! Lay out and paint the menu box — without Wayland, so it is testable
+//! anywhere.
 //!
-//! ## Die Trennung, und warum sie hier liegt
+//! ## The split, and why it is here
 //!
-//! Dieses Modul kennt keinen Compositor, keine Fläche, keinen Puffer von
-//! aussen: Es bekommt Einträge, einen Stil und eine Schrift, sagt wie gross
-//! der Kasten wird, welcher Eintrag unter einem Punkt liegt — und malt in ein
-//! `Vec<u32>`. Damit sind Aufbau und Treffergrenzen in gewöhnlichen Tests
-//! nachweisbar, und das ist der Teil, an dem ein Menü wirklich falsch sein
-//! kann: ein Klick, der eine Zeile daneben landet.
+//! This module knows no compositor, no surface, no buffer from outside: it
+//! gets entries, a style and a font, says how big the box will be and which
+//! entry lies under a point — and paints into a `Vec<u32>`. That makes layout
+//! and hit boundaries provable in ordinary tests, and that is the part where
+//! a menu can really be wrong: a click that lands one row off.
 //!
-//! ## Logisch und Gerät
+//! ## Logical and device
 //!
-//! Zwei Masse, und sie zu verwechseln ist der häufigste Fehler auf einem
-//! Schirm mit Skalierung:
+//! Two units, and mixing them up is the most common mistake on a scaled
+//! screen:
 //!
 //! | | |
 //! |---|---|
-//! | **logisch** | was Wayland spricht: Flächengrösse, Ränder, Mausstelle |
-//! | **Gerät** | was gemalt wird: Pixel im Puffer |
+//! | **logical** | what Wayland speaks: surface size, margins, pointer position |
+//! | **device** | what is painted: pixels in the buffer |
 //!
-//! `skalierung` ist der Faktor dazwischen (1.0, 1.25, 2.0 …). Hier drin wird
-//! in **Gerätepixeln** gerechnet, weil dort auch die Schrift vermessen wird;
-//! nach aussen gibt [`Aufbau::logisch`] die Werte, die Wayland hören will.
-//! Umgerechnet wird an genau diesen zwei Stellen und sonst nirgends.
+//! `scale` is the factor between them (1.0, 1.25, 2.0 …). Inside this module
+//! everything is in **device pixels**, because that is where the font is
+//! measured; towards the outside [`Aufbau::logisch`] gives the values Wayland
+//! wants. Conversion happens in exactly these two places and nowhere else.
 //!
-//! ## Das Pixelformat
+//! ## The pixel format
 //!
-//! `ARGB8888` mit **vorgemultipliziertem** Alpha — so verlangt es `wl_shm`.
-//! Wer die Multiplikation vergisst, bekommt an halbdurchsichtigen Kanten
-//! helle Säume; das ist der klassische Fehler an dieser Stelle.
+//! `ARGB8888` with **premultiplied** alpha — `wl_shm` requires it. Forgetting
+//! the multiplication gives bright fringes on semi-transparent edges; that is
+//! the classic mistake here.
 
 use crate::menue::Eintrag;
 
 use super::farben::{Farbe, Stil};
 use super::schrift::Schrift;
 
-/// Ein Kasten in **Gerätepixeln**.
+/// A box in **device pixels**.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Kasten {
     pub x: i32,
@@ -44,302 +44,304 @@ pub struct Kasten {
     pub hoehe: i32,
 }
 
-/// Der gerechnete Aufbau: Kasten, Zeilen, Trefferflächen.
+/// The computed layout: box, rows, hit areas.
 ///
-/// Alle Masse in diesem Struct sind **Gerätepixel**; die Umrechnung nach
-/// aussen macht [`Aufbau::logisch`].
+/// All sizes in this struct are **device pixels**; [`Aufbau::logisch`]
+/// converts them for the outside.
 pub struct Aufbau {
-    /// Der Kasten in Gerätepixeln, Ursprung ist die linke obere Ecke der
-    /// Ausgabe.
+    /// The box in device pixels, origin is the top left corner of the output.
     pub kasten: Kasten,
     pub skalierung: f32,
-    /// Je Eintrag: Index, Oberkante und Höhe — **relativ zum Kasten**, in
-    /// Gerätepixeln.
-    zeilen: Vec<(usize, i32, i32)>,
-    stil: Stil,
-    grad: f32,
-    polster: f32,
-    rahmen: f32,
+    /// Per entry: index, top and height — **relative to the box**, in device
+    /// pixels.
+    rows: Vec<(usize, i32, i32)>,
+    style: Stil,
+    font_size: f32,
+    padding: f32,
+    border: f32,
     radius: f32,
-    /// Radius der Hover-Fläche: `max(2, radius)` wie in `Tray.qml`.
+    /// Radius of the hover fill: `max(2, radius)` as in `Tray.qml`.
     hover_radius: f32,
-    haken_spalte: f32,
-    /// Wo der Text beginnt, vom Inhaltsrand — `Style.space(28)`.
-    text_einzug: f32,
-    /// Einzug des Trennstrichs vom Inhaltsrand — `Style.space(10)`.
-    trenner_einzug: f32,
+    check_column: f32,
+    /// Where the text starts, from the content edge — `Style.space(28)`.
+    text_indent: f32,
+    /// Indent of the separator line from the content edge — `Style.space(10)`.
+    separator_indent: f32,
 }
 
-/// Wo das Menü hängt.
+/// Where the menu hangs.
 ///
-/// ## Warum nicht mehr an der Mausspitze (v0.5.6)
+/// ## Why not at the pointer
 ///
-/// Bis v0.5.5 setzte sich der Kasten an den Zeiger, mit 6 Pixel Luft und
-/// einer Drehung zum Bildschirmrand hin. Das funktionierte, sah aber nicht
-/// aus wie Omarchy: Dessen `PopupCard` richtet sich am **Symbol** aus, nicht
-/// an der Maus — `localX = target.width / 2 - popupWidth / 2`,
-/// `localY = target.height + margin`. Die Karte hängt also waagerecht
-/// mittig unter ihrem Symbol und senkrecht unter der **Leiste**, immer auf
-/// derselben Höhe, egal wo in der Leiste der Zeiger genau stand.
+/// Hanging the box at the pointer, with 6 pixels of room and a flip towards
+/// the screen edge, worked but did not look like Omarchy: its `PopupCard`
+/// aligns to the **icon**, not to the mouse — `localX = target.width / 2 -
+/// popupWidth / 2`, `localY = target.height + margin`. The card hangs
+/// horizontally centred under its icon and vertically below the **bar**,
+/// always at the same height, no matter where in the bar the pointer was.
 ///
-/// Das ist der sichtbarste Unterschied von allen: Ein Menü, dessen Oberkante
-/// bei jedem Klick ein paar Pixel wandert, liest sich als fremdes Fenster,
-/// auch wenn Farben und Schrift stimmen.
+/// That is the most visible difference of all: a menu whose top edge moves a
+/// few pixels on every click reads as a foreign window, even when colours and
+/// font are right.
 #[derive(Clone, Copy, Debug)]
 pub struct Anker {
-    /// Die Mausstelle, **ausgabelokal und logisch**. Waagerecht ist sie die
-    /// beste Auskunft über die Mitte des Symbols, die ein Wayland-Client hat:
-    /// Der Klick hat das Symbol getroffen, und ein Symbolplatz ist in
-    /// Omarchys Leiste `Style.bar.iconSlot` (27 Pixel) breit — die
-    /// Abweichung zur echten Mitte ist damit höchstens ein halber Platz.
+    /// The pointer position, **output-local and logical**. Horizontally it is
+    /// the best information about the icon's centre a Wayland client has: the
+    /// click hit the icon, and an icon slot in Omarchy's bar is
+    /// `Style.bar.iconSlot` (27 pixels) wide — so the deviation from the real
+    /// centre is at most half a slot.
     pub maus_x: f64,
     pub maus_y: f64,
-    /// Die Leiste, in der der Klick landete — ausgabelokal, logisch.
+    /// The bar the click landed in — output-local, logical.
     ///
-    /// `None` heisst: Wir wissen nicht, wo die Leiste liegt (kein Hyprland,
-    /// oder der Aufruf kam nicht aus einem Klick). Dann bleibt es beim
-    /// Verhalten aus v0.5.5, also am Zeiger.
+    /// `None` means we do not know where the bar is (no Hyprland, or the call
+    /// did not come from a click). Then the box hangs at the pointer.
     pub leiste: Option<super::hyprland::Flaeche>,
 }
 
-/// Die weiteste Beschriftung darf den Schirm nicht sprengen.
+/// The widest label must not blow up the screen.
 ///
-/// „Leitung aufräumen (Prozess läuft ohne Schalter)" ist die längste Zeile,
-/// die vorkommt, und sie darf vollständig lesbar sein. Eine Fehlerzeile aus
-/// dem Harness kann aber beliebig lang sein — die wird dann abgeschnitten,
-/// weil ein Menü, das über den halben Schirm läuft, kein Menü mehr ist.
-const BREITE_MAX_LOGISCH: f32 = 460.0;
+/// "Clean up relay (process runs without switch)" is the longest row that
+/// occurs, and it should be fully readable. An error row from the harness can
+/// be any length, though — that one gets elided, because a menu that runs
+/// across half the screen is no longer a menu.
+const MAX_WIDTH_LOGICAL: f32 = 460.0;
 
 impl Aufbau {
-    /// Rechnet den Kasten für `eintraege` an `anker` auf einer Fläche von
-    /// `flaeche_breite` × `flaeche_hoehe` — **beide logisch**.
+    /// Computes the box for `entries` at `anchor` on a surface of
+    /// `surface_width` × `surface_height` — **both logical**.
     ///
-    /// `schrift` muss in Gerätepixeln geladen sein (also mit
-    /// `stil.schriftgrad * skalierung`); hier wird nur noch vermessen.
+    /// `font` must be loaded in device pixels (i.e. with
+    /// `style.schriftgrad * scale`); here it is only measured.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "pixel sizes and positions within one output, far below 2^23"
+    )]
     pub fn rechnen(
-        eintraege: &[Eintrag],
-        stil: &Stil,
-        schrift: &mut Schrift,
-        skalierung: f32,
-        anker: Anker,
-        flaeche_breite: i32,
-        flaeche_hoehe: i32,
+        entries: &[Eintrag],
+        style: &Stil,
+        font: &mut Schrift,
+        scale: f32,
+        anchor: Anker,
+        surface_width: i32,
+        surface_height: i32,
     ) -> Self {
-        let s = |logisch: f32| (logisch * skalierung).round().max(0.0);
+        let s = |logical: f32| (logical * scale).round().max(0.0);
 
-        let polster = s(stil.polster);
-        let rahmen = s(stil.rahmenbreite);
-        let zeilenhoehe = s(stil.zeilenhoehe).max(8.0);
-        let infohoehe = s(stil.infohoehe).max(8.0);
-        let trennerhoehe = s(stil.trennerhoehe).max(3.0);
-        let radius = s(stil.radius);
-        let hover_radius = s(stil.hover_radius);
-        let haken_spalte = s(stil.haken_spalte);
-        let text_einzug = s(stil.text_einzug);
-        let trenner_einzug = s(stil.trenner_einzug);
-        let rand = s(stil.rand);
+        let padding = s(style.polster);
+        let border = s(style.rahmenbreite);
+        let row_height = s(style.zeilenhoehe).max(8.0);
+        let info_height = s(style.infohoehe).max(8.0);
+        let separator_height = s(style.trennerhoehe).max(3.0);
+        let radius = s(style.radius);
+        let hover_radius = s(style.hover_radius);
+        let check_column = s(style.haken_spalte);
+        let text_indent = s(style.text_einzug);
+        let separator_indent = s(style.trenner_einzug);
+        let margin = s(style.rand);
 
-        // ## Die Breite
+        // ## The width
         //
-        // Omarchys Tray-Menü ist **fest** `Style.space(232)` breit und kürzt
-        // jede längere Zeile mit `elide: Text.ElideRight`. Das ist für ein
-        // Menü richtig, dessen Punkte „Settings", „Quit" heissen — und für
-        // unseres falsch: „Leitung aufräumen (Prozess läuft ohne Schalter)"
-        // und die Verbindungszeile sind länger, und abgeschnitten sagen sie
-        // nichts mehr.
+        // Omarchy's tray menu is a **fixed** `Style.space(232)` wide and
+        // elides every longer row with `elide: Text.ElideRight`. That is right
+        // for a menu whose items are called "Settings" and "Quit" — and wrong
+        // for ours: "Clean up relay (process runs without switch)" and the
+        // connection row are longer, and elided they say nothing.
         //
-        // Deshalb ist 232 hier die **Mindest**breite, nicht die Breite: Ein
-        // kurzes Menü sieht damit genau aus wie Omarchys, ein langes wird
-        // breiter statt unlesbar. Das ist der einzige Punkt, an dem dieses
-        // Fenster bewusst von der Vorlage abweicht — und der Grund steht hier,
-        // damit niemand ihn für ein Versehen hält und „korrigiert".
-        let mut text_breite: f32 = 0.0;
+        // So 232 is the **minimum** width here, not the width: a short menu
+        // looks exactly like Omarchy's, a long one grows instead of becoming
+        // unreadable. This is the one place where this window deliberately
+        // differs from the original — and the reason is written here so that
+        // nobody takes it for an oversight and "fixes" it.
+        let mut text_width: f32 = 0.0;
 
-        for e in eintraege {
+        for e in entries {
             if let Some(t) = e.text() {
-                text_breite = text_breite.max(schrift.breite(t));
+                text_width = text_width.max(font.width(t));
             }
         }
 
-        // `ceil`, nicht `round`, und ein Pixel Zugabe: Die Breite wird aus
-        // genau derselben Textbreite gerechnet, die beim Malen wieder
-        // abgezogen wird. Rundet man dabei ab, fehlt ein halbes Pixel — und
-        // `kuerzen` macht daraus ein „…". Gemessen am 28.10.2026: „Verbunden
-        // mit AI Brain (laptop)" kam als „Verbunden mit AI Brain (lapto…"
-        // heraus, obwohl genau diese Zeile die Breite bestimmt hatte.
-        let breite = (text_breite + text_einzug + 2.0 * (polster + rahmen) + 1.0)
+        // `ceil`, not `round`, plus one pixel: the width is computed from
+        // exactly the same text width that is subtracted again when painting.
+        // Rounding down there loses half a pixel — and `elide` turns that into
+        // "…": the very row that set the width came out cut off.
+        let width = (text_width + text_indent + 2.0 * (padding + border) + 1.0)
             .ceil()
-            .max(s(stil.breite_soll))
-            .min(s(BREITE_MAX_LOGISCH))
-            .min((flaeche_breite as f32 * skalierung - 2.0 * rand).max(s(120.0)));
+            .max(s(style.breite_soll))
+            .min(s(MAX_WIDTH_LOGICAL))
+            .min((surface_width as f32 * scale - 2.0 * margin).max(s(120.0)));
 
-        // Höhe: Zeile für Zeile aufsummieren, und dabei gleich festhalten, wo
-        // jede sitzt. Zwei Durchläufe über dieselbe Liste wären zwei
-        // Gelegenheiten, verschieden zu rechnen.
-        let mut lauf = rahmen + polster;
-        let mut zeilen = Vec::with_capacity(eintraege.len());
+        // Height: sum up row by row, recording where each one sits on the
+        // way. Two passes over the same list would be two chances to compute
+        // differently.
+        let mut cursor = border + padding;
+        let mut rows = Vec::with_capacity(entries.len());
 
-        for (i, e) in eintraege.iter().enumerate() {
+        for (i, e) in entries.iter().enumerate() {
             let h = match e {
-                Eintrag::Trenner => trennerhoehe,
-                Eintrag::Zeile(_) => infohoehe,
-                _ => zeilenhoehe,
+                Eintrag::Trenner => separator_height,
+                Eintrag::Zeile(_) => info_height,
+                _ => row_height,
             };
 
-            zeilen.push((i, lauf.round() as i32, h.round() as i32));
-            lauf += h;
+            rows.push((i, cursor.round() as i32, h.round() as i32));
+            cursor += h;
         }
 
-        let hoehe = (lauf + polster + rahmen).round();
+        let height = (cursor + padding + border).round();
 
-        let flaeche_breite_dev = (flaeche_breite as f32 * skalierung).round();
-        let flaeche_hoehe_dev = (flaeche_hoehe as f32 * skalierung).round();
-        let maus_x_dev = (anker.maus_x as f32 * skalierung).round();
-        let maus_y_dev = (anker.maus_y as f32 * skalierung).round();
+        let surface_width_dev = (surface_width as f32 * scale).round();
+        let surface_height_dev = (surface_height as f32 * scale).round();
+        let mouse_x_dev = (anchor.maus_x as f32 * scale).round();
+        let mouse_y_dev = (anchor.maus_y as f32 * scale).round();
 
-        let (mut x, mut y) = match anker.leiste {
-            // ## Der Normalfall: an der Leiste
-            //
-            // Genau die Rechnung aus `PopupCard.onAnchoring`, nur mit der
-            // Leiste statt mit dem Symbolknopf — die Symbolbreite kennt ein
-            // Wayland-Client nicht, die Leistenhöhe über `hyprctl layers`
-            // schon.
-            Some(l) => {
-                let lx = (l.x as f32 * skalierung).round();
-                let ly = (l.y as f32 * skalierung).round();
-                let lb = (l.breite as f32 * skalierung).round();
-                let lh = (l.hoehe as f32 * skalierung).round();
+        // ## The normal case: at the bar
+        //
+        // Exactly the computation from `PopupCard.onAnchoring`, only with the
+        // bar instead of the icon button — a Wayland client does not know the
+        // icon's width, but it knows the bar's height via `hyprctl layers`.
+        let (mut x, mut y) = if let Some(bar) = anchor.leiste {
+            let bx = (bar.x as f32 * scale).round();
+            let by = (bar.y as f32 * scale).round();
+            let bw = (bar.breite as f32 * scale).round();
+            let bh = (bar.hoehe as f32 * scale).round();
 
-                // Waagerecht oder senkrecht? Omarchy fragt `bar.position`;
-                // wir sehen nur die Fläche, und eine Leiste ist in ihrer
-                // Hauptrichtung immer deutlich länger. Bei gleichen Massen
-                // (eine quadratische „Leiste" gibt es nicht) zählt sie als
-                // waagerecht.
-                if lb >= lh {
-                    // Oben oder unten? Entscheidend ist, an welcher Kante sie
-                    // klebt, nicht wo ihre Mitte liegt: Eine hohe Leiste am
-                    // oberen Rand hat ihre Mitte eventuell über der
-                    // Schirmmitte, hängt aber weiter oben.
-                    let unten = ly + lh / 2.0 > flaeche_hoehe_dev / 2.0;
+            // Horizontal or vertical? Omarchy asks `bar.position`; we only
+            // see the surface, and a bar is always clearly longer in its main
+            // direction. With equal sides (there is no square "bar") it counts
+            // as horizontal.
+            if bw >= bh {
+                // Top or bottom? What matters is which edge it sticks to, not
+                // where its centre lies: a tall bar at the top edge may have
+                // its centre below the middle of the screen and still hang at
+                // the top.
+                let at_bottom = by + bh / 2.0 > surface_height_dev / 2.0;
 
-                    let y = if unten {
-                        ly - hoehe - rand
-                    } else {
-                        ly + lh + rand
-                    };
-
-                    // Mittig unters Symbol, und in die Leiste hinein geklemmt
-                    // — `PopupCard` klemmt auf `[margin, window.width -
-                    // popupWidth - margin]` des Leistenfensters.
-                    let x = (maus_x_dev - breite / 2.0)
-                        .clamp(lx + rand, (lx + lb - breite - rand).max(lx + rand));
-
-                    (x, y)
+                let y = if at_bottom {
+                    by - height - margin
                 } else {
-                    let rechts = lx + lb / 2.0 > flaeche_breite_dev / 2.0;
-
-                    let x = if rechts {
-                        lx - breite - rand
-                    } else {
-                        lx + lb + rand
-                    };
-
-                    let y = (maus_y_dev - hoehe / 2.0)
-                        .clamp(ly + rand, (ly + lh - hoehe - rand).max(ly + rand));
-
-                    (x, y)
-                }
-            }
-
-            // ## Der Rückfall: an der Maus, wie bis v0.5.5
-            //
-            // Waagerecht wird der Kasten an der Maus ausgerichtet, aber zum
-            // **Bildschirmrand hin** gedreht: Steht das Symbol rechts — und
-            // Tray-Symbole stehen rechts —, läuft ein linksbündiger Kasten
-            // über den Rand hinaus.
-            None => {
-                let x = if maus_x_dev > flaeche_breite_dev / 2.0 {
-                    maus_x_dev - breite + s(12.0)
-                } else {
-                    maus_x_dev - s(12.0)
+                    by + bh + margin
                 };
 
-                let mut y = maus_y_dev + rand;
+                // Centred under the icon and clamped into the bar —
+                // `PopupCard` clamps to `[margin, window.width - popupWidth -
+                // margin]` of the bar window.
+                let x = (mouse_x_dev - width / 2.0)
+                    .clamp(bx + margin, (bx + bw - width - margin).max(bx + margin));
 
-                // Senkrecht kippen, wenn unten kein Platz ist — bei einer
-                // Leiste am unteren Bildschirmrand ist das der Normalfall,
-                // nicht die Ausnahme.
-                if y + hoehe > flaeche_hoehe_dev - rand {
-                    let oben = maus_y_dev - rand - hoehe;
+                (x, y)
+            } else {
+                let at_right = bx + bw / 2.0 > surface_width_dev / 2.0;
 
-                    y = if oben >= rand {
-                        oben
-                    } else {
-                        // Weder unten noch oben Platz: an den Rand, lieber
-                        // verschoben als abgeschnitten.
-                        (flaeche_hoehe_dev - hoehe - rand).max(rand)
-                    };
-                }
+                let x = if at_right {
+                    bx - width - margin
+                } else {
+                    bx + bw + margin
+                };
+
+                let y = (mouse_y_dev - height / 2.0)
+                    .clamp(by + margin, (by + bh - height - margin).max(by + margin));
 
                 (x, y)
             }
+        } else {
+            // ## The fallback: at the pointer
+            //
+            // Horizontally the box is aligned to the pointer, but flipped
+            // **towards the screen edge**: if the icon is on the right — and
+            // tray icons are on the right — a left-aligned box runs off the
+            // edge.
+            let x = if mouse_x_dev > surface_width_dev / 2.0 {
+                mouse_x_dev - width + s(12.0)
+            } else {
+                mouse_x_dev - s(12.0)
+            };
+
+            let mut y = mouse_y_dev + margin;
+
+            // Flip vertically when there is no room below — with a bar at the
+            // bottom of the screen that is the normal case, not the exception.
+            if y + height > surface_height_dev - margin {
+                let above = mouse_y_dev - margin - height;
+
+                y = if above >= margin {
+                    above
+                } else {
+                    // No room below or above: move to the edge, rather
+                    // shifted than cut off.
+                    (surface_height_dev - height - margin).max(margin)
+                };
+            }
+
+            (x, y)
         };
 
-        // Und in jedem Fall in die Fläche hinein.
-        x = x.clamp(rand, (flaeche_breite_dev - breite - rand).max(rand));
-        y = y.clamp(rand, (flaeche_hoehe_dev - hoehe - rand).max(rand));
+        // And in any case into the surface.
+        x = x.clamp(margin, (surface_width_dev - width - margin).max(margin));
+        y = y.clamp(margin, (surface_height_dev - height - margin).max(margin));
 
         Self {
             kasten: Kasten {
                 x: x.round() as i32,
                 y: y.round() as i32,
-                breite: breite as i32,
-                hoehe: hoehe as i32,
+                breite: width as i32,
+                hoehe: height as i32,
             },
-            skalierung,
-            zeilen,
-            stil: stil.clone(),
-            grad: s(stil.schriftgrad),
-            polster,
-            rahmen,
+            skalierung: scale,
+            rows,
+            style: style.clone(),
+            font_size: s(style.schriftgrad),
+            padding,
+            border,
             radius,
             hover_radius,
-            haken_spalte,
-            text_einzug,
-            trenner_einzug,
+            check_column,
+            text_indent,
+            separator_indent,
         }
     }
 
-    /// Der Kasten in **logischen** Masse: `(links, oben, breite, hoehe)`.
+    /// The box in **logical** units: `(left, top, width, height)`.
     ///
-    /// Das sind die vier Zahlen, die die Fläche braucht: `set_margin` für die
-    /// ersten zwei, `set_size` für die letzten zwei. Aufgerundet, nicht
-    /// gerundet: Eine Fläche, die ein halbes logisches Pixel zu klein ist,
-    /// schneidet den Rahmen ab.
+    /// These are the four numbers the surface needs: `set_margin` for the
+    /// first two, `set_size` for the last two. Rounded up, not to nearest: a
+    /// surface half a logical pixel too small cuts off the border.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "pixel sizes and positions within one output, far below 2^23"
+    )]
     pub fn logisch(&self) -> (i32, i32, i32, i32) {
-        let t = |dev: i32| (dev as f32 / self.skalierung).round() as i32;
-        let auf = |dev: i32| (dev as f32 / self.skalierung).ceil() as i32;
+        let nearest = |dev: i32| (dev as f32 / self.skalierung).round() as i32;
+        let up = |dev: i32| (dev as f32 / self.skalierung).ceil() as i32;
 
         (
-            t(self.kasten.x),
-            t(self.kasten.y),
-            auf(self.kasten.breite).max(1),
-            auf(self.kasten.hoehe).max(1),
+            nearest(self.kasten.x),
+            nearest(self.kasten.y),
+            up(self.kasten.breite).max(1),
+            up(self.kasten.hoehe).max(1),
         )
     }
 
-    /// Wie viele Pixel hat der Puffer?
+    /// How many pixels does the buffer have?
     pub fn pixel(&self) -> usize {
-        self.kasten.breite as usize * self.kasten.hoehe as usize
+        let width = usize::try_from(self.kasten.breite).unwrap_or(0);
+        let height = usize::try_from(self.kasten.hoehe).unwrap_or(0);
+
+        width * height
     }
 
-    /// Liegt `(x, y)` überhaupt auf dem Kasten — **kastenlokal**, logisch?
+    /// Is `(x, y)` on the box at all — **box-local**, logical?
     ///
-    /// Gebraucht, um zwei Klicks zu unterscheiden, die beide „kein Treffer"
-    /// sind und entgegengesetzt gemeint: auf dem Rahmen (Menü bleibt offen)
-    /// und daneben (Menü geht zu). Dass die Frage überhaupt am Kasten
-    /// ankommt, liegt an Hyprlands Zeigerumleitung — siehe den Kopf von
-    /// `flaeche`.
+    /// Used to tell apart two clicks that are both "no hit" and mean opposite
+    /// things: on the border (menu stays open) and beside it (menu closes).
+    /// That the question reaches the box at all is due to Hyprland's pointer
+    /// redirection — see the header of `flaeche`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "pointer positions within one output, far below 2^23"
+    )]
     pub fn im_kasten(&self, x: f64, y: f64) -> bool {
         let x_dev = (x as f32 * self.skalierung).round() as i32;
         let y_dev = (y as f32 * self.skalierung).round() as i32;
@@ -347,62 +349,66 @@ impl Aufbau {
         x_dev >= 0 && y_dev >= 0 && x_dev < self.kasten.breite && y_dev < self.kasten.hoehe
     }
 
-    /// Welcher Eintrag liegt unter `(x, y)` — **kastenlokal**, logisch?
+    /// Which entry lies under `(x, y)` — **box-local**, logical?
     ///
-    /// Gibt den Index in der Eintragsliste zurück. Trenner und Infozeilen
-    /// liefern `None`, auch wenn man genau auf ihnen steht: Sie sind keine
-    /// Punkte, und eine Hervorhebung auf einer Zeile, die auf keinen Klick
-    /// reagiert, ist eine Zusage, die nicht eingelöst wird.
-    pub fn treffer(&self, eintraege: &[Eintrag], x: f64, y: f64) -> Option<usize> {
+    /// Returns the index into the entry list. Separators and info rows give
+    /// `None`, even when the pointer is right on them: they are not items,
+    /// and a highlight on a row that reacts to no click is a promise that is
+    /// not kept.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "pointer positions within one output, far below 2^23"
+    )]
+    pub fn treffer(&self, entries: &[Eintrag], x: f64, y: f64) -> Option<usize> {
         if !self.im_kasten(x, y) {
             return None;
         }
 
         let y_dev = (y as f32 * self.skalierung).round() as i32;
 
-        self.zeilen
+        self.rows
             .iter()
-            .find(|(_, oben, hoehe)| y_dev >= *oben && y_dev < *oben + *hoehe)
+            .find(|(_, top, height)| y_dev >= *top && y_dev < *top + *height)
             .map(|(i, _, _)| *i)
-            .filter(|i| eintraege.get(*i).is_some_and(Eintrag::klickbar))
+            .filter(|i| entries.get(*i).is_some_and(Eintrag::klickbar))
     }
 
-    /// Der erste bzw. letzte anklickbare Eintrag — für die Tastatur.
-    pub fn erster_klickbarer(eintraege: &[Eintrag], rueckwaerts: bool) -> Option<usize> {
-        let mut kandidaten: Vec<usize> = eintraege
+    /// The first or last clickable entry — for the keyboard.
+    pub fn erster_klickbarer(entries: &[Eintrag], backwards: bool) -> Option<usize> {
+        let mut candidates: Vec<usize> = entries
             .iter()
             .enumerate()
             .filter(|(_, e)| e.klickbar())
             .map(|(i, _)| i)
             .collect();
 
-        if rueckwaerts {
-            kandidaten.reverse();
+        if backwards {
+            candidates.reverse();
         }
 
-        kandidaten.first().copied()
+        candidates.first().copied()
     }
 
-    /// Der nächste anklickbare Eintrag nach `von`, mit Umlauf.
+    /// The next clickable entry after `from`, wrapping around.
     pub fn naechster_klickbarer(
-        eintraege: &[Eintrag],
-        von: Option<usize>,
-        rueckwaerts: bool,
+        entries: &[Eintrag],
+        from: Option<usize>,
+        backwards: bool,
     ) -> Option<usize> {
-        let Some(von) = von else {
-            return Self::erster_klickbarer(eintraege, rueckwaerts);
+        let Some(from) = from else {
+            return Self::erster_klickbarer(entries, backwards);
         };
 
-        let anzahl = eintraege.len();
+        let count = entries.len();
 
-        for schritt in 1..=anzahl {
-            let i = if rueckwaerts {
-                (von + anzahl - schritt % anzahl) % anzahl
+        for step in 1..=count {
+            let i = if backwards {
+                (from + count - step % count) % count
             } else {
-                (von + schritt) % anzahl
+                (from + step) % count
             };
 
-            if eintraege[i].klickbar() {
+            if entries[i].klickbar() {
                 return Some(i);
             }
         }
@@ -410,206 +416,201 @@ impl Aufbau {
         None
     }
 
-    /// Malt das Menü in `puffer` (ARGB8888, vorgemultipliziert).
+    /// Paints the menu into `buffer` (ARGB8888, premultiplied).
     ///
-    /// `puffer` ist genau `kasten.breite × kasten.hoehe` gross, und alle
-    /// Koordinaten darin sind kastenlokal — die Fläche, die den Klick daneben
-    /// fängt, ist eine **andere** und bleibt leer.
+    /// `buffer` is exactly `kasten.breite × kasten.hoehe` large, and all
+    /// coordinates in it are box-local — the surface that catches the click
+    /// beside it is a **different** one and stays empty.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        reason = "pixel sizes and positions within one output, far below 2^23"
+    )]
     pub fn malen(
         &self,
-        puffer: &mut [u32],
-        eintraege: &[Eintrag],
-        schrift: &mut Schrift,
-        unter_maus: Option<usize>,
+        buffer: &mut [u32],
+        entries: &[Eintrag],
+        font: &mut Schrift,
+        under_pointer: Option<usize>,
     ) {
-        let breite = self.kasten.breite;
-        let hoehe = self.kasten.hoehe;
+        let width = self.kasten.breite;
+        let height = self.kasten.hoehe;
 
-        puffer.iter_mut().for_each(|p| *p = 0);
+        buffer.fill(0);
 
-        // ## Hintergrund und Rahmen in einem Durchgang
+        // ## Background and border in one pass
         //
-        // Zwei Deckungen je Pixel: die äussere Fläche (Kasten mit runden
-        // Ecken) und die innere (dieselbe Fläche, um die Rahmenbreite
-        // eingerückt). Der Rahmen ist die **Differenz** der beiden, nicht
-        // „die äusseren N Pixel" — nur so bleibt er in der Rundung gleich
-        // dick.
+        // Two coverages per pixel: the outer area (box with round corners)
+        // and the inner one (the same area, inset by the border width). The
+        // border is the **difference** of the two, not "the outer N pixels" —
+        // only that way does it stay equally thick in the rounding.
         //
-        // Als Differenz statt übereinander, weil der Hintergrund
-        // halbdurchsichtig sein darf (`background-alpha`): Läge die
-        // Rahmenfarbe darunter, würde sie durchscheinen und die Fläche
-        // einfärben.
-        let r = self.rahmen.round() as i32;
+        // As a difference rather than painted on top of each other, because
+        // the background may be semi-transparent (`background-alpha`): if the
+        // border colour lay underneath, it would shine through and tint the
+        // area.
+        let r = self.border.round() as i32;
 
-        for y in 0..hoehe {
-            for x in 0..breite {
-                let aussen = deckung_ecke(x, y, breite, hoehe, self.radius);
+        for y in 0..height {
+            for x in 0..width {
+                let outer = rounded_coverage(x, y, width, height, self.radius);
 
-                if aussen <= 0.0 {
+                if outer <= 0.0 {
                     continue;
                 }
 
-                let innen = if r > 0 {
-                    deckung_ecke(
+                let inner = if r > 0 {
+                    rounded_coverage(
                         x - r,
                         y - r,
-                        breite - 2 * r,
-                        hoehe - 2 * r,
+                        width - 2 * r,
+                        height - 2 * r,
                         (self.radius - r as f32).max(0.0),
                     )
                 } else {
-                    aussen
+                    outer
                 };
 
-                let auf_rahmen = (aussen - innen).clamp(0.0, 1.0);
+                let on_border = (outer - inner).clamp(0.0, 1.0);
 
-                if auf_rahmen > 0.0 {
-                    mischen(puffer, breite, hoehe, x, y, self.stil.rahmen, auf_rahmen);
+                if on_border > 0.0 {
+                    blend(buffer, width, height, x, y, self.style.rahmen, on_border);
                 }
 
-                if innen > 0.0 {
-                    mischen(puffer, breite, hoehe, x, y, self.stil.hintergrund, innen);
+                if inner > 0.0 {
+                    blend(buffer, width, height, x, y, self.style.hintergrund, inner);
                 }
             }
         }
 
-        // ## Der Inhaltsbereich
+        // ## The content area
         //
-        // Omarchys Zeilen liegen im `contentItem` der Karte, also zwischen
-        // Rahmen und Polster — `anchors.fill: parent` einer Zeile reicht von
-        // dort bis dort. Jede waagerechte Zahl unten zählt von `inhalt_links`,
-        // genau wie `anchors.leftMargin` in `Tray.qml`.
-        let inhalt_links = (self.rahmen + self.polster).round() as i32;
-        let inhalt_rechts = breite - inhalt_links;
+        // Omarchy's rows sit in the card's `contentItem`, i.e. between border
+        // and padding — a row's `anchors.fill: parent` reaches from there to
+        // there. Every horizontal number below counts from `content_left`,
+        // just like `anchors.leftMargin` in `Tray.qml`.
+        let content_left = (self.border + self.padding).round() as i32;
+        let content_right = width - content_left;
 
-        for (i, oben, zeilenhoehe) in &self.zeilen {
-            let eintrag = &eintraege[*i];
+        for (i, top, row_height) in &self.rows {
+            let entry = &entries[*i];
 
-            // ## Der Trennstrich
+            // ## The separator line
             //
-            // In Omarchy ist das eine Zeile von `Style.space(11)`, in deren
-            // senkrechter Mitte ein 1 Pixel hohes Rechteck liegt, links und
-            // rechts um `Style.space(10)` eingerückt, in `Color.popups.border`
-            // bei `opacity: 0.45`.
+            // In Omarchy this is a row of `Style.space(11)` with a 1 pixel high
+            // rectangle in its vertical middle, inset by `Style.space(10)` left
+            // and right, in `Color.popups.border` at `opacity: 0.45`.
             //
-            // Ein Pixel heisst dabei ein **logisches** — auf einem skalierten
-            // Schirm also `skalierung` Gerätepixel. Mit festem 1 wäre der
-            // Strich bei Skalierung 2 halb so dick wie Omarchys und sähe aus
-            // wie ein Darstellungsfehler.
-            if let Eintrag::Trenner = eintrag {
-                let dicke = self.skalierung.round().max(1.0) as i32;
-                let y = oben + (*zeilenhoehe - dicke) / 2;
-                let x0 = inhalt_links + self.trenner_einzug.round() as i32;
-                let x1 = inhalt_rechts - self.trenner_einzug.round() as i32;
+            // One pixel means a **logical** one — on a scaled screen that is
+            // `scale` device pixels. With a fixed 1 the line would be half as
+            // thick as Omarchy's at scale 2 and look like a rendering glitch.
+            if let Eintrag::Trenner = entry {
+                let thickness = self.skalierung.round().max(1.0) as i32;
+                let y = top + (*row_height - thickness) / 2;
+                let x0 = content_left + self.separator_indent.round() as i32;
+                let x1 = content_right - self.separator_indent.round() as i32;
 
-                for yy in y..y + dicke {
+                for yy in y..y + thickness {
                     for xx in x0..x1 {
-                        mischen(puffer, breite, hoehe, xx, yy, self.stil.trenner, 1.0);
+                        blend(buffer, width, height, xx, yy, self.style.trenner, 1.0);
                     }
                 }
 
                 continue;
             }
 
-            let hervor = unter_maus == Some(*i);
+            let highlighted = under_pointer == Some(*i);
 
-            // ## Die Hervorhebung
+            // ## The highlight
             //
             // `Rectangle { anchors.fill: parent; radius: max(2, cornerRadius) }`
-            // in `Style.hoverFillFor(fg, fg)`. Zwei Dinge daran sind anders
-            // als bis v0.5.5:
+            // in `Style.hoverFillFor(fg, fg)`. Two things follow from that:
             //
-            // * Sie geht über die **ganze** Inhaltsbreite. Vorher war sie um
-            //   ein Drittel des Polsters eingerückt — ein Einzug, den Omarchy
-            //   nicht hat.
-            // * Ihr Radius ist `max(2, radius)` und nicht die Hälfte des
-            //   Kartenradius. Bei `decoration:rounding = 0` (so auf diesem
-            //   Rechner) ist Omarchys Zeile also **leicht** gerundet, obwohl
-            //   die Karte eckig ist.
-            if hervor {
-                for yy in *oben..oben + zeilenhoehe {
-                    for xx in inhalt_links..inhalt_rechts {
-                        let d = deckung_ecke(
-                            xx - inhalt_links,
-                            yy - oben,
-                            inhalt_rechts - inhalt_links,
-                            *zeilenhoehe,
+            // * It spans the **whole** content width, with no inset.
+            // * Its radius is `max(2, radius)`, not half the card radius. With
+            //   `decoration:rounding = 0` Omarchy's row is therefore
+            //   **slightly** rounded even though the card is square.
+            if highlighted {
+                for yy in *top..top + row_height {
+                    for xx in content_left..content_right {
+                        let d = rounded_coverage(
+                            xx - content_left,
+                            yy - top,
+                            content_right - content_left,
+                            *row_height,
                             self.hover_radius,
                         );
 
                         if d > 0.0 {
-                            mischen(puffer, breite, hoehe, xx, yy, self.stil.auswahl, d);
+                            blend(buffer, width, height, xx, yy, self.style.auswahl, d);
                         }
                     }
                 }
             }
 
-            // ## Die Textfarbe
+            // ## The text colour
             //
-            // In Omarchy gibt es nur **eine**: `color: root.foreground`. Was
-            // einen Zustand zeigt, ist die Deckung der ganzen Zeile
-            // (`opacity: modelData.enabled ? 1.0 : 0.45`) — nicht ein anderer
-            // Ton. Bis v0.5.5 wurde die überfahrene Zeile blau
-            // (`menu.selected-text`); das ist die Farbe der **Auswahl** im
-            // Startmenü, ein anderer Zustand, und im Tray-Menü sitzt sie
-            // falsch.
-            let farbe = match eintrag {
-                Eintrag::Zeile(_) => self.stil.text_matt,
-                _ if !eintrag.klickbar() => self.stil.text.blasser(self.stil.matt),
-                _ => self.stil.text,
+            // Omarchy has only **one**: `color: root.foreground`. What shows a
+            // state is the opacity of the whole row
+            // (`opacity: modelData.enabled ? 1.0 : 0.45`) — not another hue.
+            // The colour of the **selection** in the launcher
+            // (`menu.selected-text`) is a different state and wrong in the
+            // tray menu.
+            let colour = match entry {
+                Eintrag::Zeile(_) => self.style.text_matt,
+                _ if !entry.klickbar() => self.style.text.blasser(self.style.matt),
+                _ => self.style.text,
             };
 
-            let text_x = inhalt_links as f32 + self.text_einzug;
-            let grundlinie = schrift.grundlinie(*oben as f32, *zeilenhoehe as f32);
+            let text_x = content_left as f32 + self.text_indent;
+            let baseline = font.baseline(*top as f32, *row_height as f32);
 
-            if let Some(t) = eintrag.text() {
-                // Zu lange Beschriftungen abschneiden, statt über den Rahmen
-                // zu malen.
-                let platz = inhalt_rechts as f32 - text_x;
-                let t = kuerzen(t, platz, schrift);
+            if let Some(t) = entry.text() {
+                // Elide labels that are too long instead of painting over the
+                // border.
+                let room = content_right as f32 - text_x;
+                let t = elide(t, room, font);
 
-                schrift.schreiben(&t, text_x, grundlinie, |x, y, d| {
-                    mischen(puffer, breite, hoehe, x, y, farbe, f32::from(d) / 255.0);
+                font.draw_text(&t, text_x, baseline, |x, y, d| {
+                    blend(buffer, width, height, x, y, colour, f32::from(d) / 255.0);
                 });
             }
 
-            // ## Das Häkchen
+            // ## The check mark
             //
-            // Omarchy setzt es als Zeichen in eine `Style.space(22)` breite,
-            // mittig ausgerichtete Spalte am linken Rand der Zeile — dasselbe
-            // Zeichen, das in jedem anderen Menü der Leiste steht. Hat die
-            // Schrift es, nehmen wir es; hat sie es nicht, zeichnen wir zwei
-            // Striche. Warum nicht einfach immer zeichnen: Ein selbstgemaltes
-            // Häkchen neben einem gesetzten ist genau der Unterschied, den
-            // dieses Release wegmachen soll. Warum nicht einfach immer setzen:
-            // siehe `Schrift::hat_zeichen`.
-            if let Eintrag::Haken { gesetzt: true, .. } = eintrag {
-                let farbe = if eintrag.klickbar() {
-                    self.stil.text
+            // Omarchy sets it as a glyph in a `Style.space(22)` wide, centred
+            // column at the left of the row — the same glyph every other menu
+            // of the bar shows. If the font has it, we use it; if not, we draw
+            // two strokes. Why not always draw: a self-drawn check mark next to
+            // a typeset one is exactly the difference this is meant to remove.
+            // Why not always typeset: see `Schrift::has_glyph`.
+            if let Eintrag::Haken { gesetzt: true, .. } = entry {
+                let colour = if entry.klickbar() {
+                    self.style.text
                 } else {
-                    self.stil.text.blasser(self.stil.matt)
+                    self.style.text.blasser(self.style.matt)
                 };
 
-                let mitte_x = inhalt_links as f32 + self.haken_spalte / 2.0;
-                let mitte_y = *oben as f32 + *zeilenhoehe as f32 / 2.0;
+                let centre_x = content_left as f32 + self.check_column / 2.0;
+                let centre_y = *top as f32 + *row_height as f32 / 2.0;
 
-                if schrift.hat_zeichen(HAKEN) {
-                    let zeichen = HAKEN.to_string();
-                    let x = mitte_x - schrift.breite(&zeichen) / 2.0;
+                if font.has_glyph(CHECK_GLYPH) {
+                    let glyph = CHECK_GLYPH.to_string();
+                    let x = centre_x - font.width(&glyph) / 2.0;
 
-                    schrift.schreiben(&zeichen, x, grundlinie, |px, py, d| {
-                        mischen(puffer, breite, hoehe, px, py, farbe, f32::from(d) / 255.0);
+                    font.draw_text(&glyph, x, baseline, |px, py, d| {
+                        blend(buffer, width, height, px, py, colour, f32::from(d) / 255.0);
                     });
                 } else {
-                    haken(
-                        puffer,
-                        breite,
-                        hoehe,
-                        mitte_x,
-                        mitte_y,
-                        self.grad * 0.62,
-                        (self.grad / 7.0).max(1.4),
-                        farbe,
+                    draw_check(
+                        buffer,
+                        width,
+                        height,
+                        centre_x,
+                        centre_y,
+                        self.font_size * 0.62,
+                        (self.font_size / 7.0).max(1.4),
+                        colour,
                     );
                 }
             }
@@ -617,44 +618,48 @@ impl Aufbau {
     }
 }
 
-/// Das Häkchen, wie Omarchys Tray-Menü es setzt: U+F00C aus dem
-/// Nerd-Font-Bereich (`Tray.qml`: `text: … ? "\uf00c" : ""`).
+/// The check mark as Omarchy's tray menu sets it: U+F00C from the Nerd Font
+/// range (`Tray.qml`: `text: … ? "" : ""`).
 ///
-/// Ein privater Codepunkt, also keine Zusage irgendeiner Norm — darum fragt
-/// [`Schrift::hat_zeichen`] vorher nach, statt ein leeres Kästchen zu malen.
-pub const HAKEN: char = '\u{f00c}';
+/// A private-use code point, so no standard promises it — that is why
+/// [`Schrift::has_glyph`] asks first instead of painting an empty box.
+const CHECK_GLYPH: char = '\u{f00c}';
 
-/// Text so weit kürzen, dass er in `platz` Gerätepixel passt.
+/// Shorten text until it fits into `room` device pixels.
 ///
-/// Mit `…` am Ende, nicht hart abgeschnitten: Ein Wort, das mitten im
-/// Buchstaben endet, liest sich wie ein Darstellungsfehler, und ein Fehler in
-/// der Anzeige eines Fehlers verdeckt den Fehler.
-fn kuerzen(text: &str, platz: f32, schrift: &mut Schrift) -> String {
-    if platz <= 0.0 || schrift.breite(text) <= platz {
+/// With `…` at the end, not cut hard: a word that ends in the middle of a
+/// letter reads like a rendering glitch, and a glitch in the display of an
+/// error hides the error.
+fn elide(text: &str, room: f32, font: &mut Schrift) -> String {
+    if room <= 0.0 || font.width(text) <= room {
         return text.to_string();
     }
 
-    let punkte = schrift.breite("…");
-    let mut gekuerzt = String::new();
+    let dots = font.width("…");
+    let mut shortened = String::new();
 
     for c in text.chars() {
-        let versuch = schrift.breite(&gekuerzt) + schrift.breite(&c.to_string()) + punkte;
+        let attempt = font.width(&shortened) + font.width(&c.to_string()) + dots;
 
-        if versuch > platz {
+        if attempt > room {
             break;
         }
 
-        gekuerzt.push(c);
+        shortened.push(c);
     }
 
-    gekuerzt.push('…');
-    gekuerzt
+    shortened.push('…');
+    shortened
 }
 
-/// Deckung eines Pixels im Kasten mit abgerundeten Ecken: 0 aussen, 1 innen,
-/// Zwischenwerte an der Kante (damit die Rundung nicht treppt).
-fn deckung_ecke(x: i32, y: i32, breite: i32, hoehe: i32, radius: f32) -> f32 {
-    if x < 0 || y < 0 || x >= breite || y >= hoehe || breite <= 0 || hoehe <= 0 {
+/// Coverage of a pixel in a box with rounded corners: 0 outside, 1 inside,
+/// values in between at the edge (so the rounding does not look jagged).
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "pixel coordinates within one output, far below 2^23"
+)]
+fn rounded_coverage(x: i32, y: i32, width: i32, height: i32, radius: f32) -> f32 {
+    if x < 0 || y < 0 || x >= width || y >= height || width <= 0 || height <= 0 {
         return 0.0;
     }
 
@@ -662,23 +667,23 @@ fn deckung_ecke(x: i32, y: i32, breite: i32, hoehe: i32, radius: f32) -> f32 {
         return 1.0;
     }
 
-    let r = radius.min(breite as f32 / 2.0).min(hoehe as f32 / 2.0);
+    let r = radius.min(width as f32 / 2.0).min(height as f32 / 2.0);
     let px = x as f32 + 0.5;
     let py = y as f32 + 0.5;
 
-    // Abstand zur nächsten Ecken-Mitte, aber nur in der Ecke selbst.
+    // Distance to the nearest corner centre, but only inside the corner.
     let dx = if px < r {
         r - px
-    } else if px > breite as f32 - r {
-        px - (breite as f32 - r)
+    } else if px > width as f32 - r {
+        px - (width as f32 - r)
     } else {
         0.0
     };
 
     let dy = if py < r {
         r - py
-    } else if py > hoehe as f32 - r {
-        py - (hoehe as f32 - r)
+    } else if py > height as f32 - r {
+        py - (height as f32 - r)
     } else {
         0.0
     };
@@ -687,149 +692,164 @@ fn deckung_ecke(x: i32, y: i32, breite: i32, hoehe: i32, radius: f32) -> f32 {
         return 1.0;
     }
 
-    let abstand = (dx * dx + dy * dy).sqrt();
+    let distance = (dx * dx + dy * dy).sqrt();
 
-    (r + 0.5 - abstand).clamp(0.0, 1.0)
+    (r + 0.5 - distance).clamp(0.0, 1.0)
 }
 
-/// Ein Häkchen aus zwei Strichen.
+/// A check mark made of two strokes.
 ///
-/// Gezeichnet, nicht gesetzt: Ob eine Schrift „✓" (U+2713) enthält, ist nicht
-/// zugesagt — in einer Festbreitenschrift ohne Symbolabdeckung kommt ein
-/// leeres Kästchen heraus, und ein leeres Kästchen neben „Live-Leitung" liest
-/// sich wie ein **nicht** gesetztes Häkchen. Genau falsch.
+/// Drawn, not typeset: whether a font contains "✓" (U+2713) is not
+/// guaranteed — a monospace font without symbol coverage gives an empty box,
+/// and an empty box next to "Live relay" reads like an **unset** check mark.
+/// Exactly wrong.
 #[allow(clippy::too_many_arguments)]
-fn haken(
-    puffer: &mut [u32],
-    breite: i32,
-    hoehe: i32,
-    mitte_x: f32,
-    mitte_y: f32,
-    groesse: f32,
-    dicke: f32,
-    farbe: Farbe,
+fn draw_check(
+    buffer: &mut [u32],
+    width: i32,
+    height: i32,
+    centre_x: f32,
+    centre_y: f32,
+    size: f32,
+    thickness: f32,
+    colour: Farbe,
 ) {
-    let h = groesse / 2.0;
+    let h = size / 2.0;
 
-    // Vom linken Drittel nach unten in die Spitze, dann nach rechts oben.
-    let striche = [
+    // From the left third down into the tip, then up to the right.
+    let strokes = [
         (
-            mitte_x - h,
-            mitte_y + h * 0.05,
-            mitte_x - h * 0.25,
-            mitte_y + h * 0.75,
+            centre_x - h,
+            centre_y + h * 0.05,
+            centre_x - h * 0.25,
+            centre_y + h * 0.75,
         ),
         (
-            mitte_x - h * 0.25,
-            mitte_y + h * 0.75,
-            mitte_x + h,
-            mitte_y - h * 0.7,
+            centre_x - h * 0.25,
+            centre_y + h * 0.75,
+            centre_x + h,
+            centre_y - h * 0.7,
         ),
     ];
 
-    for (x0, y0, x1, y1) in striche {
-        strich(puffer, breite, hoehe, x0, y0, x1, y1, dicke, farbe);
+    for (x0, y0, x1, y1) in strokes {
+        draw_line(buffer, width, height, x0, y0, x1, y1, thickness, colour);
     }
 }
 
-/// Eine Linie mit weichen Kanten — Abstand Punkt/Strecke je Pixel.
+/// An anti-aliased line — distance from point to segment, per pixel.
 #[allow(clippy::too_many_arguments)]
-fn strich(
-    puffer: &mut [u32],
-    breite: i32,
-    hoehe: i32,
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "pixel coordinates within one output, far below 2^23"
+)]
+fn draw_line(
+    buffer: &mut [u32],
+    width: i32,
+    height: i32,
     x0: f32,
     y0: f32,
     x1: f32,
     y1: f32,
-    dicke: f32,
-    farbe: Farbe,
+    thickness: f32,
+    colour: Farbe,
 ) {
-    let halb = dicke / 2.0;
-    let von_x = (x0.min(x1) - halb - 1.0).floor().max(0.0) as i32;
-    let bis_x = (x0.max(x1) + halb + 1.0).ceil().min(breite as f32) as i32;
-    let von_y = (y0.min(y1) - halb - 1.0).floor().max(0.0) as i32;
-    let bis_y = (y0.max(y1) + halb + 1.0).ceil().min(hoehe as f32) as i32;
+    let half = thickness / 2.0;
+    let from_x = (x0.min(x1) - half - 1.0).floor().max(0.0) as i32;
+    let to_x = (x0.max(x1) + half + 1.0).ceil().min(width as f32) as i32;
+    let from_y = (y0.min(y1) - half - 1.0).floor().max(0.0) as i32;
+    let to_y = (y0.max(y1) + half + 1.0).ceil().min(height as f32) as i32;
 
     let dx = x1 - x0;
     let dy = y1 - y0;
-    let laenge2 = dx * dx + dy * dy;
+    let length_sq = dx * dx + dy * dy;
 
-    for y in von_y..bis_y {
-        for x in von_x..bis_x {
+    for y in from_y..to_y {
+        for x in from_x..to_x {
             let px = x as f32 + 0.5;
             let py = y as f32 + 0.5;
 
-            let t = if laenge2 > 0.0 {
-                (((px - x0) * dx + (py - y0) * dy) / laenge2).clamp(0.0, 1.0)
+            let t = if length_sq > 0.0 {
+                (((px - x0) * dx + (py - y0) * dy) / length_sq).clamp(0.0, 1.0)
             } else {
                 0.0
             };
 
             let nx = x0 + t * dx;
             let ny = y0 + t * dy;
-            let abstand = ((px - nx).powi(2) + (py - ny).powi(2)).sqrt();
-            let deckung = (halb + 0.5 - abstand).clamp(0.0, 1.0);
+            let distance = ((px - nx).powi(2) + (py - ny).powi(2)).sqrt();
+            let coverage = (half + 0.5 - distance).clamp(0.0, 1.0);
 
-            if deckung > 0.0 {
-                mischen(puffer, breite, hoehe, x, y, farbe, deckung);
+            if coverage > 0.0 {
+                blend(buffer, width, height, x, y, colour, coverage);
             }
         }
     }
 }
 
-/// Eine Farbe mit `deckung` über das Pixel legen — ARGB8888,
-/// vorgemultipliziert.
-fn mischen(
-    puffer: &mut [u32],
-    breite: i32,
-    hoehe: i32,
+/// Lay a colour with `coverage` over the pixel — ARGB8888, premultiplied.
+fn blend(
+    buffer: &mut [u32],
+    width: i32,
+    height: i32,
     x: i32,
     y: i32,
-    farbe: Farbe,
-    deckung: f32,
+    colour: Farbe,
+    coverage: f32,
 ) {
-    if x < 0 || y < 0 || x >= breite || y >= hoehe {
+    if x < 0 || y < 0 || x >= width || y >= height {
         return;
     }
 
-    let i = y as usize * breite as usize + x as usize;
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "x, y and width are checked non-negative above"
+    )]
+    let i = y as usize * width as usize + x as usize;
 
-    let Some(ziel) = puffer.get_mut(i) else {
+    let Some(target) = buffer.get_mut(i) else {
         return;
     };
 
-    let a = (farbe.a * deckung).clamp(0.0, 1.0);
+    let a = (colour.a * coverage).clamp(0.0, 1.0);
 
     if a <= 0.0 {
         return;
     }
 
-    // Der Untergrund liegt vorgemultipliziert vor, also `src + dst * (1 - a)`.
-    let alt = *ziel;
-    let alt_a = ((alt >> 24) & 0xff) as f32 / 255.0;
-    let alt_r = ((alt >> 16) & 0xff) as f32 / 255.0;
-    let alt_g = ((alt >> 8) & 0xff) as f32 / 255.0;
-    let alt_b = (alt & 0xff) as f32 / 255.0;
+    // The background is premultiplied, so `src + dst * (1 - a)`.
+    let [old_a, old_r, old_g, old_b] = target.to_be_bytes().map(|v| f32::from(v) / 255.0);
 
     let rest = 1.0 - a;
-    let neu_a = a + alt_a * rest;
-    let neu_r = (f32::from(farbe.r) / 255.0) * a + alt_r * rest;
-    let neu_g = (f32::from(farbe.g) / 255.0) * a + alt_g * rest;
-    let neu_b = (f32::from(farbe.b) / 255.0) * a + alt_b * rest;
+    let new_a = a + old_a * rest;
+    let new_r = (f32::from(colour.r) / 255.0) * a + old_r * rest;
+    let new_g = (f32::from(colour.g) / 255.0) * a + old_g * rest;
+    let new_b = (f32::from(colour.b) / 255.0) * a + old_b * rest;
 
-    let acht = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped to 0.0..=255.0"
+    )]
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
 
-    *ziel = (acht(neu_a) << 24) | (acht(neu_r) << 16) | (acht(neu_g) << 8) | acht(neu_b);
+    *target = (byte(new_a) << 24) | (byte(new_r) << 16) | (byte(new_g) << 8) | byte(new_b);
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "test geometry: screens of a few thousand pixels, indices checked by the asserts"
+)]
 mod tests {
     use super::*;
     use crate::menue::Aktion;
     use crate::popup::hyprland::Flaeche;
 
-    fn eintraege() -> Vec<Eintrag> {
+    fn entries() -> Vec<Eintrag> {
         vec![
             Eintrag::Zeile("Connected to AI Brain".into()),
             Eintrag::Zeile("Relay off".into()),
@@ -859,232 +879,208 @@ mod tests {
         ]
     }
 
-    /// Ohne eine einzige Schrift auf dem Rechner sagen diese Proben nichts,
-    /// statt rot zu werden — das ist der Zustand auf einem CI-Läufer ohne
-    /// Oberfläche.
-    fn schrift(skalierung: f32) -> Option<Schrift> {
-        Schrift::laden(Stil::default().schriftgrad * skalierung).ok()
+    /// Without a single font on the machine these tests say nothing instead
+    /// of failing — that is the state of a headless CI runner.
+    fn font(scale: f32) -> Option<Schrift> {
+        Schrift::laden(Stil::default().schriftgrad * scale).ok()
     }
 
-    /// Der Aufbau am Zeiger — der Rückfallweg, ohne bekannte Leiste.
-    fn aufbau(
-        liste: &[Eintrag],
+    /// The layout at the pointer — the fallback, without a known bar.
+    fn layout(
+        list: &[Eintrag],
         s: &mut Schrift,
-        skalierung: f32,
-        maus: (f64, f64),
-        flaeche: (i32, i32),
+        scale: f32,
+        mouse: (f64, f64),
+        surface: (i32, i32),
     ) -> Aufbau {
-        aufbau_mit(liste, s, skalierung, maus, None, flaeche)
+        layout_with(list, s, scale, mouse, None, surface)
     }
 
-    fn aufbau_mit(
-        liste: &[Eintrag],
+    fn layout_with(
+        list: &[Eintrag],
         s: &mut Schrift,
-        skalierung: f32,
-        maus: (f64, f64),
-        leiste: Option<Flaeche>,
-        flaeche: (i32, i32),
+        scale: f32,
+        mouse: (f64, f64),
+        bar: Option<Flaeche>,
+        surface: (i32, i32),
     ) -> Aufbau {
         Aufbau::rechnen(
-            liste,
+            list,
             &Stil::default(),
             s,
-            skalierung,
+            scale,
             Anker {
-                maus_x: maus.0,
-                maus_y: maus.1,
-                leiste,
+                maus_x: mouse.0,
+                maus_y: mouse.1,
+                leiste: bar,
             },
-            flaeche.0,
-            flaeche.1,
+            surface.0,
+            surface.1,
         )
     }
 
-    /// Die Leiste dieses Prüfrechners, ausgabelokal und logisch: oben,
-    /// 3072 breit, 26 hoch (`hyprctl layers`, Namensraum `omarchy-bar`).
-    const LEISTE_OBEN: Flaeche = Flaeche {
+    /// The bar of the test machine, output-local and logical: top, 3072 wide,
+    /// 26 high (`hyprctl layers`, namespace `omarchy-bar`).
+    const BAR_TOP: Flaeche = Flaeche {
         x: 0.0,
         y: 0.0,
         breite: 3072.0,
         hoehe: 26.0,
     };
 
-    /// Das Menü hängt unter der Leiste und mittig unter seinem Symbol.
+    /// The menu hangs below the bar and centred under its icon.
     ///
-    /// Das sind die zwei Zahlen aus `PopupCard.onAnchoring`:
-    /// `localY = target.height + margin` und
-    /// `localX = target.width / 2 - popupWidth / 2`. Gemessen an der echten
-    /// Leiste dieses Rechners (26 Pixel hoch) und `gaps_out = 10`, also
-    /// `Style.gapsOut = 5`.
+    /// These are the two numbers from `PopupCard.onAnchoring`:
+    /// `localY = target.height + margin` and
+    /// `localX = target.width / 2 - popupWidth / 2`. Measured against a real
+    /// bar (26 pixels high) and `gaps_out = 10`, i.e. `Style.gapsOut = 5`.
     #[test]
-    fn das_menue_haengt_unter_der_leiste_und_mittig_unter_dem_symbol() {
-        let Some(mut s) = schrift(1.0) else {
+    fn the_menu_hangs_below_the_bar_centred_under_the_icon() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau_mit(
-            &liste,
+        let list = entries();
+        let a = layout_with(
+            &list,
             &mut s,
             1.0,
             (2400.0, 13.0),
-            Some(LEISTE_OBEN),
+            Some(BAR_TOP),
             (3072, 2048),
         );
 
-        let rand = Stil::default().rand as i32;
+        let margin = Stil::default().rand as i32;
 
         assert_eq!(
             a.kasten.y,
-            LEISTE_OBEN.hoehe as i32 + rand,
-            "die Oberkante gehört direkt unter die Leiste"
+            BAR_TOP.hoehe as i32 + margin,
+            "the top edge belongs right below the bar"
         );
         assert_eq!(
             a.kasten.x,
             2400 - a.kasten.breite / 2,
-            "waagerecht mittig unter dem Symbol"
+            "horizontally centred under the icon"
         );
     }
 
-    /// Wo in der Leiste der Zeiger senkrecht stand, darf die Höhe nicht
-    /// ändern.
+    /// Where in the bar the pointer stood vertically must not change the
+    /// height.
     ///
-    /// Das ist der sichtbarste Unterschied zu v0.5.5, und er fällt genau dann
-    /// auf, wenn man das Menü zweimal öffnet: Hing es am Zeiger, wanderte die
-    /// Oberkante um ein paar Pixel. Omarchys Karte tut das nie — sie hängt an
-    /// der Leiste, nicht an der Maus.
+    /// This shows exactly when the menu is opened twice: hung at the pointer,
+    /// the top edge would move by a few pixels. Omarchy's card never does
+    /// that — it hangs at the bar, not at the mouse.
     #[test]
-    fn die_hoehe_haengt_nicht_an_der_mausstelle() {
-        let Some(mut s) = schrift(1.0) else {
+    fn the_height_does_not_depend_on_the_pointer_position() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let flaeche = (3072, 2048);
+        let list = entries();
+        let surface = (3072, 2048);
 
-        let oben = aufbau_mit(
-            &liste,
-            &mut s,
-            1.0,
-            (2400.0, 2.0),
-            Some(LEISTE_OBEN),
-            flaeche,
-        );
-        let unten = aufbau_mit(
-            &liste,
-            &mut s,
-            1.0,
-            (2400.0, 24.0),
-            Some(LEISTE_OBEN),
-            flaeche,
-        );
+        let top = layout_with(&list, &mut s, 1.0, (2400.0, 2.0), Some(BAR_TOP), surface);
+        let bottom = layout_with(&list, &mut s, 1.0, (2400.0, 24.0), Some(BAR_TOP), surface);
 
-        assert_eq!(oben.kasten.y, unten.kasten.y);
-        assert_eq!(oben.kasten.x, unten.kasten.x);
+        assert_eq!(top.kasten.y, bottom.kasten.y);
+        assert_eq!(top.kasten.x, bottom.kasten.x);
     }
 
-    /// Eine Leiste am unteren Rand lässt das Menü nach oben aufklappen.
+    /// A bar at the bottom edge makes the menu open upwards.
     #[test]
-    fn eine_leiste_unten_laesst_das_menue_nach_oben_klappen() {
-        let Some(mut s) = schrift(1.0) else {
+    fn a_bar_at_the_bottom_opens_the_menu_upwards() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let leiste = Flaeche {
+        let list = entries();
+        let bar = Flaeche {
             x: 0.0,
             y: 2022.0,
             breite: 3072.0,
             hoehe: 26.0,
         };
 
-        let a = aufbau_mit(
-            &liste,
+        let a = layout_with(
+            &list,
             &mut s,
             1.0,
             (2400.0, 2035.0),
-            Some(leiste),
+            Some(bar),
             (3072, 2048),
         );
 
-        let rand = Stil::default().rand as i32;
+        let margin = Stil::default().rand as i32;
 
         assert_eq!(
             a.kasten.y + a.kasten.hoehe,
-            leiste.y as i32 - rand,
-            "die Unterkante gehört direkt über die Leiste"
+            bar.y as i32 - margin,
+            "the bottom edge belongs right above the bar"
         );
     }
 
-    /// Eine senkrechte Leiste links schiebt das Menü nach rechts, und
-    /// senkrecht wird es an der Maus mittig gesetzt.
+    /// A vertical bar on the left pushes the menu to the right, and
+    /// vertically it is centred on the pointer.
     #[test]
-    fn eine_senkrechte_leiste_schiebt_das_menue_zur_seite() {
-        let Some(mut s) = schrift(1.0) else {
+    fn a_vertical_bar_pushes_the_menu_aside() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let leiste = Flaeche {
+        let list = entries();
+        let bar = Flaeche {
             x: 0.0,
             y: 0.0,
             breite: 28.0,
             hoehe: 2048.0,
         };
 
-        let a = aufbau_mit(
-            &liste,
-            &mut s,
-            1.0,
-            (14.0, 1000.0),
-            Some(leiste),
-            (3072, 2048),
-        );
+        let a = layout_with(&list, &mut s, 1.0, (14.0, 1000.0), Some(bar), (3072, 2048));
 
-        let rand = Stil::default().rand as i32;
+        let margin = Stil::default().rand as i32;
 
-        assert_eq!(a.kasten.x, leiste.breite as i32 + rand);
+        assert_eq!(a.kasten.x, bar.breite as i32 + margin);
         assert_eq!(a.kasten.y, 1000 - a.kasten.hoehe / 2);
     }
 
-    /// Steht das Symbol am rechten Ende der Leiste, bleibt das Menü drin.
+    /// If the icon sits at the right end of the bar, the menu stays inside.
     ///
-    /// `PopupCard` klemmt auf `[margin, window.width - popupWidth - margin]`.
-    /// Ohne diese Klemme hinge die Karte eines Symbols am rechten Rand zur
-    /// Hälfte neben dem Schirm — und Tray-Symbole stehen rechts.
+    /// `PopupCard` clamps to `[margin, window.width - popupWidth - margin]`.
+    /// Without that clamp the card of an icon at the right edge would hang
+    /// half off the screen — and tray icons are on the right.
     #[test]
-    fn am_rechten_ende_der_leiste_bleibt_das_menue_drin() {
-        let Some(mut s) = schrift(1.0) else {
+    fn at_the_right_end_of_the_bar_the_menu_stays_inside() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau_mit(
-            &liste,
+        let list = entries();
+        let a = layout_with(
+            &list,
             &mut s,
             1.0,
             (3060.0, 13.0),
-            Some(LEISTE_OBEN),
+            Some(BAR_TOP),
             (3072, 2048),
         );
 
-        let rand = Stil::default().rand as i32;
+        let margin = Stil::default().rand as i32;
 
-        assert_eq!(a.kasten.x + a.kasten.breite, 3072 - rand);
-        assert!(a.kasten.x >= rand);
+        assert_eq!(a.kasten.x + a.kasten.breite, 3072 - margin);
+        assert!(a.kasten.x >= margin);
     }
 
-    /// Ein kurzes Menü ist genau so breit wie Omarchys: `Style.space(232)`.
+    /// A short menu is exactly as wide as Omarchy's: `Style.space(232)`.
     ///
-    /// Und ein langes wird breiter statt unlesbar — die eine bewusste
-    /// Abweichung von der Vorlage, siehe `Aufbau::rechnen`.
+    /// And a long one grows instead of becoming unreadable — the one
+    /// deliberate deviation from the original, see `Aufbau::rechnen`.
     #[test]
-    fn ein_kurzes_menue_hat_omarchys_breite_ein_langes_waechst() {
-        let Some(mut s) = schrift(1.0) else {
+    fn a_short_menu_has_omarchys_width_a_long_one_grows() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let kurz = vec![
+        let short = vec![
             Eintrag::Punkt {
                 text: "Quit".into(),
                 aktiv: true,
@@ -1098,360 +1094,364 @@ mod tests {
             },
         ];
 
-        let a = aufbau(&kurz, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
+        let a = layout(&short, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
         assert_eq!(
             a.kasten.breite,
             Stil::default().breite_soll as i32,
-            "ein kurzes Menü muss Omarchys 232 haben, nicht weniger"
+            "a short menu must have Omarchy's 232, not less"
         );
 
-        let lang = vec![Eintrag::Punkt {
+        let long = vec![Eintrag::Punkt {
             text: "Clean up relay (process runs without switch)".into(),
             aktiv: true,
             aktion: Aktion::Aus,
         }];
 
-        let b = aufbau(&lang, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
+        let b = layout(&long, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
         assert!(
             b.kasten.breite > a.kasten.breite,
-            "die lange Zeile muss den Kasten breiter machen ({} vs {})",
+            "the long row must make the box wider ({} vs {})",
             b.kasten.breite,
             a.kasten.breite
         );
     }
 
-    /// Die Hervorhebung geht über die **ganze** Zeile, von Inhaltsrand zu
-    /// Inhaltsrand — `anchors.fill: parent` in `Tray.qml`.
+    /// The highlight spans the **whole** row, from content edge to content
+    /// edge — `anchors.fill: parent` in `Tray.qml`.
     ///
-    /// Bis v0.5.5 war sie um ein Drittel des Polsters eingerückt. Das ist der
-    /// Unterschied, der ein Menü nebeneinandergelegt sofort verrät.
+    /// An inset highlight is the difference that gives a menu away at once
+    /// when placed side by side with Omarchy's.
     #[test]
-    fn die_hervorhebung_geht_ueber_die_ganze_zeile() {
-        let Some(mut s) = schrift(1.0) else {
+    fn the_highlight_spans_the_whole_row() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau(&liste, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
+        let list = entries();
+        let a = layout(&list, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
-        let mut ohne = vec![0u32; a.pixel()];
-        a.malen(&mut ohne, &liste, &mut s, None);
+        let mut without = vec![0u32; a.pixel()];
+        a.malen(&mut without, &list, &mut s, None);
 
-        let mut mit = vec![0u32; a.pixel()];
-        a.malen(&mut mit, &liste, &mut s, Some(4));
+        let mut with = vec![0u32; a.pixel()];
+        a.malen(&mut with, &list, &mut s, Some(4));
 
-        let (_, oben, hoehe) = *a.zeilen.iter().find(|(i, _, _)| *i == 4).expect("Zeile");
+        let (_, top, height) = *a.rows.iter().find(|(i, _, _)| *i == 4).expect("row");
 
-        let inhalt_links = (a.rahmen + a.polster).round() as i32;
-        let inhalt_rechts = a.kasten.breite - inhalt_links;
+        let content_left = (a.border + a.padding).round() as i32;
+        let content_right = a.kasten.breite - content_left;
 
-        // In der senkrechten Mitte der Zeile ist die Hervorhebung auch bei
-        // gerundeten Ecken auf voller Breite da.
-        let y = oben + hoehe / 2;
-        let zeile = |x: i32| {
+        // In the vertical middle of the row the highlight is present across
+        // the full width, even with rounded corners.
+        let y = top + height / 2;
+        let differs = |x: i32| {
             let i = (y * a.kasten.breite + x) as usize;
-            mit[i] != ohne[i]
+            with[i] != without[i]
         };
 
-        assert!(zeile(inhalt_links), "die linke Kante fehlt");
-        assert!(zeile(inhalt_rechts - 1), "die rechte Kante fehlt");
+        assert!(differs(content_left), "the left edge is missing");
+        assert!(differs(content_right - 1), "the right edge is missing");
         assert!(
-            !zeile(inhalt_links - 1),
-            "die Hervorhebung läuft ins Polster"
+            !differs(content_left - 1),
+            "the highlight runs into the padding"
         );
     }
 
-    /// Der Trennstrich sitzt eingerückt und ist genau ein logisches Pixel
-    /// dick.
+    /// The separator line is inset and exactly one logical pixel thick.
     ///
-    /// `Style.space(10)` links und rechts, `height: 1` — auf einem
-    /// skalierten Schirm also `skalierung` Gerätepixel, nicht eins.
+    /// `Style.space(10)` left and right, `height: 1` — on a scaled screen
+    /// that is `scale` device pixels, not one.
     ///
-    /// Gemessen bei Skalierung 2, weil dort eindeutig ist, was herauskommen
-    /// muss: Bei 1.25 rundet ein logisches Pixel auf eins, und die Probe
-    /// könnte ein festes 1 nicht von der Umrechnung unterscheiden.
+    /// Measured at scale 2, because there it is unambiguous what must come
+    /// out: at 1.25 one logical pixel rounds to one, and the test could not
+    /// tell a fixed 1 from the conversion.
     #[test]
-    fn der_trennstrich_sitzt_eingeruckt_und_ist_ein_logisches_pixel() {
-        let Some(mut s) = schrift(2.0) else {
+    fn the_separator_is_inset_and_one_logical_pixel_thick() {
+        let Some(mut s) = font(2.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau(&liste, &mut s, 2.0, (700.0, 20.0), (1920, 1080));
+        let list = entries();
+        let a = layout(&list, &mut s, 2.0, (700.0, 20.0), (1920, 1080));
 
-        let mut puffer = vec![0u32; a.pixel()];
-        a.malen(&mut puffer, &liste, &mut s, None);
+        let mut buffer = vec![0u32; a.pixel()];
+        a.malen(&mut buffer, &list, &mut s, None);
 
-        // Eintrag 2 ist der erste Trenner.
-        assert!(matches!(liste[2], Eintrag::Trenner));
-        let (_, oben, hoehe) = *a.zeilen.iter().find(|(i, _, _)| *i == 2).expect("Zeile");
+        // Entry 2 is the first separator.
+        assert!(matches!(list[2], Eintrag::Trenner));
+        let (_, top, height) = *a.rows.iter().find(|(i, _, _)| *i == 2).expect("row");
 
-        let inhalt_links = (a.rahmen + a.polster).round() as i32;
-        let x_strich = inhalt_links + a.trenner_einzug.round() as i32;
+        let content_left = (a.border + a.padding).round() as i32;
+        let line_x = content_left + a.separator_indent.round() as i32;
 
-        // Der Hintergrund dieser Zeile, zum Vergleich: ganz links, wo kein
-        // Strich sein darf.
-        let grund = puffer[((oben + hoehe / 2) * a.kasten.breite + inhalt_links) as usize];
+        // The background of this row, for comparison: far left, where no
+        // line may be.
+        let ground = buffer[((top + height / 2) * a.kasten.breite + content_left) as usize];
 
-        let mut dicke = 0;
+        let mut thickness = 0;
 
-        for y in oben..oben + hoehe {
-            if puffer[(y * a.kasten.breite + x_strich) as usize] != grund {
-                dicke += 1;
+        for y in top..top + height {
+            if buffer[(y * a.kasten.breite + line_x) as usize] != ground {
+                thickness += 1;
             }
         }
 
-        assert_eq!(dicke, 2, "1 logisches Pixel bei Skalierung 2 → 2 Geräte");
+        assert_eq!(thickness, 2, "1 logical pixel at scale 2 → 2 device");
 
-        // Und im Einzug steht nichts.
-        for y in oben..oben + hoehe {
+        // And nothing in the indent.
+        for y in top..top + height {
             assert_eq!(
-                puffer[(y * a.kasten.breite + inhalt_links) as usize],
-                grund,
-                "der Trennstrich läuft in den Einzug"
+                buffer[(y * a.kasten.breite + content_left) as usize],
+                ground,
+                "the separator runs into the indent"
             );
         }
     }
 
-    /// Jeder klickbare Punkt wird in seiner eigenen Zeile getroffen.
+    /// Every clickable item is hit in its own row.
     ///
-    /// Das ist die Probe, die den gefährlichsten Fehler fängt: ein Klick, der
-    /// eine Zeile daneben landet und „Tray beenden" trifft, wo „Protokoll
-    /// öffnen" stand.
+    /// This is the test that catches the most dangerous mistake: a click that
+    /// lands one row off and hits "Quit tray" where "Open log" was.
     #[test]
-    fn jeder_punkt_wird_in_seiner_zeile_getroffen() {
-        let Some(mut s) = schrift(1.0) else {
+    fn every_item_is_hit_in_its_own_row() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau(&liste, &mut s, 1.0, (1800.0, 20.0), (1920, 1080));
+        let list = entries();
+        let a = layout(&list, &mut s, 1.0, (1800.0, 20.0), (1920, 1080));
 
-        let mitte_x = (a.kasten.breite / 2) as f64;
+        let centre_x = f64::from(a.kasten.breite / 2);
 
-        for (i, e) in liste.iter().enumerate() {
-            let (_, oben, hoehe) = a.zeilen.iter().find(|(j, _, _)| *j == i).expect("Zeile");
-            let y = (oben + hoehe / 2) as f64;
+        for (i, e) in list.iter().enumerate() {
+            let (_, top, height) = a.rows.iter().find(|(j, _, _)| *j == i).expect("row");
+            let y = f64::from(top + height / 2);
 
-            let getroffen = a.treffer(&liste, mitte_x, y);
+            let hit = a.treffer(&list, centre_x, y);
 
             if e.klickbar() {
-                assert_eq!(getroffen, Some(i), "Eintrag {i} ({:?})", e.text());
+                assert_eq!(hit, Some(i), "entry {i} ({:?})", e.text());
             } else {
-                assert_eq!(getroffen, None, "Eintrag {i} ({:?})", e.text());
+                assert_eq!(hit, None, "entry {i} ({:?})", e.text());
             }
         }
     }
 
-    /// Ein Punkt neben dem Kasten trifft nichts — und das ist der Weg, auf
-    /// dem das Menü zugeht (Fall 3).
+    /// A point beside the box hits nothing — and that is how the menu closes.
     #[test]
-    fn neben_dem_kasten_trifft_nichts() {
-        let Some(mut s) = schrift(1.0) else {
+    fn beside_the_box_hits_nothing() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau(&liste, &mut s, 1.0, (1800.0, 20.0), (1920, 1080));
+        let list = entries();
+        let a = layout(&list, &mut s, 1.0, (1800.0, 20.0), (1920, 1080));
 
         for (x, y) in [
             (-1.0, 10.0),
-            (a.kasten.breite as f64 + 1.0, 10.0),
+            (f64::from(a.kasten.breite) + 1.0, 10.0),
             (10.0, -1.0),
-            (10.0, a.kasten.hoehe as f64 + 1.0),
+            (10.0, f64::from(a.kasten.hoehe) + 1.0),
         ] {
-            assert_eq!(a.treffer(&liste, x, y), None, "({x},{y})");
+            assert_eq!(a.treffer(&list, x, y), None, "({x},{y})");
         }
     }
 
-    /// Der Kasten bleibt auf dem Schirm — an jeder Ecke, bei jeder
-    /// Skalierung, auf jeder Grösse.
+    /// The box stays on the screen — in every corner, at every scale, on
+    /// every size.
     ///
-    /// Der Fall, der das verlangt: Das Symbol sitzt oft oben **rechts**, und
-    /// ein linksbündiger Kasten wäre dort halb draussen. Geprüft werden
-    /// zusätzlich die drei anderen Ecken und eine Leiste unten — und 1.25,
-    /// weil genau das auf dem Prüfrechner eingestellt ist.
+    /// The case that demands it: the icon often sits at the top **right**,
+    /// and a left-aligned box would be half outside there. The other three
+    /// corners and a bar at the bottom are checked too — and 1.25, a common
+    /// laptop setting.
     #[test]
-    fn der_kasten_bleibt_auf_dem_schirm() {
-        let liste = eintraege();
+    fn the_box_stays_on_the_screen() {
+        let list = entries();
 
-        for (fb, fh) in [
+        for (sw, sh) in [
             (1920, 1080),
             (3072, 2048),
             (1536, 864),
             (1366, 768),
             (800, 600),
         ] {
-            for skalierung in [1.0, 1.25, 1.5, 2.0] {
-                let Some(mut s) = schrift(skalierung) else {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                let Some(mut s) = font(scale) else {
                     return;
                 };
 
                 for (mx, my) in [
-                    (fb - 30, 11),
+                    (sw - 30, 11),
                     (20, 11),
-                    (fb - 30, fh - 11),
-                    (20, fh - 11),
-                    (fb / 2, fh / 2),
+                    (sw - 30, sh - 11),
+                    (20, sh - 11),
+                    (sw / 2, sh / 2),
                     (0, 0),
-                    (fb - 1, fh - 1),
+                    (sw - 1, sh - 1),
                 ] {
-                    let a = aufbau(&liste, &mut s, skalierung, (mx as f64, my as f64), (fb, fh));
+                    let a = layout(
+                        &list,
+                        &mut s,
+                        scale,
+                        (f64::from(mx), f64::from(my)),
+                        (sw, sh),
+                    );
 
-                    let wo = format!("{fb}x{fh}@{skalierung}, Maus ({mx},{my}): {:?}", a.kasten);
+                    let at = format!("{sw}x{sh}@{scale}, pointer ({mx},{my}): {:?}", a.kasten);
 
-                    assert!(a.kasten.x >= 0 && a.kasten.y >= 0, "links/oben raus — {wo}");
+                    assert!(a.kasten.x >= 0 && a.kasten.y >= 0, "off left/top — {at}");
 
-                    // Die Prüfung gegen die Fläche gehört in LOGISCHE Masse:
-                    // Das ist das, was Wayland sieht, und dort entscheidet
-                    // sich, ob etwas abgeschnitten wird.
-                    let (lx, ly, lb, lh) = a.logisch();
+                    // The check against the surface belongs in LOGICAL units:
+                    // that is what Wayland sees, and there it is decided
+                    // whether something gets cut off.
+                    let (lx, ly, lw, lh) = a.logisch();
 
-                    assert!(lx >= 0 && ly >= 0, "logisch links/oben raus — {wo}");
-                    assert!(lx + lb <= fb, "logisch rechts raus ({lx}+{lb}>{fb}) — {wo}");
-                    assert!(ly + lh <= fh, "logisch unten raus ({ly}+{lh}>{fh}) — {wo}");
+                    assert!(lx >= 0 && ly >= 0, "logically off left/top — {at}");
+                    assert!(lx + lw <= sw, "logically off right ({lx}+{lw}>{sw}) — {at}");
+                    assert!(
+                        ly + lh <= sh,
+                        "logically off bottom ({ly}+{lh}>{sh}) — {at}"
+                    );
                 }
             }
         }
     }
 
-    /// Bei einer Leiste am oberen Rand hängt der Kasten UNTER der Maus — und
-    /// bei einer Leiste am unteren Rand darüber.
+    /// With a bar at the top edge the box hangs BELOW the pointer — and with a
+    /// bar at the bottom edge above it.
     #[test]
-    fn der_kasten_klappt_nach_oben_wenn_unten_kein_platz_ist() {
-        let Some(mut s) = schrift(1.0) else {
+    fn the_box_flips_up_when_there_is_no_room_below() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
+        let list = entries();
 
-        let oben = aufbau(&liste, &mut s, 1.0, (1800.0, 14.0), (1920, 1080));
-        assert!(oben.kasten.y > 14, "unter der Maus: {:?}", oben.kasten);
+        let top = layout(&list, &mut s, 1.0, (1800.0, 14.0), (1920, 1080));
+        assert!(top.kasten.y > 14, "below the pointer: {:?}", top.kasten);
 
-        let unten = aufbau(&liste, &mut s, 1.0, (1800.0, 1070.0), (1920, 1080));
+        let bottom = layout(&list, &mut s, 1.0, (1800.0, 1070.0), (1920, 1080));
         assert!(
-            unten.kasten.y + unten.kasten.hoehe < 1070,
-            "über der Maus: {:?}",
-            unten.kasten
+            bottom.kasten.y + bottom.kasten.hoehe < 1070,
+            "above the pointer: {:?}",
+            bottom.kasten
         );
     }
 
-    /// Steht die Maus rechts, wird der Kasten nach links gedreht — sonst
-    /// klebte er am Rand und wäre nicht an seinem Symbol.
+    /// With the pointer on the right, the box is flipped to the left —
+    /// otherwise it would stick to the edge and not be at its icon.
     #[test]
-    fn rechts_oben_haengt_der_kasten_unter_seinem_symbol() {
-        let Some(mut s) = schrift(1.0) else {
+    fn top_right_the_box_hangs_under_its_icon() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau(&liste, &mut s, 1.0, (1890.0, 11.0), (1920, 1080));
-        let (lx, _, lb, _) = a.logisch();
+        let list = entries();
+        let a = layout(&list, &mut s, 1.0, (1890.0, 11.0), (1920, 1080));
+        let (lx, _, lw, _) = a.logisch();
 
-        // Die rechte Kante liegt dicht an der Maus, nicht am Bildrand …
+        // The right edge is close to the pointer, not at the screen edge …
         assert!(
-            lx + lb >= 1880 && lx + lb <= 1914,
-            "rechte Kante bei {}",
-            lx + lb
+            lx + lw >= 1880 && lx + lw <= 1914,
+            "right edge at {}",
+            lx + lw
         );
-        // … und die linke weit links davon.
-        assert!(lx < 1890 - 100, "linke Kante bei {lx}");
+        // … and the left one far to the left of it.
+        assert!(lx < 1890 - 100, "left edge at {lx}");
     }
 
-    /// Der Kasten ist innen vollständig gemalt — kein durchsichtiges Loch.
+    /// The box is fully painted inside — no transparent hole.
     ///
-    /// Durchsichtige Pixel sind erlaubt, wo sie hingehören: in den vier
-    /// abgerundeten Ecken. Sonst nirgends, denn ein Menü, durch das man den
-    /// Schreibtisch sieht, ist nicht zu lesen.
+    /// Transparent pixels are allowed where they belong: in the four rounded
+    /// corners. Nowhere else, because a menu you can see the desktop through
+    /// cannot be read.
     #[test]
-    fn der_kasten_hat_kein_loch() {
-        let Some(mut s) = schrift(1.0) else {
+    fn the_box_has_no_hole() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau(&liste, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
+        let list = entries();
+        let a = layout(&list, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
-        let mut puffer = vec![0u32; a.pixel()];
-        a.malen(&mut puffer, &liste, &mut s, Some(3));
+        let mut buffer = vec![0u32; a.pixel()];
+        a.malen(&mut buffer, &list, &mut s, Some(3));
 
-        let ecke = (a.radius.ceil() as i32).max(1);
+        let corner = (a.radius.ceil() as i32).max(1);
 
         for y in 0..a.kasten.hoehe {
             for x in 0..a.kasten.breite {
-                let in_der_ecke = (x < ecke || x >= a.kasten.breite - ecke)
-                    && (y < ecke || y >= a.kasten.hoehe - ecke);
+                let in_corner = (x < corner || x >= a.kasten.breite - corner)
+                    && (y < corner || y >= a.kasten.hoehe - corner);
 
-                if in_der_ecke {
+                if in_corner {
                     continue;
                 }
 
-                let alpha = puffer[(y * a.kasten.breite + x) as usize] >> 24;
+                let alpha = buffer[(y * a.kasten.breite + x) as usize] >> 24;
 
-                assert!(alpha > 0, "Loch bei ({x},{y}), alpha {alpha}");
+                assert!(alpha > 0, "hole at ({x},{y}), alpha {alpha}");
             }
         }
     }
 
-    /// Die Hervorhebung liegt in der Zeile, über der die Maus steht.
+    /// The highlight lies in the row under the pointer.
     #[test]
-    fn die_hervorhebung_liegt_in_ihrer_zeile() {
-        let Some(mut s) = schrift(1.0) else {
+    fn the_highlight_stays_in_its_row() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let liste = eintraege();
-        let a = aufbau(&liste, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
+        let list = entries();
+        let a = layout(&list, &mut s, 1.0, (700.0, 20.0), (1920, 1080));
 
-        let mut ohne = vec![0u32; a.pixel()];
-        a.malen(&mut ohne, &liste, &mut s, None);
+        let mut without = vec![0u32; a.pixel()];
+        a.malen(&mut without, &list, &mut s, None);
 
-        // Eintrag 4 ist „… ab jetzt 30 min".
-        let (_, oben, hoehe) = *a.zeilen.iter().find(|(i, _, _)| *i == 4).expect("Zeile");
+        // Entry 4 is "… from now for 30 min".
+        let (_, top, height) = *a.rows.iter().find(|(i, _, _)| *i == 4).expect("row");
 
-        let mut mit = vec![0u32; a.pixel()];
-        a.malen(&mut mit, &liste, &mut s, Some(4));
+        let mut with = vec![0u32; a.pixel()];
+        a.malen(&mut with, &list, &mut s, Some(4));
 
-        let mut anders_in_der_zeile = 0usize;
-        let mut anders_woanders = 0usize;
+        let mut changed_in_row = 0usize;
+        let mut changed_elsewhere = 0usize;
 
         for y in 0..a.kasten.hoehe {
             for x in 0..a.kasten.breite {
                 let i = (y * a.kasten.breite + x) as usize;
 
-                if mit[i] == ohne[i] {
+                if with[i] == without[i] {
                     continue;
                 }
 
-                if y >= oben && y < oben + hoehe {
-                    anders_in_der_zeile += 1;
+                if y >= top && y < top + height {
+                    changed_in_row += 1;
                 } else {
-                    anders_woanders += 1;
+                    changed_elsewhere += 1;
                 }
             }
         }
 
-        assert!(anders_in_der_zeile > 100, "{anders_in_der_zeile} Pixel");
-        assert_eq!(anders_woanders, 0, "die Hervorhebung läuft aus ihrer Zeile");
+        assert!(changed_in_row > 100, "{changed_in_row} pixels");
+        assert_eq!(changed_elsewhere, 0, "the highlight runs out of its row");
     }
 
-    /// Die längste Beschriftung bestimmt die Breite — und passt dann auch
-    /// hinein.
+    /// The longest label sets the width — and then fits into it.
     ///
-    /// Klingt nach einer Selbstverständlichkeit und war am 28.10.2026 keine:
-    /// Breite und Platz wurden aus derselben Zahl gerechnet, einmal mit
-    /// `round` nach unten. Die Zeile, die den Kasten aufgespannt hatte, kam
-    /// als „Verbunden mit AI Brain (lapto…" heraus.
+    /// Sounds obvious and once was not: width and room were computed from the
+    /// same number, once with `round` downwards. The row that had set the box
+    /// width came out as "Connected to AI Brain (lapto…".
     #[test]
-    fn die_laengste_zeile_passt_in_ihren_eigenen_kasten() {
-        for skalierung in [1.0, 1.25, 1.5, 2.0] {
-            let Some(mut s) = schrift(skalierung) else {
+    fn the_longest_row_fits_into_its_own_box() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let Some(mut s) = font(scale) else {
                 return;
             };
 
-            let liste = vec![
+            let list = vec![
                 Eintrag::Zeile("Connected to AI Brain (laptop)".into()),
                 Eintrag::Zeile("Relay off".into()),
                 Eintrag::Punkt {
@@ -1461,146 +1461,141 @@ mod tests {
                 },
             ];
 
-            let a = aufbau(&liste, &mut s, skalierung, (900.0, 20.0), (1920, 1080));
-            let platz = a.kasten.breite as f32 - 2.0 * (a.rahmen + a.polster) - a.haken_spalte;
+            let a = layout(&list, &mut s, scale, (900.0, 20.0), (1920, 1080));
+            let room = a.kasten.breite as f32 - 2.0 * (a.border + a.padding) - a.check_column;
 
-            for e in &liste {
-                let t = e.text().expect("Text");
-                assert_eq!(
-                    kuerzen(t, platz, &mut s),
-                    t,
-                    "bei Skalierung {skalierung} gekürzt: {t}"
-                );
+            for e in &list {
+                let t = e.text().expect("text");
+                assert_eq!(elide(t, room, &mut s), t, "elided at scale {scale}: {t}");
             }
         }
     }
 
-    /// Eine überlange Zeile sprengt den Kasten nicht.
+    /// An overlong row does not blow up the box.
     #[test]
-    fn eine_lange_fehlerzeile_wird_gekuerzt() {
-        let Some(mut s) = schrift(1.0) else {
+    fn a_long_error_row_is_elided() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let lang = "Error: ".to_string() + &"very long reason ".repeat(30);
-        let liste = vec![Eintrag::Zeile(lang.clone())];
+        let long = "Error: ".to_string() + &"very long reason ".repeat(30);
+        let list = vec![Eintrag::Zeile(long.clone())];
 
-        let a = aufbau(&liste, &mut s, 1.0, (400.0, 20.0), (1920, 1080));
+        let a = layout(&list, &mut s, 1.0, (400.0, 20.0), (1920, 1080));
 
         assert!(
-            (a.kasten.breite as f32) <= BREITE_MAX_LOGISCH + 1.0,
-            "Kasten {} Pixel breit",
+            (a.kasten.breite as f32) <= MAX_WIDTH_LOGICAL + 1.0,
+            "box {} pixels wide",
             a.kasten.breite
         );
 
-        let platz = a.kasten.breite as f32 - 2.0 * (a.rahmen + a.polster) - a.haken_spalte;
-        let gekuerzt = kuerzen(&lang, platz, &mut s);
+        let room = a.kasten.breite as f32 - 2.0 * (a.border + a.padding) - a.check_column;
+        let shortened = elide(&long, room, &mut s);
 
-        assert!(s.breite(&gekuerzt) <= platz, "passt nicht in {platz}");
-        assert!(gekuerzt.ends_with('…'));
-        assert!(gekuerzt.starts_with("Error: "));
+        assert!(s.width(&shortened) <= room, "does not fit into {room}");
+        assert!(shortened.ends_with('…'));
+        assert!(shortened.starts_with("Error: "));
     }
 
-    /// Ein gesetztes Häkchen sieht anders aus als ein leeres.
+    /// A set check mark looks different from an empty one.
     ///
-    /// Gezählt wird der Unterschied zwischen beiden Bildern, nicht eine
-    /// Farbe: Welcher Ton herauskommt, hängt am Theme — DASS ein Häkchen da
-    /// ist, darf nicht daran hängen. Und es muss in seiner Spalte liegen:
-    /// Ein „Häkchen", das über der Beschriftung landet, wäre auch ein
-    /// Unterschied.
+    /// What is counted is the difference between both images, not a colour:
+    /// which hue comes out depends on the theme — THAT a check mark is there
+    /// must not. And it has to lie in its column: a "check mark" that lands
+    /// on the label would also be a difference.
     #[test]
-    fn ein_gesetztes_haekchen_ist_sichtbar() {
-        let Some(mut s) = schrift(1.0) else {
+    fn a_set_check_mark_is_visible() {
+        let Some(mut s) = font(1.0) else {
             return;
         };
 
-        let malen = |gesetzt: bool, s: &mut Schrift| -> (Vec<u32>, Aufbau) {
-            let liste = vec![Eintrag::Haken {
+        let paint = |checked: bool, s: &mut Schrift| -> (Vec<u32>, Aufbau) {
+            let list = vec![Eintrag::Haken {
                 text: "Live relay".into(),
-                gesetzt,
+                gesetzt: checked,
                 aktiv: true,
                 aktion: Aktion::Umschalten,
             }];
 
-            let a = aufbau(&liste, s, 1.0, (300.0, 20.0), (1920, 1080));
+            let a = layout(&list, s, 1.0, (300.0, 20.0), (1920, 1080));
 
-            let mut puffer = vec![0u32; a.pixel()];
-            a.malen(&mut puffer, &liste, s, None);
+            let mut buffer = vec![0u32; a.pixel()];
+            a.malen(&mut buffer, &list, s, None);
 
-            (puffer, a)
+            (buffer, a)
         };
 
-        let (mit, a) = malen(true, &mut s);
-        let (ohne, _) = malen(false, &mut s);
+        let (with, a) = paint(true, &mut s);
+        let (without, _) = paint(false, &mut s);
 
-        let spalte_bis = (a.rahmen + a.polster + a.haken_spalte).round() as i32;
+        let column_end = (a.border + a.padding + a.check_column).round() as i32;
 
-        let mut anders_in_der_spalte = 0usize;
-        let mut anders_daneben = 0usize;
+        let mut changed_in_column = 0usize;
+        let mut changed_beside = 0usize;
 
         for y in 0..a.kasten.hoehe {
             for x in 0..a.kasten.breite {
                 let i = (y * a.kasten.breite + x) as usize;
 
-                if mit[i] == ohne[i] {
+                if with[i] == without[i] {
                     continue;
                 }
 
-                if x < spalte_bis {
-                    anders_in_der_spalte += 1;
+                if x < column_end {
+                    changed_in_column += 1;
                 } else {
-                    anders_daneben += 1;
+                    changed_beside += 1;
                 }
             }
         }
 
         assert!(
-            anders_in_der_spalte > 20,
-            "nur {anders_in_der_spalte} Pixel Unterschied in der Häkchenspalte"
+            changed_in_column > 20,
+            "only {changed_in_column} pixels differ in the check column"
         );
         assert_eq!(
-            anders_daneben, 0,
-            "das Häkchen malt ausserhalb seiner Spalte"
+            changed_beside, 0,
+            "the check mark paints outside its column"
         );
     }
 
-    /// Die Tastaturfolge überspringt Trenner, Infozeilen und ausgegraute
-    /// Punkte — und läuft um.
+    /// Keyboard navigation skips separators, info rows and greyed-out items —
+    /// and wraps around.
     #[test]
-    fn die_tastatur_laeuft_nur_ueber_klickbare_punkte() {
-        let liste = eintraege();
+    fn the_keyboard_only_visits_clickable_items() {
+        let list = entries();
 
-        let klickbare: Vec<usize> = liste
+        let clickable: Vec<usize> = list
             .iter()
             .enumerate()
             .filter(|(_, e)| e.klickbar())
             .map(|(i, _)| i)
             .collect();
 
-        assert_eq!(klickbare, vec![3, 4, 7], "die Vorlage hat sich geändert");
+        assert_eq!(clickable, vec![3, 4, 7], "the fixture has changed");
 
-        let mut wo = Aufbau::erster_klickbarer(&liste, false);
-        assert_eq!(wo, Some(3));
+        let mut at = Aufbau::erster_klickbarer(&list, false);
+        assert_eq!(at, Some(3));
 
-        for erwartet in [4, 7, 3, 4] {
-            wo = Aufbau::naechster_klickbarer(&liste, wo, false);
-            assert_eq!(wo, Some(erwartet));
+        for expected in [4, 7, 3, 4] {
+            at = Aufbau::naechster_klickbarer(&list, at, false);
+            assert_eq!(at, Some(expected));
         }
 
-        let mut wo = Aufbau::erster_klickbarer(&liste, true);
-        assert_eq!(wo, Some(7));
+        let mut at = Aufbau::erster_klickbarer(&list, true);
+        assert_eq!(at, Some(7));
 
-        for erwartet in [4, 3, 7] {
-            wo = Aufbau::naechster_klickbarer(&liste, wo, true);
-            assert_eq!(wo, Some(erwartet));
+        for expected in [4, 3, 7] {
+            at = Aufbau::naechster_klickbarer(&list, at, true);
+            assert_eq!(at, Some(expected));
         }
 
-        // Ein Menü ohne einen einzigen klickbaren Punkt gibt es nicht — aber
-        // wenn, dann darf hier keine Endlosschleife stehen.
-        let nur_text = vec![Eintrag::Zeile("nichts".into()), Eintrag::Trenner];
-        assert_eq!(Aufbau::erster_klickbarer(&nur_text, false), None);
+        // A menu without a single clickable item does not exist — but if it
+        // did, there must be no endless loop here.
+        let text_only = vec![Eintrag::Zeile("nothing".into()), Eintrag::Trenner];
+        assert_eq!(Aufbau::erster_klickbarer(&text_only, false), None);
         assert_eq!(
-            Aufbau::naechster_klickbarer(&nur_text, Some(0), false),
+            Aufbau::naechster_klickbarer(&text_only, Some(0), false),
             None
         );
     }

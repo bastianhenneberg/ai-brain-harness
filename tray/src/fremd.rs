@@ -1,31 +1,28 @@
-//! Die Leisten unter macOS und Windows: `tray-icon` mit `tao` als
-//! Ereignisschleife.
+//! The bars on macOS and Windows: `tray-icon` with `tao` as the event loop.
 //!
-//! ## Warum nicht ksni, und warum kein zweites Programm
+//! ## Why not ksni, and why not a second program
 //!
-//! ksni spricht StatusNotifierItem über D-Bus. Das ist eine
-//! freedesktop-Sache; unter macOS heisst die Leiste `NSStatusItem`, unter
-//! Windows `Shell_NotifyIcon`. `tray-icon` (aus dem Tauri-Umfeld) bedient
-//! beide und bringt mit `muda` das Menü mit — eine Kiste für zwei
-//! Plattformen.
+//! ksni speaks StatusNotifierItem over D-Bus. That is a freedesktop thing; on
+//! macOS the bar is `NSStatusItem`, on Windows `Shell_NotifyIcon`.
+//! `tray-icon` (from the Tauri ecosystem) serves both and brings the menu
+//! along with `muda`: one crate for two platforms.
 //!
-//! Was hier NICHT noch einmal steht: welche Zeile angezeigt wird, welche
-//! Farbe gilt, was ein Klick bedeutet, wie der Harness gefunden wird. Das
-//! liegt in `ansicht`, `symbol`, `kern` und `harness` und ist mit Linux
-//! geteilt. Dieses Modul bindet nur an.
+//! What is NOT repeated here: which line is shown, which colour applies, what
+//! a click means, how the harness is found. That lives in `ansicht`,
+//! `symbol`, `kern` and `harness` and is shared with Linux. This module only
+//! binds.
 //!
-//! ## Die Ereignisschleife
+//! ## The event loop
 //!
-//! Beide Leisten nehmen ein Symbol nur aus einem laufenden Eventloop im
-//! **Haupt-Faden** an — unter macOS, weil AppKit das so verlangt, unter
-//! Windows, weil das Symbol an die Nachrichtenschlange seines Fensters
-//! hängt. Deshalb läuft hier `tao` und nicht die Schleife aus `linux.rs`:
-//! Der Takt kommt als Ereignis von aussen herein, statt dass eine eigene
-//! Schleife schläft.
+//! Both bars only accept an icon from a running event loop on the **main
+//! thread**: on macOS because AppKit requires it, on Windows because the icon
+//! hangs off its window's message queue. So `tao` runs here and not the loop
+//! from `linux.rs`: the tick comes in as an event from outside instead of a
+//! loop of our own sleeping.
 //!
-//! Das Symbol wird erst bei `StartCause::Init` gebaut, nicht vorher: Vor dem
-//! ersten Durchlauf der Schleife gibt es unter macOS noch keine laufende
-//! Anwendung, an die es sich hängen könnte.
+//! The icon is only built at `StartCause::Init`, not before: before the
+//! loop's first pass there is no running application on macOS yet that it
+//! could attach to.
 
 use std::collections::HashMap;
 use std::sync::mpsc;
@@ -41,58 +38,46 @@ use crate::kern::{self, Kern, Signal, TAKT};
 use crate::menue::{self, Aktion, Eintrag};
 use crate::symbol;
 
-/// Die Kantenlänge des gezeichneten Symbols.
+/// The edge length of the drawn icon.
 ///
-/// macOS rechnet es selbst auf die Höhe der Menüleiste herunter (tray-icon
-/// macht das, Seitenverhältnis bleibt), deshalb lohnt dort die doppelte
-/// Auflösung für Retina-Bildschirme. Windows erwartet 16 oder 32 Pixel.
+/// macOS scales it down to the menu bar height itself (tray-icon does that,
+/// keeping the aspect ratio), so double resolution pays off there for Retina
+/// screens. Windows expects 16 or 32 pixels.
 #[cfg(target_os = "macos")]
-const KANTE: u32 = 44;
+const EDGE: u32 = 44;
 #[cfg(windows)]
-const KANTE: u32 = 32;
+const EDGE: u32 = 32;
 
-/// Was von aussen in die Schleife kommt.
-enum Nachricht {
-    /// Zeit, den Zustand neu zu lesen.
-    Takt,
-    Menue(MenuId),
-    /// Ein Punkt aus einem Menü, das nicht `muda` gehört.
+/// What comes into the loop from outside.
+enum Message {
+    /// Time to read the state again.
+    Tick,
+    Menu(MenuId),
+    /// An item from a menu that does not belong to `muda`.
     ///
-    /// Heute gibt es das nur unter Linux (das eigene Menüfenster) —
-    /// aber `Signal` ist für alle drei Leisten dieselbe Aufzählung, und ein
-    /// Signal, das hier verschluckt wird, wäre ein Menüpunkt, der nichts tut.
-    /// Genau der Fehler, mit dem alles angefangen hat.
-    Gewaehlt(Aktion),
-    /// Linksklick auf das Symbol selbst.
-    ///
-    /// Gibt es wieder, seit der Linksklick die Leitung schaltet statt ein
-    /// Menü zu öffnen. Von v0.5.3 bis v0.6.0 war dieser Weg abgeschaltet:
-    /// Damals öffnete die Leiste am Linksklick ihr Menü und meldete den
-    /// Klick **trotzdem** — beides zu behandeln hiesse, etwas zu tun,
-    /// während sich darüber ein Menü aufmacht.
-    Symbolklick,
-    Ende,
+    /// Today that only exists on Linux (our own menu window), but `Signal` is
+    /// the same enum for all three bars, and a signal swallowed here would be
+    /// a menu item that does nothing.
+    Chosen(Aktion),
+    /// Left click on the icon itself: it switches the relay.
+    IconClick,
+    End,
 }
 
-/// Baut das Menü neu und gibt die Zuordnung Kennung → Aktion dazu.
+/// Rebuilds the menu and returns the id → action mapping with it.
 ///
-/// ## Die Punkte kommen aus `menue::bauen` (Stand 28.10.2026)
+/// The items come from `menue::bauen`, shared with Linux, so the lists
+/// cannot drift apart.
 ///
-/// Bis v0.5.3 stand hier eine zweite, von Hand gepflegte Fassung derselben
-/// Liste — Zeile für Zeile wie die in `linux.rs`, samt eigener `Aktion`-Aufzählung.
-/// Zwei Listen über dieselbe Sache, und sie **sind** auseinandergelaufen:
-/// „Leitung aufräumen" kam unter Linux dazu und fehlte hier eine Fassung lang.
-///
-/// `muda` braucht trotzdem eine Zuordnung Kennung → Aktion: Anders als unter
-/// Linux trägt ein Punkt seinen Rückruf nicht selbst, sondern meldet eine
-/// Kennung. Die Zuordnung wird beim Neubauen **mit** erneuert — eine alte
-/// Kennung zeigt sonst auf einen Punkt, den es nicht mehr gibt.
-fn menue(kern: &Kern) -> (Menu, HashMap<MenuId, Aktion>) {
+/// `muda` still needs an id → action mapping: unlike on Linux, an item does
+/// not carry its callback but reports an id. The mapping is renewed **with**
+/// every rebuild, otherwise an old id points to an item that no longer exists.
+fn build_menu(kern: &Kern) -> (Menu, HashMap<MenuId, Aktion>) {
     let menu = Menu::new();
-    let mut zuordnung = HashMap::new();
+    let mut mapping = HashMap::new();
 
-    for eintrag in menue::bauen(kern) {
-        match eintrag {
+    for entry in menue::bauen(kern) {
+        match entry {
             Eintrag::Trenner => {
                 let _ = menu.append(&PredefinedMenuItem::separator());
             }
@@ -101,19 +86,19 @@ fn menue(kern: &Kern) -> (Menu, HashMap<MenuId, Aktion>) {
                 let _ = menu.append(&MenuItem::new(text, false, None));
             }
 
-            // Ein Häkchen, kein Knopf — und auf allen Plattformen dasselbe.
-            // Die Begründung steht in `menue::bauen` und `Kern::umschalten`:
-            // Ein Knopf „Live einschalten" sagt nicht, ob sie gerade an ist,
-            // ein Häkchen trägt Zustand und Handlung in einem.
+            // A checkbox, not a button, the same on every platform. The
+            // reasoning is in `menue::bauen` and `Kern::umschalten`: a "Turn
+            // on live" button does not say whether it is on right now, a
+            // checkbox carries state and action in one.
             Eintrag::Haken {
                 text,
                 gesetzt,
                 aktiv,
                 aktion,
             } => {
-                let haken = CheckMenuItem::new(text, aktiv, gesetzt, None);
-                zuordnung.insert(haken.id().clone(), aktion);
-                let _ = menu.append(&haken);
+                let checkbox = CheckMenuItem::new(text, aktiv, gesetzt, None);
+                mapping.insert(checkbox.id().clone(), aktion);
+                let _ = menu.append(&checkbox);
             }
 
             Eintrag::Punkt {
@@ -121,51 +106,49 @@ fn menue(kern: &Kern) -> (Menu, HashMap<MenuId, Aktion>) {
                 aktiv,
                 aktion,
             } => {
-                let punkt = MenuItem::new(text, aktiv, None);
-                zuordnung.insert(punkt.id().clone(), aktion);
-                let _ = menu.append(&punkt);
+                let item = MenuItem::new(text, aktiv, None);
+                mapping.insert(item.id().clone(), aktion);
+                let _ = menu.append(&item);
             }
         }
     }
 
-    (menu, zuordnung)
+    (menu, mapping)
 }
 
-fn symbol_bauen(a: &Ansicht) -> Option<Icon> {
-    let bild = symbol::zeichnen(a.farbe, a.gefuellt, KANTE);
+fn build_icon(a: &Ansicht) -> Option<Icon> {
+    let image = symbol::zeichnen(a.farbe, a.gefuellt, EDGE);
 
-    Icon::from_rgba(bild.rgba, bild.kante, bild.kante).ok()
+    Icon::from_rgba(image.rgba, image.kante, image.kante).ok()
 }
 
-/// Gibt es hier eine Leiste, die Symbole annimmt?
+/// Is there a bar here that accepts icons?
 ///
-/// Das ist die Frage, die unter Linux der `org.kde.StatusNotifierWatcher`
-/// beantwortet — und sie muss je Plattform neu gestellt werden, weil es
-/// dort keinen Watcher gibt.
+/// On Linux the `org.kde.StatusNotifierWatcher` answers this, and it has to
+/// be asked anew per platform, because there is no watcher here.
 ///
-/// * **macOS:** `launchctl managername` sagt `Aqua`, wenn der Prozess in
-///   einer Fenster-Sitzung läuft, und `Background` bzw. `StandardIO` sonst
-///   (etwa über SSH). Ohne Aqua gibt es keine Menüleiste, und ein
-///   NSStatusItem hätte nichts, woran es hängen könnte.
-/// * **Windows:** Der Infobereich gehört zum Explorer der angemeldeten
-///   Sitzung. `SESSIONNAME` ist dort `Console` oder `RDP-Tcp#…`; in einer
-///   Dienstsitzung steht `Services`, und dort gibt es keine Leiste.
+/// * **macOS:** `launchctl managername` says `Aqua` when the process runs in
+///   a window session, and `Background` or `StandardIO` otherwise (e.g. over
+///   SSH). Without Aqua there is no menu bar, and an `NSStatusItem` would have
+///   nothing to attach to.
+/// * **Windows:** the notification area belongs to the Explorer of the
+///   logged-in session. `SESSIONNAME` is `Console` or `RDP-Tcp#…` there; a
+///   service session says `Services`, and there is no bar there.
 ///
-/// Beides ist weniger genau als der Watcher: Es sagt „hier ist eine
-/// Sitzung", nicht „hier nimmt etwas Symbole an". Mehr ist auf diesen
-/// Plattformen nicht zu holen — dafür ist der stille Fall, den der Watcher
-/// abfängt (Tray startet, bleibt aber unsichtbar), dort auch nicht bekannt:
-/// Menüleiste und Infobereich sind Teil des Systems, nicht ein Programm,
-/// das fehlen kann.
+/// Both are less precise than the watcher: they say "there is a session
+/// here", not "something here accepts icons". There is no more to get on
+/// these platforms, but the silent case the watcher catches (tray starts but
+/// stays invisible) is not known there either: menu bar and notification
+/// area are part of the system, not a program that can be missing.
 pub fn pruefen() -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
-        let ausgabe = std::process::Command::new("launchctl")
+        let output = std::process::Command::new("launchctl")
             .arg("managername")
             .output()
             .map_err(|e| format!("launchctl could not be started: {e}"))?;
 
-        let name = String::from_utf8_lossy(&ausgabe.stdout).trim().to_string();
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
         if name != "Aqua" {
             return Err(format!(
@@ -176,9 +159,9 @@ pub fn pruefen() -> Result<(), String> {
 
     #[cfg(windows)]
     {
-        let sitzung = std::env::var("SESSIONNAME").unwrap_or_default();
+        let session = std::env::var("SESSIONNAME").unwrap_or_default();
 
-        if sitzung.eq_ignore_ascii_case("Services") {
+        if session.eq_ignore_ascii_case("Services") {
             return Err("Service session without a notification area.".into());
         }
     }
@@ -189,30 +172,29 @@ pub fn pruefen() -> Result<(), String> {
 pub fn starten() -> Result<(), String> {
     pruefen()?;
 
-    let schleife = EventLoopBuilder::<Nachricht>::with_user_event().build();
+    let event_loop = EventLoopBuilder::<Message>::with_user_event().build();
 
-    // Zwei Quellen, ein Weg hinein: Menü und der eigene Takt.
-    let bote = schleife.create_proxy();
-    let bote_menue = bote.clone();
+    // Two sources, one way in: the menu and our own tick.
+    let proxy = event_loop.create_proxy();
+    let proxy_menu = proxy.clone();
 
     MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-        let _ = bote_menue.send_event(Nachricht::Menue(e.id));
+        let _ = proxy_menu.send_event(Message::Menu(e.id));
     }));
 
-    // Der Linksklick auf das Symbol (v0.6.1). Die Leiste zeigt das
-    // Menü nur noch am **Rechtsklick** (`with_menu_on_left_click(false)`
-    // unten), der Linksklick kommt hier an und schaltet.
+    // The left click on the icon. The bar shows the menu only on the **right
+    // click** (`with_menu_on_left_click(false)` below); the left click
+    // arrives here and switches.
     //
-    // Nur `Up`, und nur `Left`: Beide Leisten melden `Down` **und** `Up`
-    // (macOS `platform_impl/macos/mod.rs`, Windows ebenso), und ein Klick,
-    // der zweimal schaltet, schaltet gar nicht. Genommen wird das Loslassen —
-    // das ist überall das abgeschlossene Klicken.
+    // Only `Up`, and only `Left`: both bars report `Down` **and** `Up` (macOS
+    // `platform_impl/macos/mod.rs`, Windows likewise), and a click that
+    // switches twice does not switch at all. The release is taken: that is
+    // the completed click everywhere.
     //
-    // Der Rechtsklick wird hier NICHT behandelt: Er öffnet das Menü der
-    // Leiste, und das macht `tray-icon` selbst. Täten wir daneben noch etwas,
-    // liefe es gegen ein sich öffnendes Menü — genau der Grund, aus dem
-    // dieser Handler von v0.5.3 bis v0.6.0 gar nicht da war.
-    let bote_klick = bote.clone();
+    // The right click is NOT handled here: it opens the bar's menu, and
+    // `tray-icon` does that itself. Anything we did on top would run against
+    // a menu that is opening.
+    let proxy_click = proxy.clone();
 
     TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
         if let TrayIconEvent::Click {
@@ -221,24 +203,23 @@ pub fn starten() -> Result<(), String> {
             ..
         } = e
         {
-            let _ = bote_klick.send_event(Nachricht::Symbolklick);
+            let _ = proxy_click.send_event(Message::IconClick);
         }
     }));
 
-    let (signal, geweckt) = mpsc::channel();
-    let bote_signal = bote.clone();
+    let (signal, woken) = mpsc::channel();
+    let proxy_signal = proxy.clone();
 
     std::thread::spawn(move || {
-        while let Ok(s) = geweckt.recv() {
-            // Vollständig und ohne `_`: Kommt eine Variante dazu, soll der
-            // Übersetzer hier schimpfen. Beim Hinzufügen von
-            // `Signal::Gewaehlt` hat er das getan — und nur deshalb ist es
-            // aufgefallen, denn diese Datei wird auf einem Linux-Rechner gar
-            // nicht übersetzt. Dafür gibt es den „Bauen"-Workflow.
-            let _ = bote_signal.send_event(match s {
-                Signal::Wecken => Nachricht::Takt,
-                Signal::Gewaehlt(aktion) => Nachricht::Gewaehlt(aktion),
-                Signal::Ende => Nachricht::Ende,
+        while let Ok(s) = woken.recv() {
+            // Exhaustive and without `_`: when a variant is added, the
+            // compiler should complain here. This file is not compiled on a
+            // Linux machine at all, so it only shows in the build workflow
+            // (`bauen.yml`).
+            let _ = proxy_signal.send_event(match s {
+                Signal::Wecken => Message::Tick,
+                Signal::Gewaehlt(action) => Message::Chosen(action),
+                Signal::Ende => Message::End,
             });
         }
     });
@@ -246,100 +227,96 @@ pub fn starten() -> Result<(), String> {
     std::thread::spawn(move || loop {
         std::thread::sleep(TAKT);
 
-        if bote.send_event(Nachricht::Takt).is_err() {
+        if proxy.send_event(Message::Tick).is_err() {
             return;
         }
     });
 
     let mut kern = Kern::neu(signal);
-    let mut symbol: Option<TrayIcon> = None;
-    let mut zuordnung: HashMap<MenuId, Aktion> = HashMap::new();
-    let mut gezeigt: Option<(Ansicht, Option<String>)> = None;
+    let mut icon: Option<TrayIcon> = None;
+    let mut mapping: HashMap<MenuId, Aktion> = HashMap::new();
+    let mut shown: Option<(Ansicht, Option<String>)> = None;
 
-    schleife.run(move |ereignis, _ziel, lauf| {
-        *lauf = ControlFlow::Wait;
+    event_loop.run(move |event, _target, flow| {
+        *flow = ControlFlow::Wait;
 
-        match ereignis {
+        match event {
             Event::NewEvents(StartCause::Init) => {
                 let a = kern.ansicht();
-                let (menu, neu) = menue(&kern);
-                zuordnung = neu;
+                let (menu, new_mapping) = build_menu(&kern);
+                mapping = new_mapping;
 
                 match TrayIconBuilder::new()
                     .with_tooltip(a.kurz())
                     .with_menu(Box::new(menu))
-                    // Das Menü nur am Rechtsklick; links schaltet die
-                    // Leitung.
+                    // The menu only on the right click; left switches the
+                    // relay.
                     //
-                    // `menu_on_right_click` bleibt bei seiner Vorgabe `true`,
-                    // steht also bewusst nicht da: Weniger Zeilen, und die
-                    // Vorgabe ist genau das Gewollte.
+                    // `menu_on_right_click` keeps its default `true`, so it
+                    // is deliberately not set: fewer lines, and the default
+                    // is exactly what is wanted.
                     //
-                    // ## Die Konvention, je Plattform
+                    // ## The convention, per platform
                     //
-                    // **Windows:** jetzt die Norm. Der Infobereich trennt
-                    // Linksklick (Standardaktion) von Rechtsklick
-                    // (Kontextmenü), und die Standardaktion dieses Trays ist
-                    // das Schalten der Leitung — ein Hauptfenster, das er
-                    // öffnen könnte, hat er nicht, die Anwendung liegt im
-                    // Browser. Von v0.5.3 bis v0.6.0 wichen wir hier
-                    // bewusst ab; das ist jetzt nicht mehr nötig.
+                    // **Windows:** this is the norm. The notification area
+                    // separates left click (default action) from right click
+                    // (context menu), and this tray's default action is
+                    // switching the relay: it has no main window it could
+                    // open, the application lives in the browser.
                     //
-                    // **macOS:** hier ist es umgekehrt eine Abweichung. Ein
-                    // `NSStatusItem` mit Menü zeigt es üblicherweise bei
-                    // jedem Klick; Apples Richtlinien kennen für
-                    // Menüleisten-Extras keine zweite Gestik. Wir weichen ab,
-                    // weil ein Tray, der sich je Leiste anders bedienen
-                    // lässt, drei Trays sind — und weil das Menü über den
-                    // Rechtsklick vollständig erreichbar bleibt, inklusive
-                    // Zugehen beim zweiten Klick.
+                    // **macOS:** here it is a deviation. An `NSStatusItem`
+                    // with a menu usually shows it on every click; Apple's
+                    // guidelines know no second gesture for menu bar extras.
+                    // We deviate because a tray that is operated differently
+                    // per bar is three trays, and because the menu stays
+                    // fully reachable through the right click, including
+                    // closing on the second click.
                     //
-                    // Auf beiden Plattformen ist die Anforderung damit
-                    // **vollständig** erfüllt, anders als unter Omarchy:
-                    // Dort kann die Leiste ihr Menü nicht wieder schliessen.
-                    // Die Messung dazu steht in `linux.rs`.
+                    // On both platforms the requirement is thus **fully**
+                    // met, unlike under Omarchy, where the bar cannot close
+                    // its menu again. The measurement is in `linux.rs`.
                     .with_menu_on_left_click(false)
                     .build()
                 {
                     Ok(t) => {
-                        if let Some(i) = symbol_bauen(&a) {
+                        if let Some(i) = build_icon(&a) {
                             let _ = t.set_icon(Some(i));
                         }
 
-                        symbol = Some(t);
+                        icon = Some(t);
                     }
                     Err(e) => {
                         eprintln!("No tray available: {e}");
-                        *lauf = ControlFlow::ExitWithCode(1);
+                        *flow = ControlFlow::ExitWithCode(1);
                     }
                 }
             }
 
-            Event::UserEvent(Nachricht::Ende) => {
-                // Das Symbol vor dem Ende abmelden, damit kein Rest in der
-                // Leiste stehen bleibt — Windows räumt verwaiste Symbole
-                // erst auf, wenn jemand mit der Maus darüberfährt.
-                symbol = None;
-                *lauf = ControlFlow::ExitWithCode(0);
+            Event::UserEvent(Message::End) => {
+                // Unregister the icon before ending so nothing is left in the
+                // bar: Windows only cleans up orphaned icons when someone
+                // moves the mouse over them.
+                icon = None;
+                *flow = ControlFlow::ExitWithCode(0);
             }
 
-            // Was ein Punkt bedeutet, steht in `Kern::tun` — einmal, für
-            // alle drei Leisten. Die Aufzählung hier abzuarbeiten hiesse,
-            // die Zuordnung ein zweites Mal zu schreiben.
-            Event::UserEvent(Nachricht::Menue(id)) => {
-                if let Some(aktion) = zuordnung.get(&id).cloned() {
-                    kern.tun(&aktion);
+            // What an item means is in `Kern::tun`, once, for all three bars.
+            // Working through the enum here would write the mapping a second
+            // time.
+            Event::UserEvent(Message::Menu(id)) => {
+                if let Some(action) = mapping.get(&id).cloned() {
+                    kern.tun(&action);
                 }
             }
 
-            Event::UserEvent(Nachricht::Gewaehlt(aktion)) => kern.tun(&aktion),
+            Event::UserEvent(Message::Chosen(action)) => kern.tun(&action),
 
-            // Was dabei entschieden wird — und dass ohne Antwort NICHT
-            // geschaltet wird —, steht in `Kern::umschalten` und
-            // `kern::schritt`; dasselbe tut das Häkchen im Menü.
-            Event::UserEvent(Nachricht::Symbolklick) => kern.umschalten(),
+            // What is decided here, and that nothing is switched without an
+            // answer, is in `Kern::umschalten`; the checkbox in the menu does
+            // the same.
+            Event::UserEvent(Message::IconClick) => kern.umschalten(),
 
-            Event::UserEvent(Nachricht::Takt) => {
+            Event::UserEvent(Message::Tick) => {
                 kern.wissen = harness::abfragen();
 
                 if let Some(f) = kern::fehler_abholen() {
@@ -347,28 +324,27 @@ pub fn starten() -> Result<(), String> {
                 }
 
                 let a = kern.ansicht();
-                let stand = (a, kern.letzter_fehler.clone());
+                let state = (a, kern.letzter_fehler.clone());
 
-                // Nur neu setzen, wenn sich etwas geändert hat: Ein Menü,
-                // das im Takt ersetzt wird, schliesst sich unter Windows
-                // unter der Hand des Nutzers.
-                if gezeigt.as_ref() == Some(&stand) {
+                // Only set again when something changed: a menu replaced at
+                // every tick closes under the user's hand on Windows.
+                if shown.as_ref() == Some(&state) {
                     return;
                 }
 
-                if let Some(t) = &symbol {
-                    let (menu, neu) = menue(&kern);
+                if let Some(t) = &icon {
+                    let (menu, new_mapping) = build_menu(&kern);
 
-                    zuordnung = neu;
+                    mapping = new_mapping;
                     t.set_menu(Some(Box::new(menu)));
-                    let _ = t.set_tooltip(Some(stand.0.kurz()));
+                    let _ = t.set_tooltip(Some(state.0.kurz()));
 
-                    if let Some(i) = symbol_bauen(&stand.0) {
+                    if let Some(i) = build_icon(&state.0) {
                         let _ = t.set_icon(Some(i));
                     }
                 }
 
-                gezeigt = Some(stand);
+                shown = Some(state);
             }
 
             _ => {}

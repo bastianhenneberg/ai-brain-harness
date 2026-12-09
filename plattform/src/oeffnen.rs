@@ -1,52 +1,52 @@
-//! Etwas mit dem Programm öffnen, das die Plattform dafür vorsieht.
+//! Open something with the program the platform provides for it.
 //!
-//! Eine Datei, einen Ordner, eine Adresse — die Weiche ist dieselbe, und
-//! deshalb ist es eine Funktion und nicht drei.
-//!
-//! Vorher stand sie im Tray (`harness::oeffnen`, für das Protokoll). Mit dem
-//! Einrichtungsassistenten braucht der Harness sie auch: Er öffnet
-//! die Bestätigungsseite der Anmeldung, damit niemand eine Adresse abtippen
-//! muss.
+//! A file, a folder, an address: the switch is the same, so it is one
+//! function and not three. The tray uses it for the log, the harness for the
+//! login confirmation page, so nobody has to type an address.
 
 use std::process::Command;
 
-/// Das Programm, mit dem diese Plattform öffnet, und was davor muss.
+/// The program this platform opens with, and the arguments that go before
+/// the target.
 ///
-/// Rein, damit die Weiche ohne Prozess prüfbar ist — auf jedem Rechner, nicht
-/// nur auf dem, für den der Zweig gilt.
+/// Pure, so the switch can be tested without a process, on every machine and
+/// not only on the one the branch is for.
 #[must_use]
 pub fn befehl() -> (&'static str, &'static [&'static str]) {
     if cfg!(target_os = "macos") {
         ("open", &[])
     } else if cfg!(windows) {
-        // `explorer` statt `cmd /C start`: cmd.exe liest `&`, `|` und `^`
-        // im Ziel als eigene Befehle, und Rusts Quoting schuetzt davor bei
-        // cmd nicht. Eine Adresse, die die Instanz beim Koppeln liefert,
-        // haette so vor der Bestaetigung einen zweiten Befehl starten
-        // koennen. `explorer` gibt Adresse, Datei und Ordner unveraendert an
-        // das zustaendige Programm.
+        // `explorer` instead of `cmd /C start`: cmd.exe reads `&`, `|` and
+        // `^` in the target as separate commands, and Rust's quoting does not
+        // protect against that for cmd. An address the instance sends while
+        // pairing could otherwise start a second command before the
+        // confirmation. `explorer` passes address, file and folder unchanged
+        // to the program in charge.
         ("explorer", &[])
     } else {
         ("xdg-open", &[])
     }
 }
 
-/// Öffnen und nicht warten. `false` heisst: liess sich nicht starten.
+/// Open and do not wait. `false` means: could not be started.
 ///
-/// **Der Rückgabewert ist der Punkt.** Vorher war das ein `let _ = …`, weil
-/// ein nicht geöffnetes Protokoll kein Drama ist. Beim Anmelden ist es eines:
-/// Wer glaubt, der Browser gehe auf, wartet darauf — und der Code, den er
-/// eintippen müsste, steht dann unbeachtet im Terminal. Der Aufrufer muss
-/// also erfahren, ob es geklappt hat.
+/// **The return value is the point.** A log that does not open is no big
+/// deal; a login is. Whoever believes the browser is opening waits for it,
+/// while the code they would have to type sits unnoticed in the terminal.
+/// So the caller has to learn whether it worked.
 ///
-/// Nicht erfahren kann er, ob wirklich ein Fenster kam: `xdg-open` liefert
-/// auf manchen Systemen 0 und tut nichts. Deshalb zeigt der Assistent die
-/// Adresse **immer** zusätzlich an, statt sich auf diesen Wert zu verlassen.
+/// What it cannot learn is whether a window really appeared: `xdg-open`
+/// returns 0 on some systems and does nothing. That is why the assistant
+/// **always** shows the address as well instead of relying on this value.
 #[must_use]
-pub fn jetzt(ziel: &str) -> bool {
-    let (programm, vorab) = befehl();
+pub fn jetzt(target: &str) -> bool {
+    let (program, leading_args) = befehl();
 
-    Command::new(programm).args(vorab).arg(ziel).spawn().is_ok()
+    Command::new(program)
+        .args(leading_args)
+        .arg(target)
+        .spawn()
+        .is_ok()
 }
 
 #[cfg(test)]
@@ -54,25 +54,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn jede_plattform_hat_ein_programm() {
-        let (programm, _) = befehl();
+    fn every_platform_has_a_program() {
+        let (program, _) = befehl();
 
-        assert!(!programm.is_empty());
+        assert_ne!(program, "");
         assert!(
-            ["open", "explorer", "xdg-open"].contains(&programm),
-            "{programm}"
+            ["open", "explorer", "xdg-open"].contains(&program),
+            "{program}"
         );
     }
 
-    /// Unter Windows nie ueber cmd.exe: dort waeren `&`, `|` und `^` in einer
-    /// Adresse eigene Befehle.
+    /// Never through cmd.exe on Windows: there `&`, `|` and `^` in an
+    /// address would be separate commands.
     #[test]
-    fn windows_oeffnet_ohne_kommandozeile() {
+    fn windows_opens_without_a_shell() {
         if cfg!(windows) {
-            let (programm, vorab) = befehl();
+            let (program, leading_args) = befehl();
 
-            assert_eq!(programm, "explorer");
-            assert!(vorab.is_empty());
+            assert_eq!(program, "explorer");
+            assert_eq!(leading_args, &[] as &[&str]);
         }
     }
 }

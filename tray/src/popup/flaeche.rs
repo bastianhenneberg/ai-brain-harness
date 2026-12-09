@@ -1,57 +1,54 @@
-//! Das Menüfenster unter Wayland: zwei Arten von Flächen, eine Antwort.
+//! The menu window under Wayland: two kinds of surfaces, one answer.
 //!
-//! ## Warum überhaupt ein eigenes Fenster
+//! ## Why a window of our own at all
 //!
-//! Gewünscht ist, dass ein zweiter Linksklick das Tray-Menü wieder
-//! **schliesst** — und dass ein Klick daneben es auch schliesst, auch auf der
-//! Leiste selbst. Über `StatusNotifierItem` ist das nicht zu machen: Das Menü
-//! ist dort das Fenster des Hosts, wir liefern nur den Inhalt, und es gibt
-//! kein „schliess mein Menü" in der Spezifikation. Omarchys Leiste schaltet
-//! von sich aus nicht um (`openTrayMenu()` endet immer mit
+//! A second left click should **close** the tray menu again — and a click
+//! elsewhere should close it too, even on the bar itself. That cannot be done
+//! through `StatusNotifierItem`: there the menu is the host's window, we only
+//! deliver the content, and the specification has no "close my menu".
+//! Omarchy's bar does not toggle by itself (`openTrayMenu()` always ends with
 //! `trayMenuOpen = true`).
 //!
-//! Also zeichnen wir das Menü selbst. Dann liegt das Umschalten vollständig
-//! bei uns — und zwar ohne einen Zustand, der mit der Leiste synchron bleiben
-//! müsste. Siehe unten.
+//! So we draw the menu ourselves. Then toggling is entirely up to us — and
+//! without any state that would have to stay in sync with the bar. See below.
 //!
-//! ## Zwei Flächen, und die erste ist der eigentliche Trick
+//! ## Two surfaces, and the first one is the actual trick
 //!
-//! | Fläche | Grösse | Wozu |
+//! | Surface | Size | Purpose |
 //! |---|---|---|
-//! | **Auffänger**, je Ausgabe | ganzer Schirm, durchsichtig | fängt jeden Klick daneben |
-//! | **Kasten**, einmal | so gross wie das Menü | das Menü selbst |
+//! | **Catcher**, one per output | whole screen, transparent | catches every click elsewhere |
+//! | **Panel**, once | as large as the menu | the menu itself |
 //!
-//! Der Auffänger liegt in der `Overlay`-Ebene, also **über** der Leiste.
-//! Damit lösen sich alle drei Fälle aus der Anforderung von selbst:
+//! The catcher sits in the `Overlay` layer, i.e. **above** the bar. That way
+//! all three cases of the requirement resolve themselves:
 //!
-//! 1. *Linksklick aufs Symbol öffnet* — `Activate` kommt an, der Tray startet
-//!    dieses Fenster.
-//! 2. *Zweiter Linksklick schliesst* — der Klick trifft den Auffänger, nicht
-//!    mehr das Symbol. Wir enden, das Fenster ist weg. Beim **dritten** Klick
-//!    gibt es kein Fenster mehr, also kommt `Activate` wieder beim Symbol an
-//!    und öffnet. Ein Umschalter ohne Schalter: Es gibt keinen Zustand „Menü
-//!    offen", den zwei Programme gleich sehen müssten — die Fläche IST der
-//!    Zustand.
-//! 3. *Klick irgendwo daneben schliesst* — dasselbe, an jeder anderen Stelle
-//!    des Schirms. Und auf jedem Schirm: Der Auffänger wird je Ausgabe
-//!    angelegt. Welche Ausgabe „die aktive" ist, weiss ein Wayland-Client
-//!    nicht, und ein Klick auf dem zweiten Schirm muss genauso schliessen.
+//! 1. *Left click on the icon opens* — `Activate` arrives, the tray starts
+//!    this window.
+//! 2. *Second left click closes* — the click hits the catcher, not the icon.
+//!    We exit, the window is gone. On the **third** click there is no window
+//!    any more, so `Activate` reaches the icon again and opens. A toggle
+//!    without a switch: there is no "menu open" state that two programs would
+//!    have to agree on — the surface IS the state.
+//! 3. *A click anywhere else closes* — the same, at any other place on the
+//!    screen. And on every screen: a catcher is created per output. A Wayland
+//!    client does not know which output is "the active one", and a click on
+//!    the second screen must close just the same.
 //!
-//! ## Woher die Mausstelle kommt
+//! ## Where the pointer position comes from
 //!
-//! Nicht von `hyprctl` — sondern von Wayland selbst. Sobald der Auffänger
-//! liegt, schickt der Compositor ein `wl_pointer.enter` **mit flächenlokalen
-//! Koordinaten**, weil der Zeiger ja darüber steht. Der Auffänger ist genau
-//! die Ausgabe gross, also sind das die Koordinaten auf dieser Ausgabe — und
-//! zwar auf der richtigen, ohne Monitorliste, ohne Rechnen mit globalen
-//! Positionen, ohne compositor-eigenes Werkzeug. Das trägt auf jedem
-//! wlroots-Compositor, nicht nur auf Hyprland.
+//! Not from `hyprctl` — from Wayland itself. As soon as the catcher is
+//! mapped, the compositor sends a `wl_pointer.enter` **with surface-local
+//! coordinates**, because the pointer is over it. The catcher is exactly the
+//! size of the output, so these are coordinates on that output — the right
+//! one, without a monitor list, without computing with global positions,
+//! without compositor-specific tooling. That works on every wlroots
+//! compositor, not only on Hyprland.
 //!
-//! ## Was dieses Modul NICHT tut
+//! ## What this module does NOT do
 //!
-//! Es rechnet nicht, wie das Menü aussieht (`malen`), es kennt die Farben
-//! nicht (`farben`), es weiss nicht, was ein Menüpunkt bedeutet (`menue`,
-//! `kern`). Es bindet an Wayland — und nur das.
+//! It does not compute what the menu looks like (`malen`), it does not know
+//! the colours (`farben`), it does not know what a menu item means (`menue`,
+//! `kern`). It binds to Wayland — and only that.
 
 use std::fs::File;
 use std::io::Result as IoResult;
@@ -91,845 +88,839 @@ use super::hyprland;
 use super::malen::{Anker, Aufbau};
 use super::schrift::Schrift;
 
-/// Die Namen, unter denen die Flächen in `hyprctl layers` auftauchen.
+/// The names under which the surfaces show up in `hyprctl layers`.
 ///
-/// Nicht Zierde: Das ist der Weg, auf dem sich von aussen nachweisen lässt,
-/// DASS das Menü offen ist — ohne einen Screenshot zu deuten. Die Probe am
-/// echten Hyprland liest genau diese Namen.
+/// Not decoration: this is how it can be proven from the outside THAT the
+/// menu is open — without interpreting a screenshot. The check against a real
+/// Hyprland reads exactly these names.
 pub const NAMENSRAUM_KASTEN: &str = "ai-brain-tray-menue";
 pub const NAMENSRAUM_FAENGER: &str = "ai-brain-tray-menue-auffaenger";
 
-/// So lange wird auf das `wl_pointer.enter` gewartet, bevor der Kasten ohne
-/// Mausstelle aufgeht.
+/// How long to wait for `wl_pointer.enter` before the panel opens without a
+/// pointer position.
 ///
-/// 400 ms ist mit Absicht reichlich: Die Maus meldet sich im Alltag nach
-/// wenigen Millisekunden, und der Rückfall ist ein Notausgang, kein Zweitweg.
-/// Lieber einmal 400 ms gewartet, als das Menü auf dem falschen Bildschirm zu
-/// zeigen.
-const GEDULD_ZEIGER: std::time::Duration = std::time::Duration::from_millis(400);
+/// 400 ms is generous on purpose: the pointer usually reports within a few
+/// milliseconds, and the fallback is an emergency exit, not a second path.
+/// Better to wait 400 ms once than to show the menu on the wrong screen.
+const POINTER_PATIENCE: std::time::Duration = std::time::Duration::from_millis(400);
 
-/// Schreibt jedes Wayland-Ereignis nach stderr, wenn gesetzt.
+/// When set, every Wayland event is written to stderr.
 ///
-/// Das ist nicht Entwicklerkram, der liegengeblieben ist: Am 28.10.2026 hat
-/// genau diese Zeile den Unterschied gemacht zwischen „der Klick kommt nicht
-/// an" und „der Klick kommt auf der falschen Flaeche an". Von aussen sahen
-/// beide gleich aus, und ein Compositor laesst sich nicht befragen.
-fn laut() -> bool {
+/// Not leftover debugging: this line is what told "the click does not
+/// arrive" apart from "the click arrives on the wrong surface". From the
+/// outside both looked the same, and a compositor cannot be asked.
+fn verbose() -> bool {
     std::env::var_os("AI_BRAIN_TRAY_MENUE_LAUT").is_some()
 }
 
-macro_rules! sagen {
+macro_rules! trace {
     ($($t:tt)*) => {
-        if laut() {
+        if verbose() {
             eprintln!("[menue] {}", format!($($t)*));
         }
     };
 }
 
-/// ## Wer die Tastatur bekommt — und warum das den Zeiger entscheidet
+/// ## Who gets the keyboard — and why that decides the pointer
 ///
-/// Gemessen am 28.10.2026 auf Hyprland 0.56.2, mit zwei Ausgaben:
+/// Measured on Hyprland 0.56.2 with two outputs:
 ///
-/// | `keyboard_interactivity` | Zeigerereignisse gehen an | Esc |
+/// | `keyboard_interactivity` | pointer events go to | Esc |
 /// |---|---|---|
-/// | `none` überall | die Fläche **unter** dem Zeiger, flächenlokal | kommt nicht an |
-/// | `exclusive` auf dem Kasten | **immer an den Kasten**, kastenlokal (auch ausserhalb) | kommt an |
-/// | `exclusive` auf den Auffängern | immer an den **ersten** Auffänger, Koordinaten der ganzen Anordnung | kommt an |
-/// | `on_demand` | wie `exclusive` | kommt an |
+/// | `none` everywhere | the surface **under** the pointer, surface-local | does not arrive |
+/// | `exclusive` on the panel | **always the panel**, panel-local (also outside) | arrives |
+/// | `exclusive` on the catchers | always the **first** catcher, coordinates of the whole layout | arrives |
+/// | `on_demand` | like `exclusive` | arrives |
 ///
-/// **Hyprland leitet den Zeiger auf jede Layer-Fläche um, deren
-/// `keyboard_interactivity` nicht `none` ist.** Daran sind drei Anläufe
-/// gescheitert: Mit `exclusive` auf den Auffängern kam die Mausstelle als
-/// Koordinate der ganzen Anordnung, und der Kasten landete auf dem falschen
-/// Bildschirm — die Maus stand auf dem zweiten Schirm, das Menü erschien auf
-/// dem ersten.
+/// **Hyprland redirects the pointer to every layer surface whose
+/// `keyboard_interactivity` is not `none`.** Three attempts failed on this:
+/// with `exclusive` on the catchers the pointer position came in
+/// coordinates of the whole layout, and the panel landed on the wrong
+/// screen — the pointer was on the second screen, the menu appeared on the
+/// first.
 ///
-/// Daraus die Bauform:
+/// Hence the design:
 ///
-/// * **Auffänger `None`.** Sie sollen den Klick da fangen, wo er hinfällt.
-/// * **Kasten `Exclusive`.** Dann kommt Esc an. Der umgeleitete Zeiger ist
-///   dabei kein Verlust, sondern ein **zweiter** Weg zum Schliessen: Ein Klick
-///   neben das Menü erreicht uns dann als Kastenereignis mit Koordinaten
-///   ausserhalb des Kastens — also „daneben", und das heisst zu. Auf einem
-///   Compositor ohne diese Umleitung fängt ihn der Auffänger. Eine Regel, zwei
-///   Welten (siehe [`Zustand::daneben_geklickt`]).
+/// * **Catchers `None`.** They should catch the click where it lands.
+/// * **Panel `Exclusive`.** Then Esc arrives. The redirected pointer is no
+///   loss but a **second** way to close: a click next to the menu then
+///   reaches us as a panel event with coordinates outside the panel — i.e.
+///   "elsewhere", which means close. On a compositor without this
+///   redirection the catcher gets it. One rule, two worlds (see [`decide`]).
 ///
-/// Der Kasten entsteht erst, **nachdem** die Mausstelle bekannt ist — sonst
-/// würde seine Umleitung genau die Auskunft verschlucken, die wir brauchen.
-/// Evdev-Tastenkennungen, wie `wl_keyboard.key` sie schickt.
+/// The panel is only created **after** the pointer position is known —
+/// otherwise its redirection would swallow exactly the information we need.
 ///
-/// Roh, nicht über xkbcommon: Für vier Tasten eine C-Bibliothek einzubinden —
-/// und sie damit zur Voraussetzung des Trays zu machen, der heute ohne eine
-/// einzige auskommt — steht in keinem Verhältnis. Diese Kennungen sind
-/// Linux-Eingabecodes und ändern sich nicht; `Esc` ist 1, seit es evdev gibt.
-/// Für **Buchstaben** wäre derselbe Weg falsch, weil dort das Tastaturlayout
-/// entscheidet. Hier kommt kein Buchstabe vor.
-mod taste {
+/// ## Key codes
+///
+/// Evdev key codes, as `wl_keyboard.key` sends them.
+///
+/// Raw, not through xkbcommon: pulling in a C library for four keys — and
+/// making it a requirement of the tray, which needs none today — is out of
+/// proportion. These codes are Linux input codes and do not change; `Esc`
+/// has been 1 since evdev exists. For **letters** the same approach would be
+/// wrong, because there the keyboard layout decides. No letter occurs here.
+mod key {
     pub const ESC: u32 = 1;
-    pub const EINGABE: u32 = 28;
-    pub const EINGABE_ZIFFERNBLOCK: u32 = 96;
-    pub const HOCH: u32 = 103;
-    pub const RUNTER: u32 = 108;
+    pub const ENTER: u32 = 28;
+    pub const KP_ENTER: u32 = 96;
+    pub const UP: u32 = 103;
+    pub const DOWN: u32 = 108;
 }
 
-/// Ein Auffänger — eine bildschirmgrosse, durchsichtige Fläche.
-struct Faenger {
-    /// `None` nur, wenn der Compositor uns keine Ausgabe genannt hat; dann
-    /// wählt er selbst, welche es wird.
+/// A catcher — a screen-sized, transparent surface.
+struct Catcher {
+    /// `None` only if the compositor named no output; then it picks one
+    /// itself.
     output: Option<WlOutput>,
-    /// Wie der Compositor diese Ausgabe nennt — für die Zuordnung zu
-    /// Hyprlands Monitorliste.
+    /// What the compositor calls this output — to match it against
+    /// Hyprland's monitor list.
     name: Option<String>,
     surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
     viewport: Option<WpViewport>,
-    /// Logische Grösse, aus dem `configure`.
-    breite: i32,
-    hoehe: i32,
-    /// Skalierung in 120steln — so zählt Wayland fraktionale Skalierung.
-    skalierung_120: Option<u32>,
-    /// Die ganzzahlige der Ausgabe, als Rückfall.
-    ganzzahlig: i32,
-    /// Liegt schon ein Puffer darauf?
-    liegt: bool,
-    /// Hält die Dateizeiger am Leben, solange die Fläche steht.
-    _ablage: Option<(File, WlShmPool, WlBuffer)>,
+    /// Logical size, from `configure`.
+    width: i32,
+    height: i32,
+    /// Scale in 120ths — that is how Wayland counts fractional scaling.
+    scale_120: Option<u32>,
+    /// The output's integer scale, as a fallback.
+    integer_scale: i32,
+    /// Is a buffer attached already?
+    filled: bool,
+    /// Keeps the file descriptors alive as long as the surface exists.
+    keep_alive: Option<(File, WlShmPool, WlBuffer)>,
 }
 
-/// Die Fläche mit dem Menü darauf.
-struct Kasten {
+/// The surface with the menu on it.
+struct Panel {
     surface: WlSurface,
     layer: ZwlrLayerSurfaceV1,
     viewport: Option<WpViewport>,
-    aufbau: Aufbau,
-    datei: File,
+    layout: Aufbau,
+    file: File,
     _pool: WlShmPool,
-    puffer: WlBuffer,
-    /// Hat der Compositor die Grösse bestätigt? Vorher darf nichts gemalt
-    /// werden — ein Puffer ohne beantwortetes `configure` ist ein
-    /// Protokollfehler.
-    bestaetigt: bool,
+    buffer: WlBuffer,
+    /// Has the compositor confirmed the size? Nothing may be painted before:
+    /// a buffer without an acknowledged `configure` is a protocol error.
+    configured: bool,
 }
 
-/// Wem ein `configure` oder eine Skalierung gilt.
+/// Which surface a `configure` or a scale belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Wer {
-    Faenger(usize),
-    Kasten,
+enum Role {
+    Catcher(usize),
+    Panel,
 }
 
-struct Zustand {
+struct State {
     compositor: Option<WlCompositor>,
     shm: Option<WlShm>,
-    schichten: Option<ZwlrLayerShellV1>,
+    layer_shell: Option<ZwlrLayerShellV1>,
     viewporter: Option<WpViewporter>,
-    bruchteile: Option<WpFractionalScaleManagerV1>,
+    fractional: Option<WpFractionalScaleManagerV1>,
     outputs: Vec<WlOutput>,
-    /// Die Namen der Ausgaben, auch der noch nicht zugeordneten: Das
-    /// `name`-Ereignis kann vor dem Anlegen der Auffänger eintreffen.
-    ausgabe_namen: Vec<(wayland_client::backend::ObjectId, String)>,
+    /// Output names, including those not matched yet: the `name` event can
+    /// arrive before the catchers are created.
+    output_names: Vec<(wayland_client::backend::ObjectId, String)>,
 
-    faenger: Vec<Faenger>,
-    kasten: Option<Kasten>,
+    catchers: Vec<Catcher>,
+    panel: Option<Panel>,
 
-    eintraege: Vec<Eintrag>,
-    stil: Stil,
-    schrift: Option<Schrift>,
+    entries: Vec<Eintrag>,
+    style: Stil,
+    font: Option<Schrift>,
 
-    /// Auf welcher Fläche steht der Zeiger, und wo darauf (logisch)?
-    zeiger: Option<(Wer, f64, f64)>,
-    /// Welcher Eintrag ist hervorgehoben?
-    hervor: Option<usize>,
+    /// Which surface is the pointer on, and where on it (logical)?
+    pointer: Option<(Role, f64, f64)>,
+    /// Which entry is highlighted?
+    highlight: Option<usize>,
 
-    gewaehlt: Option<Aktion>,
-    fertig: bool,
-    fehler: Option<String>,
+    chosen: Option<Aktion>,
+    done: bool,
+    error: Option<String>,
 }
 
-/// Zeigt das Menü und gibt zurück, was gewählt wurde.
+/// Shows the menu and returns what was chosen.
 ///
-/// `Ok(None)` heisst: weggeklickt, Esc, oder der Compositor hat die Fläche
-/// zurückgenommen — also „kein Punkt gewählt". Für den Tray ist das der
-/// Normalfall und kein Fehler: Ein zugeklapptes Menü ist genau das, was
-/// der Nutzer beim zweiten Klick sehen will.
-pub fn zeigen(eintraege: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
-    let verbindung =
-        Connection::connect_to_env().map_err(|e| format!("No Wayland connection: {e}"))?;
+/// `Ok(None)` means: clicked away, Esc, or the compositor took the surface
+/// back — i.e. "no item chosen". For the tray that is the normal case and no
+/// error: a closed menu is exactly what the user wants to see on the second
+/// click.
+pub fn zeigen(entries: Vec<Eintrag>) -> Result<Option<Aktion>, String> {
+    let conn = Connection::connect_to_env().map_err(|e| format!("No Wayland connection: {e}"))?;
 
-    let mut schlange = verbindung.new_event_queue();
-    let qh = schlange.handle();
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
 
-    let _registry = verbindung.display().get_registry(&qh, ());
+    let _registry = conn.display().get_registry(&qh, ());
 
-    let mut z = Zustand {
+    let mut state = State {
         compositor: None,
         shm: None,
-        schichten: None,
+        layer_shell: None,
         viewporter: None,
-        bruchteile: None,
+        fractional: None,
         outputs: Vec::new(),
-        ausgabe_namen: Vec::new(),
-        faenger: Vec::new(),
-        kasten: None,
-        eintraege,
-        stil: Stil::aus_theme(),
-        schrift: None,
-        zeiger: None,
-        hervor: None,
-        gewaehlt: None,
-        fertig: false,
-        fehler: None,
+        output_names: Vec::new(),
+        catchers: Vec::new(),
+        panel: None,
+        entries,
+        style: Stil::aus_theme(),
+        font: None,
+        pointer: None,
+        highlight: None,
+        chosen: None,
+        done: false,
+        error: None,
     };
 
-    // Zwei Runden: die erste bringt die Globals, die zweite die Ereignisse
-    // der Objekte, die daraus entstehen (Sitzplatz → Zeiger und Tastatur,
-    // Ausgabe → Skalierung).
+    // Two rounds: the first brings the globals, the second the events of the
+    // objects created from them (seat → pointer and keyboard, output →
+    // scale).
     for _ in 0..2 {
-        schlange
-            .roundtrip(&mut z)
+        queue
+            .roundtrip(&mut state)
             .map_err(|e| format!("Wayland does not answer: {e}"))?;
     }
 
-    if z.schichten.is_none() {
+    if state.layer_shell.is_none() {
         return Err(
             "This desktop does not know wlr-layer-shell — the bar's menu stays here.".into(),
         );
     }
 
-    z.faenger_anlegen(&qh)?;
+    state.create_catchers(&qh)?;
 
-    // ## Wo steht die Maus? Drei Wege, in dieser Reihenfolge
+    // ## Where is the pointer? Three ways, in this order
     //
-    // 1. **Hyprland fragen** (`popup::hyprland`). Kostet eine Verbindung auf
-    //    einen Unix-Sockel und ist sofort da.
-    // 2. **Auf `wl_pointer.enter` warten.** Der reine Wayland-Weg, und auf
-    //    einem Compositor, der ein `enter` für eine neu aufgespannte Fläche
-    //    schickt, ist er der richtige.
-    // 3. **Die Ecke.** Oben rechts, wo Tray-Symbole sitzen.
+    // 1. **Ask Hyprland** (`popup::hyprland`). Costs one connection to a Unix
+    //    socket and answers at once.
+    // 2. **Wait for `wl_pointer.enter`.** The pure Wayland way, and the right
+    //    one on a compositor that sends an `enter` for a newly mapped surface.
+    // 3. **The corner.** Top right, where tray icons sit.
     //
-    // Warum nicht Weg 2 zuerst, wo er doch der portable ist: Gemessen am
-    // 28.10.2026 schickt Hyprland 0.56.2 **kein** `enter`, solange der Zeiger
-    // stillsteht — und beim Klick auf ein Tray-Symbol steht er still, er ist
-    // ja schon dort. Weg 2 liefe also auf jedem Klick in seine Zeitgrenze und
-    // würde dann falsch antworten. Wer die Auskunft hat, soll sie nehmen.
-    if let Some(stelle) = hyprland::zeigerstelle() {
-        sagen!(
+    // Why not way 2 first, being the portable one: Hyprland 0.56.2 sends
+    // **no** `enter` while the pointer stands still — and on a click on a
+    // tray icon it does stand still, it is already there. Way 2 would run
+    // into its timeout on every click and then answer wrongly. Whoever has
+    // the information should use it.
+    if let Some(spot) = hyprland::zeigerstelle() {
+        trace!(
             "Hyprland: pointer on {} at {},{}",
-            stelle.ausgabe,
-            stelle.x,
-            stelle.y
+            spot.ausgabe,
+            spot.x,
+            spot.y
         );
 
-        // Bis die Auffänger ihre Grösse haben — ohne sie wäre nicht zu sagen,
-        // ob der Kasten noch auf den Schirm passt.
-        let beginn = std::time::Instant::now();
+        // Until the catchers have their size — without it we could not tell
+        // whether the panel still fits on the screen.
+        let start = std::time::Instant::now();
 
-        while !z.faenger.iter().all(|f| f.breite > 0) && beginn.elapsed() < GEDULD_ZEIGER {
-            schlange
-                .roundtrip(&mut z)
+        while !state.catchers.iter().all(|c| c.width > 0) && start.elapsed() < POINTER_PATIENCE {
+            queue
+                .roundtrip(&mut state)
                 .map_err(|e| format!("Wayland does not answer: {e}"))?;
         }
 
-        let i = z
-            .faenger
+        let i = state
+            .catchers
             .iter()
-            .position(|f| f.name.as_deref() == Some(stelle.ausgabe.as_str()));
+            .position(|c| c.name.as_deref() == Some(spot.ausgabe.as_str()));
 
         if let Some(i) = i {
-            let anker = Anker {
-                maus_x: stelle.x,
-                maus_y: stelle.y,
-                leiste: stelle.leiste,
+            let anchor = Anker {
+                maus_x: spot.x,
+                maus_y: spot.y,
+                leiste: spot.leiste,
             };
 
-            if let Err(grund) = z.kasten_anlegen(&qh, i, anker) {
-                z.abraeumen();
-                return Err(grund);
+            if let Err(reason) = state.create_panel(&qh, i, anchor) {
+                state.tear_down();
+                return Err(reason);
             }
         } else {
-            sagen!(
-                "Output {} is not ours — going on with enter",
-                stelle.ausgabe
-            );
+            trace!("Output {} is not ours — going on with enter", spot.ausgabe);
         }
     }
 
-    // Weg 2: auf das `enter` warten — nach der Uhr, nicht nach Runden.
-    //
-    // Hier standen bis zur ersten Probe am echten Hyprland „sechs Runden",
-    // und das war falsch gedacht: Ein `roundtrip` ist ein Umlauf zum
-    // Compositor und zurück, sechs davon sind in Mikrosekunden durch. Ein
-    // `enter` braucht dagegen einen Durchlauf von dessen Schleife.
-    let beginn = std::time::Instant::now();
+    // Way 2: wait for `enter` — by the clock, not by rounds. A `roundtrip`
+    // is one trip to the compositor and back, a handful of them are done in
+    // microseconds; an `enter` needs a pass of the compositor's loop.
+    let start = std::time::Instant::now();
 
-    while z.kasten.is_none() && !z.fertig && beginn.elapsed() < GEDULD_ZEIGER {
-        schlange
-            .roundtrip(&mut z)
+    while state.panel.is_none() && !state.done && start.elapsed() < POINTER_PATIENCE {
+        queue
+            .roundtrip(&mut state)
             .map_err(|e| format!("Wayland does not answer: {e}"))?;
 
-        if z.kasten.is_some() || z.fertig {
+        if state.panel.is_some() || state.done {
             break;
         }
 
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 
-    if let Some(grund) = z.fehler.take() {
-        z.abraeumen();
-        return Err(grund);
+    if let Some(reason) = state.error.take() {
+        state.tear_down();
+        return Err(reason);
     }
 
-    if z.kasten.is_none() && !z.fertig {
-        // Weg 3. Kein Zeiger zu finden — das Menü soll trotzdem aufgehen.
-        let (b, h) = z
-            .faenger
+    if state.panel.is_none() && !state.done {
+        // Way 3. No pointer to be found — the menu should open anyway.
+        let (w, h) = state
+            .catchers
             .first()
-            .map_or((1920, 1080), |f| (f.breite.max(1), f.hoehe.max(1)));
+            .map_or((1920, 1080), |c| (c.width.max(1), c.height.max(1)));
 
-        sagen!("no pointer found, box into the corner");
+        trace!("no pointer found, box into the corner");
 
-        let anker = Anker {
-            maus_x: f64::from(b - 24),
+        let anchor = Anker {
+            maus_x: f64::from(w - 24),
             maus_y: 14.0_f64.min(f64::from(h)),
             leiste: None,
         };
 
-        if let Err(grund) = z.kasten_anlegen(&qh, 0, anker) {
-            z.abraeumen();
-            return Err(grund);
+        if let Err(reason) = state.create_panel(&qh, 0, anchor) {
+            state.tear_down();
+            return Err(reason);
         }
     }
 
-    while !z.fertig {
-        if schlange.blocking_dispatch(&mut z).is_err() {
+    while !state.done {
+        if queue.blocking_dispatch(&mut state).is_err() {
             break;
         }
     }
 
-    let fehler = z.fehler.take();
+    let error = state.error.take();
 
-    // Die Flächen abräumen, bevor der Prozess endet: Der Compositor sieht
-    // dann ein ordentliches Zerstören statt eines Verbindungsabbruchs. Das
-    // ist dieselbe Höflichkeit wie die Atempause beim Beenden des Trays — ein
-    // Abbruch landet im Protokoll der Leiste und sieht dort aus wie ein
-    // Fehler.
-    z.abraeumen();
-    let _ = verbindung.roundtrip();
+    // Tear the surfaces down before the process ends: the compositor then
+    // sees an orderly destroy instead of a dropped connection. A dropped
+    // connection ends up in the bar's log and looks like an error there.
+    state.tear_down();
+    let _ = conn.roundtrip();
 
-    match fehler {
-        Some(grund) => Err(grund),
-        None => Ok(z.gewaehlt),
+    match error {
+        Some(reason) => Err(reason),
+        None => Ok(state.chosen),
     }
 }
 
-/// Gibt es hier eine Oberfläche, auf der das eigene Menü laufen kann?
+/// Is there a desktop here on which our own menu can run?
 ///
-/// Geprüft wird, was wirklich gebraucht wird: eine Wayland-Verbindung **und**
-/// `zwlr_layer_shell_v1`. Die Frage „ist das Wayland?" allein genügt nicht —
-/// GNOME und KDE sind Wayland und haben kein layer-shell, und dort muss der
-/// Tray beim Menü der Leiste bleiben.
+/// Checks what is really needed: a Wayland connection **and**
+/// `zwlr_layer_shell_v1`. "Is this Wayland?" alone is not enough — GNOME and
+/// KDE are Wayland without layer-shell, and there the tray must stay with
+/// the bar's menu.
 ///
-/// Der Versuch selbst ist die Prüfung; eine Liste von Oberflächen, die es
-/// können, wäre eine Liste, die altert.
+/// The attempt itself is the check; a list of desktops that can do it would
+/// be a list that ages.
 pub fn moeglich() -> bool {
-    let Ok(verbindung) = Connection::connect_to_env() else {
+    let Ok(conn) = Connection::connect_to_env() else {
         return false;
     };
 
-    let mut schlange = verbindung.new_event_queue();
-    let qh = schlange.handle();
-    let _registry = verbindung.display().get_registry(&qh, ());
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let _registry = conn.display().get_registry(&qh, ());
 
-    let mut suche = Suche { gefunden: false };
+    let mut probe = Probe { found: false };
 
-    schlange.roundtrip(&mut suche).is_ok() && suche.gefunden
+    queue.roundtrip(&mut probe).is_ok() && probe.found
 }
 
-/// Der Minimalzustand für [`moeglich`] — nur die eine Frage, und kein Objekt,
-/// das danach noch Ereignisse schicken könnte.
-struct Suche {
-    gefunden: bool,
+/// The minimal state for [`moeglich`] — only the one question, and no object
+/// that could send events afterwards.
+struct Probe {
+    found: bool,
 }
 
-impl Dispatch<WlRegistry, ()> for Suche {
+impl Dispatch<WlRegistry, ()> for Probe {
     fn event(
-        suche: &mut Self,
+        probe: &mut Self,
         _registry: &WlRegistry,
-        ereignis: wl_registry::Event,
+        event: wl_registry::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { interface, .. } = ereignis {
+        if let wl_registry::Event::Global { interface, .. } = event {
             if interface == "zwlr_layer_shell_v1" {
-                suche.gefunden = true;
+                probe.found = true;
             }
         }
     }
 }
 
-/// Was ein Mausklick bedeutet.
+/// What a mouse click means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Klick {
-    /// Den hervorgehobenen Punkt nehmen — und wenn keiner hervorgehoben ist
-    /// (Rahmen, Polster, Trenner, ausgegrauter Punkt), nichts tun. Das Menü
-    /// bleibt dann offen, wie in jedem anderen Menü auch.
-    Waehlen,
-    /// Das Menü geht zu — Fall 2 und Fall 3 aus der Anforderung.
-    Schliessen,
+enum Click {
+    /// Take the highlighted item — and if none is highlighted (border,
+    /// padding, separator, disabled item), do nothing. The menu then stays
+    /// open, as in any other menu.
+    Choose,
+    /// The menu closes — cases 2 and 3 of the requirement.
+    Close,
 }
 
-/// Wohin ein Klick gehört — als reine Funktion, damit sie ohne Compositor
-/// prüfbar ist.
+/// Where a click belongs — as a pure function, so it can be tested without a
+/// compositor.
 ///
-/// ## Warum das die heikelste Stelle im Modul ist
+/// ## Why this is the most delicate spot in the module
 ///
-/// „Daneben" ist **zweierlei**, und beides muss schliessen:
+/// "Elsewhere" is **two things**, and both must close:
 ///
-/// * ein Klick auf einem **Auffänger** — so kommt er auf jedem Compositor,
-///   der den Zeiger dorthin schickt, wo er steht;
-/// * ein Klick, der als **Kastenereignis mit Koordinaten ausserhalb des
-///   Kastens** ankommt — so kommt er auf Hyprland, das den Zeiger auf unsere
-///   `exclusive`-Fläche umleitet (siehe die Tabelle am Kopf dieses Moduls).
+/// * a click on a **catcher** — that is how it arrives on every compositor
+///   that sends the pointer to where it is;
+/// * a click that arrives as a **panel event with coordinates outside the
+///   panel** — that is how it arrives on Hyprland, which redirects the
+///   pointer to our `exclusive` surface (see the table on [`key`]).
 ///
-/// Fiele der zweite Fall weg, bliebe das Menü bei jedem Klick daneben offen —
-/// und das ist wörtlich der Fehler, der ursprünglich gemeldet wurde.
-fn entscheiden(zeiger: Option<(Wer, f64, f64)>, kasten: Option<&Aufbau>) -> Klick {
-    match (zeiger, kasten) {
-        // Auf dem Kasten, und zwar wirklich darauf.
-        (Some((Wer::Kasten, x, y)), Some(aufbau)) if aufbau.im_kasten(x, y) => Klick::Waehlen,
-        // Alles andere ist daneben: ein Auffänger, eine fremde Fläche, kein
-        // Zeiger — oder eben ein umgeleiteter Klick ausserhalb des Kastens.
-        _ => Klick::Schliessen,
+/// Without the second case the menu would stay open on every click
+/// elsewhere — which is literally the bug originally reported.
+fn decide(pointer: Option<(Role, f64, f64)>, panel: Option<&Aufbau>) -> Click {
+    match (pointer, panel) {
+        // On the panel, and really on it.
+        (Some((Role::Panel, x, y)), Some(layout)) if layout.im_kasten(x, y) => Click::Choose,
+        // Everything else is elsewhere: a catcher, a foreign surface, no
+        // pointer — or a redirected click outside the panel.
+        _ => Click::Close,
     }
 }
 
-impl Zustand {
-    /// Je Ausgabe eine bildschirmgrosse, durchsichtige Fläche.
-    fn faenger_anlegen(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
+impl State {
+    /// One screen-sized, transparent surface per output.
+    fn create_catchers(&mut self, qh: &QueueHandle<Self>) -> Result<(), String> {
         let compositor = self.compositor.clone().ok_or("No wl_compositor.")?;
-        let schichten = self.schichten.clone().ok_or("No wlr-layer-shell.")?;
+        let layer_shell = self.layer_shell.clone().ok_or("No wlr-layer-shell.")?;
 
-        // Ohne eine einzige Ausgabe bindet wlroots die Fläche an die, die der
-        // Compositor für richtig hält — für einen Auffänger ist das in
-        // Ordnung.
-        let ausgaben: Vec<Option<WlOutput>> = if self.outputs.is_empty() {
+        // Without any output wlroots binds the surface to the one the
+        // compositor sees fit — for a catcher that is fine.
+        let outputs: Vec<Option<WlOutput>> = if self.outputs.is_empty() {
             vec![None]
         } else {
             self.outputs.iter().cloned().map(Some).collect()
         };
 
-        for (i, output) in ausgaben.into_iter().enumerate() {
+        for (i, output) in outputs.into_iter().enumerate() {
             let surface = compositor.create_surface(qh, ());
 
-            let layer = schichten.get_layer_surface(
+            let layer = layer_shell.get_layer_surface(
                 &surface,
                 output.as_ref(),
-                // `Overlay`, damit der Auffänger ÜBER der Leiste liegt —
-                // sonst fängt er den Klick auf die Leiste nicht, und genau
-                // der ist Fall 3 aus der Anforderung.
+                // `Overlay`, so the catcher lies ABOVE the bar — otherwise it
+                // misses the click on the bar, and that is case 3 of the
+                // requirement.
                 Layer::Overlay,
                 NAMENSRAUM_FAENGER.to_string(),
                 qh,
-                Wer::Faenger(i),
+                Role::Catcher(i),
             );
 
             layer.set_anchor(Anchor::Top | Anchor::Bottom | Anchor::Left | Anchor::Right);
-            // -1 heisst: die Sperrzonen anderer Flächen übergehen. Mit 0
-            // würde die Leiste ihre 26 Pixel abziehen, und die
-            // Mauskoordinaten wären gegenüber der Ausgabe verschoben — jede
-            // Position daneben.
+            // -1 means: ignore other surfaces' exclusive zones. With 0 the bar
+            // would subtract its 26 pixels, and the pointer coordinates would
+            // be shifted against the output — every position off.
             layer.set_exclusive_zone(-1);
             layer.set_keyboard_interactivity(KeyboardInteractivity::None);
             surface.commit();
 
             let name = output.as_ref().and_then(|o| {
-                self.ausgabe_namen
+                self.output_names
                     .iter()
                     .find(|(id, _)| *id == o.id())
                     .map(|(_, n)| n.clone())
             });
 
-            self.faenger.push(Faenger {
+            self.catchers.push(Catcher {
                 output,
                 name,
                 surface,
                 layer,
                 viewport: None,
-                breite: 0,
-                hoehe: 0,
-                skalierung_120: None,
-                ganzzahlig: 1,
-                liegt: false,
-                _ablage: None,
+                width: 0,
+                height: 0,
+                scale_120: None,
+                integer_scale: 1,
+                filled: false,
+                keep_alive: None,
             });
         }
 
         Ok(())
     }
 
-    /// Den durchsichtigen Puffer auf einen Auffänger legen.
+    /// Attach the transparent buffer to a catcher.
     ///
-    /// Mit `wp_viewporter` reicht **ein Pixel**, auf die ganze Fläche
-    /// gestreckt. Das ist nicht Feinschliff: Ein bildschirmgrosser Puffer
-    /// wären bei 3840×2560 rund 39 MB, die der Compositor einliest — für eine
-    /// Fläche, die vollständig durchsichtig ist und sich nie ändert.
+    /// With `wp_viewporter` **one pixel** is enough, stretched over the whole
+    /// surface. That is not polish: a screen-sized buffer would be about
+    /// 39 MB at 3840×2560 for the compositor to read — for a surface that is
+    /// fully transparent and never changes.
     ///
-    /// Ohne Viewporter ein Puffer in logischer Grösse mit `buffer_scale 1`.
-    /// Dass er auf einem fein skalierten Schirm unscharf hochgerechnet würde,
-    /// ist gleichgültig: Da ist nichts zu sehen.
-    fn faenger_fuellen(&mut self, i: usize, qh: &QueueHandle<Self>) {
+    /// Without a viewporter, a buffer in logical size with `buffer_scale 1`.
+    /// That it would be upscaled blurrily on a finely scaled screen does not
+    /// matter: there is nothing to see.
+    fn fill_catcher(&mut self, i: usize, qh: &QueueHandle<Self>) {
         let (Some(shm), Some(compositor)) = (self.shm.clone(), self.compositor.clone()) else {
             return;
         };
 
         let viewporter = self.viewporter.clone();
 
-        let Some(f) = self.faenger.get(i) else {
+        let Some(c) = self.catchers.get(i) else {
             return;
         };
 
-        if f.liegt || f.breite <= 0 || f.hoehe <= 0 {
+        if c.filled || c.width <= 0 || c.height <= 0 {
             return;
         }
 
-        let (voll_breite, voll_hoehe) = (f.breite, f.hoehe);
+        let (full_width, full_height) = (c.width, c.height);
 
-        let (breite, hoehe) = if viewporter.is_some() {
+        let (width, height) = if viewporter.is_some() {
             (1, 1)
         } else {
-            (voll_breite, voll_hoehe)
+            (full_width, full_height)
         };
 
-        let groesse = breite as usize * hoehe as usize * 4;
+        // Both are positive, checked above.
+        let size = width.unsigned_abs() as usize * height.unsigned_abs() as usize * 4;
 
-        let datei = match leere_datei(groesse) {
-            Ok(d) => d,
+        let file = match empty_file(size) {
+            Ok(f) => f,
             Err(e) => {
-                self.fehler = Some(format!("Cannot create a buffer: {e}"));
-                self.fertig = true;
+                self.error = Some(format!("Cannot create a buffer: {e}"));
+                self.done = true;
                 return;
             }
         };
 
-        let pool = shm.create_pool(datei.as_fd(), groesse as i32, qh, ());
-        let puffer = pool.create_buffer(0, breite, hoehe, breite * 4, Format::Argb8888, qh, ());
+        let Ok(pool_size) = i32::try_from(size) else {
+            self.error = Some("Cannot create a buffer: too large".into());
+            self.done = true;
+            return;
+        };
 
-        let surface = self.faenger[i].surface.clone();
+        let pool = shm.create_pool(file.as_fd(), pool_size, qh, ());
+        let buffer = pool.create_buffer(0, width, height, width * 4, Format::Argb8888, qh, ());
+
+        let surface = self.catchers[i].surface.clone();
 
         let viewport = viewporter.as_ref().map(|v| {
             let vp = v.get_viewport(&surface, qh, ());
-            vp.set_destination(voll_breite, voll_hoehe);
+            vp.set_destination(full_width, full_height);
             vp
         });
 
-        eingabeflaeche(&compositor, &surface, voll_breite, voll_hoehe, qh);
+        set_input_region(&compositor, &surface, full_width, full_height, qh);
 
-        surface.attach(Some(&puffer), 0, 0);
-        surface.damage_buffer(0, 0, breite, hoehe);
+        surface.attach(Some(&buffer), 0, 0);
+        surface.damage_buffer(0, 0, width, height);
         surface.commit();
 
-        let f = &mut self.faenger[i];
-        f.viewport = viewport;
-        f._ablage = Some((datei, pool, puffer));
-        f.liegt = true;
+        let c = &mut self.catchers[i];
+        c.viewport = viewport;
+        c.keep_alive = Some((file, pool, buffer));
+        c.filled = true;
     }
 
-    /// Die Skalierung dieser Ausgabe als Faktor.
-    fn skalierung(&self, i: usize) -> f32 {
-        let Some(f) = self.faenger.get(i) else {
+    /// The scale of this output as a factor.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "output scales are a few hundred 120ths at most, exact in f32"
+    )]
+    fn scale(&self, i: usize) -> f32 {
+        let Some(c) = self.catchers.get(i) else {
             return 1.0;
         };
 
-        // Ohne Viewporter wird in logischen Pixeln gemalt — der Faktor ist
-        // dann 1, und zwar bewusst: Ein Puffer in Gerätegrösse bräuchte eine
-        // ganzzahlige Skalierung, die genau aufgeht, und die gibt es bei 1.25
-        // nicht. Lieber etwas weicher als an der falschen Stelle.
+        // Without a viewporter we paint in logical pixels — the factor is 1
+        // then, on purpose: a buffer in device size would need an integer
+        // scale that divides evenly, and there is none at 1.25. Rather a bit
+        // softer than in the wrong place.
         if self.viewporter.is_none() {
             return 1.0;
         }
 
-        match f.skalierung_120 {
+        match c.scale_120 {
             Some(v) if v > 0 => v as f32 / 120.0,
-            _ => f.ganzzahlig.max(1) as f32,
+            _ => c.integer_scale.max(1) as f32,
         }
     }
 
-    /// Den Menükasten an der Mausstelle anlegen.
-    fn kasten_anlegen(
+    /// Create the menu panel at the pointer position.
+    fn create_panel(
         &mut self,
         qh: &QueueHandle<Self>,
         i: usize,
-        anker: Anker,
+        anchor: Anker,
     ) -> Result<(), String> {
-        if self.kasten.is_some() {
+        if self.panel.is_some() {
             return Ok(());
         }
 
         let compositor = self.compositor.clone().ok_or("No wl_compositor.")?;
-        let schichten = self.schichten.clone().ok_or("No wlr-layer-shell.")?;
+        let layer_shell = self.layer_shell.clone().ok_or("No wlr-layer-shell.")?;
         let shm = self.shm.clone().ok_or("No wl_shm.")?;
 
-        let skalierung = self.skalierung(i);
-        let (flaeche_breite, flaeche_hoehe) = self
-            .faenger
+        let scale = self.scale(i);
+        let (surface_width, surface_height) = self
+            .catchers
             .get(i)
-            .map_or((1920, 1080), |f| (f.breite.max(1), f.hoehe.max(1)));
+            .map_or((1920, 1080), |c| (c.width.max(1), c.height.max(1)));
 
-        // Die Schrift wird in GERÄTEpixeln geladen — einmal, und dann für das
-        // Vermessen wie für das Malen dieselbe. Zwei Ladungen in zwei Grössen
-        // wären zwei Breiten für denselben Text, und der Kasten passte zu
-        // keiner davon.
-        let mut schrift = Schrift::laden(self.stil.schriftgrad * skalierung)?;
+        // The font is loaded in DEVICE pixels — once, and then the same one
+        // for measuring and for painting. Two loads in two sizes would give
+        // two widths for the same text, and the panel would fit neither.
+        let mut font = Schrift::laden(self.style.schriftgrad * scale)?;
 
-        let aufbau = Aufbau::rechnen(
-            &self.eintraege,
-            &self.stil,
-            &mut schrift,
-            skalierung,
-            anker,
-            flaeche_breite,
-            flaeche_hoehe,
+        let layout = Aufbau::rechnen(
+            &self.entries,
+            &self.style,
+            &mut font,
+            scale,
+            anchor,
+            surface_width,
+            surface_height,
         );
 
-        let groesse = aufbau.pixel() * 4;
-        let datei = leere_datei(groesse).map_err(|e| format!("Cannot create a buffer: {e}"))?;
+        let size = layout.pixel() * 4;
+        let file = empty_file(size).map_err(|e| format!("Cannot create a buffer: {e}"))?;
+        let pool_size =
+            i32::try_from(size).map_err(|_| "Cannot create a buffer: too large".to_string())?;
 
-        let pool = shm.create_pool(datei.as_fd(), groesse as i32, qh, ());
-        let puffer = pool.create_buffer(
+        let pool = shm.create_pool(file.as_fd(), pool_size, qh, ());
+        let buffer = pool.create_buffer(
             0,
-            aufbau.kasten.breite,
-            aufbau.kasten.hoehe,
-            aufbau.kasten.breite * 4,
+            layout.kasten.breite,
+            layout.kasten.hoehe,
+            layout.kasten.breite * 4,
             Format::Argb8888,
             qh,
             (),
         );
 
         let surface = compositor.create_surface(qh, ());
-        let output = self.faenger.get(i).and_then(|f| f.output.clone());
+        let output = self.catchers.get(i).and_then(|c| c.output.clone());
 
-        let layer = schichten.get_layer_surface(
+        let layer = layer_shell.get_layer_surface(
             &surface,
             output.as_ref(),
             Layer::Overlay,
             NAMENSRAUM_KASTEN.to_string(),
             qh,
-            Wer::Kasten,
+            Role::Panel,
         );
 
-        let (links, oben, breite, hoehe) = aufbau.logisch();
+        let (left, top, width, height) = layout.logisch();
 
         layer.set_anchor(Anchor::Top | Anchor::Left);
-        layer.set_size(breite as u32, hoehe as u32);
-        // Oben und links sind die Ränder, an denen die Fläche hängt; die
-        // anderen zwei bleiben 0.
-        layer.set_margin(oben, 0, 0, links);
+        // The layout gives a size of at least one pixel.
+        layer.set_size(width.unsigned_abs(), height.unsigned_abs());
+        // Top and left are the edges the surface hangs from; the other two
+        // stay 0.
+        layer.set_margin(top, 0, 0, left);
         layer.set_exclusive_zone(-1);
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
 
         let viewport = self.viewporter.as_ref().map(|v| {
             let vp = v.get_viewport(&surface, qh, ());
-            vp.set_destination(breite, hoehe);
+            vp.set_destination(width, height);
             vp
         });
 
-        eingabeflaeche(&compositor, &surface, breite, hoehe, qh);
+        set_input_region(&compositor, &surface, width, height, qh);
         surface.commit();
 
-        self.schrift = Some(schrift);
-        self.kasten = Some(Kasten {
+        self.font = Some(font);
+        self.panel = Some(Panel {
             surface,
             layer,
             viewport,
-            aufbau,
-            datei,
+            layout,
+            file,
             _pool: pool,
-            puffer,
-            bestaetigt: false,
+            buffer,
+            configured: false,
         });
 
         Ok(())
     }
 
-    /// Das Menü malen und zeigen.
-    fn kasten_malen(&mut self) {
-        let (Some(kasten), Some(schrift)) = (self.kasten.as_mut(), self.schrift.as_mut()) else {
+    /// Paint the menu and show it.
+    fn paint_panel(&mut self) {
+        let (Some(panel), Some(font)) = (self.panel.as_mut(), self.font.as_mut()) else {
             return;
         };
 
-        if !kasten.bestaetigt {
+        if !panel.configured {
             return;
         }
 
-        let mut bild = vec![0u32; kasten.aufbau.pixel()];
-        kasten
-            .aufbau
-            .malen(&mut bild, &self.eintraege, schrift, self.hervor);
+        let mut image = vec![0u32; panel.layout.pixel()];
+        panel
+            .layout
+            .malen(&mut image, &self.entries, font, self.highlight);
 
-        // Vom `Vec<u32>` in die Datei, die der Compositor liest. `u32` nach
-        // Bytes in der Reihenfolge DIESES Rechners: `wl_shm` beschreibt
-        // `ARGB8888` als 32-Bit-Wort in Wirtsreihenfolge, nicht als vier
-        // Bytes in festgelegter Folge.
-        let mut bytes = Vec::with_capacity(bild.len() * 4);
+        // From `Vec<u32>` into the file the compositor reads. `u32` to bytes
+        // in THIS machine's byte order: `wl_shm` defines `ARGB8888` as a
+        // 32-bit word in host order, not as four bytes in a fixed order.
+        let mut bytes = Vec::with_capacity(image.len() * 4);
 
-        for p in &bild {
+        for p in &image {
             bytes.extend_from_slice(&p.to_ne_bytes());
         }
 
-        if let Err(e) = kasten.datei.write_all_at(&bytes, 0) {
-            self.fehler = Some(format!("Buffer not writable: {e}"));
-            self.fertig = true;
+        if let Err(e) = panel.file.write_all_at(&bytes, 0) {
+            self.error = Some(format!("Buffer not writable: {e}"));
+            self.done = true;
             return;
         }
 
-        kasten.surface.attach(Some(&kasten.puffer), 0, 0);
-        kasten.surface.damage_buffer(
-            0,
-            0,
-            kasten.aufbau.kasten.breite,
-            kasten.aufbau.kasten.hoehe,
-        );
-        kasten.surface.commit();
+        panel.surface.attach(Some(&panel.buffer), 0, 0);
+        panel
+            .surface
+            .damage_buffer(0, 0, panel.layout.kasten.breite, panel.layout.kasten.hoehe);
+        panel.surface.commit();
     }
 
-    /// Hervorhebung setzen und, wenn sie sich geändert hat, neu malen.
-    fn hervorheben(&mut self, neu: Option<usize>) {
-        if self.hervor == neu {
+    /// Set the highlight and repaint if it changed.
+    fn set_highlight(&mut self, new: Option<usize>) {
+        if self.highlight == new {
             return;
         }
 
-        self.hervor = neu;
-        self.kasten_malen();
+        self.highlight = new;
+        self.paint_panel();
     }
 
-    /// Den hervorgehobenen Punkt wählen — oder nichts tun.
-    fn waehlen(&mut self) {
-        let Some(i) = self.hervor else {
+    /// Choose the highlighted item — or do nothing.
+    fn choose(&mut self) {
+        let Some(i) = self.highlight else {
             return;
         };
 
-        if let Some(aktion) = self.eintraege.get(i).and_then(Eintrag::aktion) {
-            self.gewaehlt = Some(aktion.clone());
-            self.fertig = true;
+        if let Some(action) = self.entries.get(i).and_then(Eintrag::aktion) {
+            self.chosen = Some(action.clone());
+            self.done = true;
         }
     }
 
-    /// Der Zeiger hat sich bewegt — Menü anlegen oder Hervorhebung nachziehen.
-    fn zeiger_gewandert(&mut self, qh: &QueueHandle<Self>) {
-        let Some((wer, x, y)) = self.zeiger else {
+    /// The pointer moved — create the menu or update the highlight.
+    fn pointer_moved(&mut self, qh: &QueueHandle<Self>) {
+        let Some((role, x, y)) = self.pointer else {
             return;
         };
 
-        match wer {
-            Wer::Faenger(i) => {
-                if self.kasten.is_none() {
-                    // Ohne Leiste: Dieser Weg greift nur, wenn Hyprland die
-                    // Auskunft nicht gab — dann gibt es auch keine
-                    // Leistengeometrie, und es bleibt beim Zeiger.
-                    let anker = Anker {
+        match role {
+            Role::Catcher(i) => {
+                if self.panel.is_none() {
+                    // No bar: this path only applies when Hyprland gave no
+                    // answer — then there is no bar geometry either, and the
+                    // pointer is all we have.
+                    let anchor = Anker {
                         maus_x: x,
                         maus_y: y,
                         leiste: None,
                     };
 
-                    if let Err(grund) = self.kasten_anlegen(qh, i, anker) {
-                        self.fehler = Some(grund);
-                        self.fertig = true;
+                    if let Err(reason) = self.create_panel(qh, i, anchor) {
+                        self.error = Some(reason);
+                        self.done = true;
                     }
                 }
             }
-            Wer::Kasten => {
-                // Steht der Zeiger ausserhalb (Hyprlands Umleitung), gibt
-                // `treffer` von sich aus `None` — die Hervorhebung fällt dann
-                // weg, und das ist richtig: Es ist kein Punkt unter der Maus.
-                let treffer = self
-                    .kasten
+            Role::Panel => {
+                // If the pointer is outside (Hyprland's redirection), `treffer`
+                // returns `None` by itself — the highlight goes away, and
+                // rightly so: there is no item under the pointer.
+                let hit = self
+                    .panel
                     .as_ref()
-                    .and_then(|k| k.aufbau.treffer(&self.eintraege, x, y));
+                    .and_then(|p| p.layout.treffer(&self.entries, x, y));
 
-                self.hervorheben(treffer);
+                self.set_highlight(hit);
             }
         }
     }
 
-    fn abraeumen(&mut self) {
-        if let Some(k) = self.kasten.take() {
-            if let Some(v) = &k.viewport {
+    fn tear_down(&mut self) {
+        if let Some(p) = self.panel.take() {
+            if let Some(v) = &p.viewport {
                 v.destroy();
             }
-            k.layer.destroy();
-            k.surface.destroy();
+            p.layer.destroy();
+            p.surface.destroy();
         }
 
-        for f in self.faenger.drain(..) {
-            if let Some(v) = &f.viewport {
+        for c in self.catchers.drain(..) {
+            if let Some(v) = &c.viewport {
                 v.destroy();
             }
-            f.layer.destroy();
-            f.surface.destroy();
+            c.layer.destroy();
+            c.surface.destroy();
         }
     }
 
-    /// Zu welcher unserer Flächen gehört dieses `wl_surface`?
-    fn wer(&self, surface: &WlSurface) -> Option<Wer> {
-        if let Some(k) = &self.kasten {
-            if k.surface.id() == surface.id() {
-                return Some(Wer::Kasten);
+    /// Which of our surfaces does this `wl_surface` belong to?
+    fn role_of(&self, surface: &WlSurface) -> Option<Role> {
+        if let Some(p) = &self.panel {
+            if p.surface.id() == surface.id() {
+                return Some(Role::Panel);
             }
         }
 
-        self.faenger
+        self.catchers
             .iter()
-            .position(|f| f.surface.id() == surface.id())
-            .map(Wer::Faenger)
+            .position(|c| c.surface.id() == surface.id())
+            .map(Role::Catcher)
     }
 }
 
-/// Die Eingabefläche einer Fläche ausdrücklich auf `breite × hoehe` setzen
-/// (logische Masse).
+/// Set a surface's input region explicitly to `width × height` (logical
+/// size).
 ///
-/// ## Warum das nicht weggelassen werden darf
+/// ## Why this must not be left out
 ///
-/// Ohne Angabe gilt die Eingabefläche als unbegrenzt — in der Spezifikation.
-/// In der Praxis schneidet der Compositor sie auf die Fläche zu, und „die
-/// Fläche" ist die **Puffergrösse**. Beim Auffänger ist der Puffer ein
-/// einziges Pixel, auf den Schirm gestreckt (`wp_viewport`): Gemessen am
-/// 28.10.2026 auf Hyprland 0.56.2 kam deshalb **kein** `wl_pointer.enter`,
-/// obwohl der Zeiger mitten über der Fläche stand. Von aussen sah das aus wie
-/// „der Klick kommt nicht an".
+/// Unset, the input region is unbounded — in the specification. In practice
+/// the compositor clips it to the surface, and "the surface" is the **buffer
+/// size**. For the catcher the buffer is a single pixel stretched over the
+/// screen (`wp_viewport`): on Hyprland 0.56.2 that meant **no**
+/// `wl_pointer.enter`, although the pointer was right over the surface. From
+/// the outside that looked like "the click does not arrive".
 ///
-/// Beim Kasten ist es derselbe Fehler mit anderem Vorzeichen: Sein Puffer ist
-/// in `GERÄTEpixeln` und damit auf einem skalierten Schirm grösser als die
-/// Fläche — die Eingabefläche ragte über den Kasten hinaus, und ein Klick
-/// knapp daneben hätte als Treffer gezählt statt zu schliessen.
-fn eingabeflaeche(
+/// For the panel it is the same bug with the opposite sign: its buffer is in
+/// DEVICE pixels and thus larger than the surface on a scaled screen — the
+/// input region stuck out past the panel, and a click just next to it would
+/// have counted as a hit instead of closing.
+fn set_input_region(
     compositor: &WlCompositor,
     surface: &WlSurface,
-    breite: i32,
-    hoehe: i32,
-    qh: &QueueHandle<Zustand>,
+    width: i32,
+    height: i32,
+    qh: &QueueHandle<State>,
 ) {
     let region = compositor.create_region(qh, ());
-    region.add(0, 0, breite.max(1), hoehe.max(1));
+    region.add(0, 0, width.max(1), height.max(1));
     surface.set_input_region(Some(&region));
     region.destroy();
 }
 
-/// Eine leere, unverlinkte Datei der gewünschten Grösse.
+/// An empty, unlinked file of the requested size.
 ///
-/// Sofort nach dem Anlegen entfernt: Der offene Dateizeiger bleibt gültig,
-/// und es liegt nichts herum, wenn der Prozess unsanft endet. `create_new`
-/// statt `create`, damit ein fremder Name nicht überschrieben wird.
-fn leere_datei(groesse: usize) -> IoResult<File> {
+/// Removed right after creation: the open descriptor stays valid, and
+/// nothing is left lying around if the process ends abruptly. `create_new`
+/// instead of `create`, so a foreign file is never overwritten.
+fn empty_file(size: usize) -> IoResult<File> {
     use std::io::{Error, ErrorKind};
 
-    let ordner = std::env::var_os("XDG_RUNTIME_DIR")
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
         .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
 
-    for versuch in 0..8u32 {
-        let pfad = ordner.join(format!(
-            "ai-brain-tray-menue-{}-{versuch}",
+    for attempt in 0..8u32 {
+        let path = dir.join(format!(
+            "ai-brain-tray-menue-{}-{attempt}",
             std::process::id()
         ));
 
@@ -937,14 +928,14 @@ fn leere_datei(groesse: usize) -> IoResult<File> {
             .read(true)
             .write(true)
             .create_new(true)
-            .open(&pfad)
+            .open(&path)
         {
-            Ok(datei) => {
-                let _ = std::fs::remove_file(&pfad);
-                datei.set_len(groesse.max(4) as u64)?;
-                return Ok(datei);
+            Ok(file) => {
+                let _ = std::fs::remove_file(&path);
+                file.set_len(size.max(4) as u64)?;
+                return Ok(file);
             }
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e),
         }
     }
@@ -956,14 +947,14 @@ fn leere_datei(groesse: usize) -> IoResult<File> {
 }
 
 // ---------------------------------------------------------------------------
-// Die Wayland-Ereignisse
+// Wayland events
 // ---------------------------------------------------------------------------
 
-impl Dispatch<WlRegistry, ()> for Zustand {
+impl Dispatch<WlRegistry, ()> for State {
     fn event(
-        z: &mut Self,
+        state: &mut Self,
         registry: &WlRegistry,
-        ereignis: wl_registry::Event,
+        event: wl_registry::Event,
         (): &(),
         _: &Connection,
         qh: &QueueHandle<Self>,
@@ -972,32 +963,34 @@ impl Dispatch<WlRegistry, ()> for Zustand {
             name,
             interface,
             version,
-        } = ereignis
+        } = event
         else {
             return;
         };
 
         match interface.as_str() {
-            // 4 reicht; 6 brächte `preferred_buffer_scale`, und das bekommen
-            // wir über die fraktionale Skalierung genauer.
-            "wl_compositor" => z.compositor = Some(registry.bind(name, version.min(4), qh, ())),
-            "wl_shm" => z.shm = Some(registry.bind(name, 1, qh, ())),
+            // 4 is enough; 6 would bring `preferred_buffer_scale`, which we get
+            // more precisely through fractional scaling.
+            "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(4), qh, ())),
+            "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
             "zwlr_layer_shell_v1" => {
-                z.schichten = Some(registry.bind(name, version.min(4), qh, ()));
+                state.layer_shell = Some(registry.bind(name, version.min(4), qh, ()));
             }
-            "wp_viewporter" => z.viewporter = Some(registry.bind(name, 1, qh, ())),
-            "wp_fractional_scale_manager_v1" => z.bruchteile = Some(registry.bind(name, 1, qh, ())),
-            // Fassung 4 wegen des `name`-Ereignisses: Daran hängt die
-            // Zuordnung zu Hyprlands Monitorliste. Fassung 2 brächte nur
-            // `scale`, und dann wäre die Mausstelle nicht zuzuordnen.
+            "wp_viewporter" => state.viewporter = Some(registry.bind(name, 1, qh, ())),
+            "wp_fractional_scale_manager_v1" => {
+                state.fractional = Some(registry.bind(name, 1, qh, ()));
+            }
+            // Version 4 for the `name` event: matching against Hyprland's
+            // monitor list depends on it. Version 2 would only bring `scale`,
+            // and then the pointer position could not be matched.
             "wl_output" => {
                 let output: WlOutput = registry.bind(name, version.min(4), qh, ());
-                z.outputs.push(output);
+                state.outputs.push(output);
             }
-            // Zeiger und Tastatur kommen über `Capabilities`; der Sitz
-            // selbst wird danach nicht mehr gebraucht. Ein fallengelassener
-            // Proxy zerstört in wayland-client nichts — dafür gibt es
-            // `destroy()` —, der Griff darauf ist also entbehrlich.
+            // Pointer and keyboard come through `Capabilities`; the seat
+            // itself is not needed afterwards. A dropped proxy destroys
+            // nothing in wayland-client — that is what `destroy()` is for —
+            // so the handle can go.
             "wl_seat" => {
                 let _: WlSeat = registry.bind(name, version.min(7), qh, ());
             }
@@ -1006,33 +999,32 @@ impl Dispatch<WlRegistry, ()> for Zustand {
     }
 }
 
-impl Dispatch<WlOutput, ()> for Zustand {
+impl Dispatch<WlOutput, ()> for State {
     fn event(
-        z: &mut Self,
+        state: &mut Self,
         output: &WlOutput,
-        ereignis: wl_output::Event,
+        event: wl_output::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        match ereignis {
+        match event {
             wl_output::Event::Scale { factor } => {
-                for f in &mut z.faenger {
-                    if f.output.as_ref().map(Proxy::id) == Some(output.id()) {
-                        f.ganzzahlig = factor.max(1);
+                for c in &mut state.catchers {
+                    if c.output.as_ref().map(Proxy::id) == Some(output.id()) {
+                        c.integer_scale = factor.max(1);
                     }
                 }
             }
 
-            // Der Name der Ausgabe, wie der Compositor sie nennt — bei
-            // wlroots der Anschluss („HDMI-A-1"), und genau so steht er auch
-            // in Hyprlands Monitorliste.
+            // The output name as the compositor calls it — on wlroots the
+            // connector ("HDMI-A-1"), exactly as in Hyprland's monitor list.
             wl_output::Event::Name { name } => {
-                z.ausgabe_namen.push((output.id(), name.clone()));
+                state.output_names.push((output.id(), name.clone()));
 
-                for f in &mut z.faenger {
-                    if f.output.as_ref().map(Proxy::id) == Some(output.id()) {
-                        f.name = Some(name.clone());
+                for c in &mut state.catchers {
+                    if c.output.as_ref().map(Proxy::id) == Some(output.id()) {
+                        c.name = Some(name.clone());
                     }
                 }
             }
@@ -1042,92 +1034,90 @@ impl Dispatch<WlOutput, ()> for Zustand {
     }
 }
 
-impl Dispatch<WlSeat, ()> for Zustand {
+impl Dispatch<WlSeat, ()> for State {
     fn event(
-        _z: &mut Self,
-        sitz: &WlSeat,
-        ereignis: wl_seat::Event,
+        _state: &mut Self,
+        seat: &WlSeat,
+        event: wl_seat::Event,
         (): &(),
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
         let wl_seat::Event::Capabilities {
-            capabilities: WEnum::Value(was),
-        } = ereignis
+            capabilities: WEnum::Value(caps),
+        } = event
         else {
             return;
         };
 
-        if was.contains(wl_seat::Capability::Pointer) {
-            let _ = sitz.get_pointer(qh, ());
+        if caps.contains(wl_seat::Capability::Pointer) {
+            let _ = seat.get_pointer(qh, ());
         }
 
-        if was.contains(wl_seat::Capability::Keyboard) {
-            let _ = sitz.get_keyboard(qh, ());
+        if caps.contains(wl_seat::Capability::Keyboard) {
+            let _ = seat.get_keyboard(qh, ());
         }
     }
 }
 
-impl Dispatch<ZwlrLayerSurfaceV1, Wer> for Zustand {
+impl Dispatch<ZwlrLayerSurfaceV1, Role> for State {
     fn event(
-        z: &mut Self,
+        state: &mut Self,
         layer: &ZwlrLayerSurfaceV1,
-        ereignis: zwlr_layer_surface_v1::Event,
-        wer: &Wer,
+        event: zwlr_layer_surface_v1::Event,
+        role: &Role,
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        match ereignis {
+        match event {
             zwlr_layer_surface_v1::Event::Configure {
                 serial,
                 width,
                 height,
             } => {
-                sagen!("configure {wer:?}: {width}x{height}");
+                trace!("configure {role:?}: {width}x{height}");
                 layer.ack_configure(serial);
 
-                match *wer {
-                    Wer::Faenger(i) => {
-                        let mut braucht_skalierung = false;
+                match *role {
+                    Role::Catcher(i) => {
+                        let mut needs_scale = false;
 
-                        if let Some(f) = z.faenger.get_mut(i) {
-                            f.breite = width as i32;
-                            f.hoehe = height as i32;
-                            braucht_skalierung = f.skalierung_120.is_none();
+                        if let Some(c) = state.catchers.get_mut(i) {
+                            c.width = i32::try_from(width).unwrap_or(i32::MAX);
+                            c.height = i32::try_from(height).unwrap_or(i32::MAX);
+                            needs_scale = c.scale_120.is_none();
                         }
 
-                        // Die fraktionale Skalierung erst jetzt anfragen:
-                        // Vorher gibt es keine Fläche, auf die sie sich
-                        // beziehen könnte.
-                        if braucht_skalierung {
+                        // Request fractional scaling only now: before, there
+                        // is no surface it could refer to.
+                        if needs_scale {
                             if let (Some(m), Some(surface)) = (
-                                z.bruchteile.clone(),
-                                z.faenger.get(i).map(|f| f.surface.clone()),
+                                state.fractional.clone(),
+                                state.catchers.get(i).map(|c| c.surface.clone()),
                             ) {
-                                let _ = m.get_fractional_scale(&surface, qh, *wer);
+                                let _ = m.get_fractional_scale(&surface, qh, *role);
                             }
                         }
 
-                        z.faenger_fuellen(i, qh);
+                        state.fill_catcher(i, qh);
                     }
 
-                    Wer::Kasten => {
-                        if let Some(k) = z.kasten.as_mut() {
-                            k.bestaetigt = true;
+                    Role::Panel => {
+                        if let Some(p) = state.panel.as_mut() {
+                            p.configured = true;
                         }
 
-                        z.kasten_malen();
+                        state.paint_panel();
                     }
                 }
             }
 
             zwlr_layer_surface_v1::Event::Closed => {
-                sagen!("{wer:?} was closed");
+                trace!("{role:?} was closed");
 
-                // Der Compositor nimmt uns die Fläche weg (Ausgabe
-                // abgemeldet, Sitzung endet). Dann ist das Menü zu — ohne
-                // Wahl.
-                z.fertig = true;
+                // The compositor takes the surface away (output removed,
+                // session ends). Then the menu is closed — without a choice.
+                state.done = true;
             }
 
             _ => {}
@@ -1135,54 +1125,54 @@ impl Dispatch<ZwlrLayerSurfaceV1, Wer> for Zustand {
     }
 }
 
-impl Dispatch<WpFractionalScaleV1, Wer> for Zustand {
+impl Dispatch<WpFractionalScaleV1, Role> for State {
     fn event(
-        z: &mut Self,
+        state: &mut Self,
         _proxy: &WpFractionalScaleV1,
-        ereignis: wp_fractional_scale_v1::Event,
-        wer: &Wer,
+        event: wp_fractional_scale_v1::Event,
+        role: &Role,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let wp_fractional_scale_v1::Event::PreferredScale { scale } = ereignis else {
+        let wp_fractional_scale_v1::Event::PreferredScale { scale } = event else {
             return;
         };
 
-        if let Wer::Faenger(i) = *wer {
-            if let Some(f) = z.faenger.get_mut(i) {
-                f.skalierung_120 = Some(scale);
+        if let Role::Catcher(i) = *role {
+            if let Some(c) = state.catchers.get_mut(i) {
+                c.scale_120 = Some(scale);
             }
         }
     }
 }
 
-impl Dispatch<WlPointer, ()> for Zustand {
+impl Dispatch<WlPointer, ()> for State {
     fn event(
-        z: &mut Self,
-        _zeiger: &WlPointer,
-        ereignis: wl_pointer::Event,
+        state: &mut Self,
+        _pointer: &WlPointer,
+        event: wl_pointer::Event,
         (): &(),
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        match ereignis {
+        match event {
             wl_pointer::Event::Enter {
                 surface,
                 surface_x,
                 surface_y,
                 ..
             } => {
-                sagen!(
+                trace!(
                     "enter {:?} at {surface_x:.0},{surface_y:.0}",
-                    z.wer(&surface)
+                    state.role_of(&surface)
                 );
 
-                let Some(wer) = z.wer(&surface) else {
+                let Some(role) = state.role_of(&surface) else {
                     return;
                 };
 
-                z.zeiger = Some((wer, surface_x, surface_y));
-                z.zeiger_gewandert(qh);
+                state.pointer = Some((role, surface_x, surface_y));
+                state.pointer_moved(qh);
             }
 
             wl_pointer::Event::Motion {
@@ -1190,37 +1180,43 @@ impl Dispatch<WlPointer, ()> for Zustand {
                 surface_y,
                 ..
             } => {
-                if let Some((wer, _, _)) = z.zeiger {
-                    z.zeiger = Some((wer, surface_x, surface_y));
-                    z.zeiger_gewandert(qh);
+                if let Some((role, _, _)) = state.pointer {
+                    state.pointer = Some((role, surface_x, surface_y));
+                    state.pointer_moved(qh);
                 }
             }
 
             wl_pointer::Event::Leave { surface, .. } => {
-                if let (Some(verlassen), Some((wo, _, _))) = (z.wer(&surface), z.zeiger) {
-                    if verlassen == wo {
-                        z.zeiger = None;
+                if let (Some(left), Some((current, _, _))) =
+                    (state.role_of(&surface), state.pointer)
+                {
+                    if left == current {
+                        state.pointer = None;
 
-                        if wo == Wer::Kasten {
-                            z.hervorheben(None);
+                        if current == Role::Panel {
+                            state.set_highlight(None);
                         }
                     }
                 }
             }
 
-            wl_pointer::Event::Button { state, button, .. } => {
-                sagen!(
-                    "button {button} {state:?}, pointer on {:?}",
-                    z.zeiger.map(|(w, _, _)| w)
+            wl_pointer::Event::Button {
+                state: pressed,
+                button,
+                ..
+            } => {
+                trace!(
+                    "button {button} {pressed:?}, pointer on {:?}",
+                    state.pointer.map(|(r, _, _)| r)
                 );
 
-                if state != WEnum::Value(wl_pointer::ButtonState::Pressed) {
+                if pressed != WEnum::Value(wl_pointer::ButtonState::Pressed) {
                     return;
                 }
 
-                match entscheiden(z.zeiger, z.kasten.as_ref().map(|k| &k.aufbau)) {
-                    Klick::Schliessen => z.fertig = true,
-                    Klick::Waehlen => z.waehlen(),
+                match decide(state.pointer, state.panel.as_ref().map(|p| &p.layout)) {
+                    Click::Close => state.done = true,
+                    Click::Choose => state.choose(),
                 }
             }
 
@@ -1229,53 +1225,58 @@ impl Dispatch<WlPointer, ()> for Zustand {
     }
 }
 
-impl Dispatch<WlKeyboard, ()> for Zustand {
+impl Dispatch<WlKeyboard, ()> for State {
     fn event(
-        z: &mut Self,
-        _tastatur: &WlKeyboard,
-        ereignis: wl_keyboard::Event,
+        state: &mut Self,
+        _keyboard: &WlKeyboard,
+        event: wl_keyboard::Event,
         (): &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let wl_keyboard::Event::Key { key, state, .. } = ereignis else {
-            sagen!("keyboard {ereignis:?}");
+        let wl_keyboard::Event::Key {
+            key,
+            state: pressed,
+            ..
+        } = event
+        else {
+            trace!("keyboard {event:?}");
             return;
         };
 
-        sagen!("key {key} {state:?}");
+        trace!("key {key} {pressed:?}");
 
-        if state != WEnum::Value(wl_keyboard::KeyState::Pressed) {
+        if pressed != WEnum::Value(wl_keyboard::KeyState::Pressed) {
             return;
         }
 
         match key {
-            taste::ESC => z.fertig = true,
-            taste::EINGABE | taste::EINGABE_ZIFFERNBLOCK => z.waehlen(),
-            taste::RUNTER => {
-                let neu = Aufbau::naechster_klickbarer(&z.eintraege, z.hervor, false);
-                z.hervorheben(neu);
+            key::ESC => state.done = true,
+            key::ENTER | key::KP_ENTER => state.choose(),
+            key::DOWN => {
+                let next = Aufbau::naechster_klickbarer(&state.entries, state.highlight, false);
+                state.set_highlight(next);
             }
-            taste::HOCH => {
-                let neu = Aufbau::naechster_klickbarer(&z.eintraege, z.hervor, true);
-                z.hervorheben(neu);
+            key::UP => {
+                let next = Aufbau::naechster_klickbarer(&state.entries, state.highlight, true);
+                state.set_highlight(next);
             }
             _ => {}
         }
     }
 }
 
-// Diese Objekte schicken nichts, was uns angeht.
-delegate_noop!(Zustand: ignore WlCompositor);
-delegate_noop!(Zustand: ignore WlSurface);
-delegate_noop!(Zustand: ignore WlRegion);
-delegate_noop!(Zustand: ignore WlShm);
-delegate_noop!(Zustand: ignore WlShmPool);
-delegate_noop!(Zustand: ignore WlBuffer);
-delegate_noop!(Zustand: ignore ZwlrLayerShellV1);
-delegate_noop!(Zustand: ignore WpViewporter);
-delegate_noop!(Zustand: ignore WpViewport);
-delegate_noop!(Zustand: ignore WpFractionalScaleManagerV1);
+// These objects send nothing we care about.
+delegate_noop!(State: ignore WlCompositor);
+delegate_noop!(State: ignore WlSurface);
+delegate_noop!(State: ignore WlRegion);
+delegate_noop!(State: ignore WlShm);
+delegate_noop!(State: ignore WlShmPool);
+delegate_noop!(State: ignore WlBuffer);
+delegate_noop!(State: ignore ZwlrLayerShellV1);
+delegate_noop!(State: ignore WpViewporter);
+delegate_noop!(State: ignore WpViewport);
+delegate_noop!(State: ignore WpFractionalScaleManagerV1);
 
 #[cfg(test)]
 mod tests {
@@ -1285,7 +1286,7 @@ mod tests {
     use super::super::farben::Stil;
     use super::super::schrift::Schrift;
 
-    fn eintraege() -> Vec<Eintrag> {
+    fn entries() -> Vec<Eintrag> {
         vec![
             Eintrag::Zeile("Connected to AI Brain".into()),
             Eintrag::Trenner,
@@ -1303,129 +1304,125 @@ mod tests {
         ]
     }
 
-    fn aufbau() -> Option<Aufbau> {
-        let liste = eintraege();
-        let stil = Stil::default();
-        let mut s = Schrift::laden(stil.schriftgrad).ok()?;
+    fn layout() -> Option<Aufbau> {
+        let list = entries();
+        let style = Stil::default();
+        let mut font = Schrift::laden(style.schriftgrad).ok()?;
 
-        let anker = Anker {
+        let anchor = Anker {
             maus_x: 900.0,
             maus_y: 20.0,
             leiste: None,
         };
 
         Some(Aufbau::rechnen(
-            &liste, &stil, &mut s, 1.0, anker, 1920, 1080,
+            &list, &style, &mut font, 1.0, anchor, 1920, 1080,
         ))
     }
 
-    /// Unsere Namensräume fangen mit dem Präfix an, nach dem
-    /// `hyprland::flaeche_finden` eigene Flächen überspringt.
+    /// Our namespaces start with the prefix by which
+    /// `hyprland::flaeche_finden` skips our own surfaces.
     ///
-    /// Ohne diese Probe ist der Zusammenhang zwischen den beiden Konstanten
-    /// hier und der einen dort eine Verabredung, die beim nächsten Umbenennen
-    /// lautlos reisst — und dann richtet sich das Menü an seinem eigenen
-    /// Auffänger aus.
+    /// Without this check, the link between the two constants here and the
+    /// one there is an agreement that breaks silently on the next rename —
+    /// and then the menu aligns itself to its own catcher.
     #[test]
-    fn die_eigenen_namensraeume_tragen_das_praefix() {
-        let praefix = hyprland::EIGENER_NAMENSRAUM;
+    fn our_namespaces_carry_the_prefix() {
+        let prefix = hyprland::EIGENER_NAMENSRAUM;
 
+        assert!(NAMENSRAUM_KASTEN.starts_with(prefix), "{NAMENSRAUM_KASTEN}");
         assert!(
-            NAMENSRAUM_KASTEN.starts_with(praefix),
-            "{NAMENSRAUM_KASTEN}"
-        );
-        assert!(
-            NAMENSRAUM_FAENGER.starts_with(praefix),
+            NAMENSRAUM_FAENGER.starts_with(prefix),
             "{NAMENSRAUM_FAENGER}"
         );
     }
 
-    /// Ein Klick auf dem Menü wählt, jeder andere schliesst.
+    /// A click on the menu chooses, every other click closes.
     ///
-    /// Das ist die Probe, die am echten Compositor nicht jederzeit zu fahren
-    /// ist: Die Sitzung des Prüfrechners stellt Knopfereignisse nur
-    /// zeitweise zu (Sperr-Failsafe). Die Entscheidung selbst hängt aber
-    /// nicht am Compositor — nur die Frage, wo der Zeiger steht.
+    /// This is the check that cannot always be run against a real
+    /// compositor: the test machine's session delivers button events only at
+    /// times (lock failsafe). The decision itself does not depend on the
+    /// compositor — only the question where the pointer is.
     #[test]
-    fn ein_klick_daneben_schliesst_auf_beiden_wegen() {
-        let Some(a) = aufbau() else {
+    fn a_click_elsewhere_closes_on_both_paths() {
+        let Some(a) = layout() else {
             return;
         };
 
-        let mitte = ((a.kasten.breite / 2) as f64, (a.kasten.hoehe / 2) as f64);
-
-        // Auf dem Kasten: wählen.
-        assert_eq!(
-            entscheiden(Some((Wer::Kasten, mitte.0, mitte.1)), Some(&a)),
-            Klick::Waehlen
+        let middle = (
+            f64::from(a.kasten.breite / 2),
+            f64::from(a.kasten.hoehe / 2),
         );
 
-        // Auf einem Auffänger — der Weg ohne Zeigerumleitung.
+        // On the panel: choose.
         assert_eq!(
-            entscheiden(Some((Wer::Faenger(0), 10.0, 10.0)), Some(&a)),
-            Klick::Schliessen
-        );
-        assert_eq!(
-            entscheiden(Some((Wer::Faenger(1), 900.0, 20.0)), Some(&a)),
-            Klick::Schliessen
+            decide(Some((Role::Panel, middle.0, middle.1)), Some(&a)),
+            Click::Choose
         );
 
-        // Als Kastenereignis, aber ausserhalb — der Weg MIT Zeigerumleitung.
-        // Die Zahlen sind die gemessenen: Hyprland schickte bei einem Klick
-        // auf die Leiste `(-2818, -6)` an den Kasten.
+        // On a catcher — the path without pointer redirection.
+        assert_eq!(
+            decide(Some((Role::Catcher(0), 10.0, 10.0)), Some(&a)),
+            Click::Close
+        );
+        assert_eq!(
+            decide(Some((Role::Catcher(1), 900.0, 20.0)), Some(&a)),
+            Click::Close
+        );
+
+        // As a panel event, but outside — the path WITH pointer redirection.
+        // The numbers are measured ones: on a click on the bar, Hyprland sent
+        // `(-2818, -6)` to the panel.
         for (x, y) in [
             (-2818.0, -6.0),
             (-1.0, 10.0),
             (10.0, -1.0),
-            (a.kasten.breite as f64, 10.0),
-            (10.0, a.kasten.hoehe as f64),
+            (f64::from(a.kasten.breite), 10.0),
+            (10.0, f64::from(a.kasten.hoehe)),
             (99_999.0, 99_999.0),
         ] {
             assert_eq!(
-                entscheiden(Some((Wer::Kasten, x, y)), Some(&a)),
-                Klick::Schliessen,
-                "({x},{y}) liegt neben dem Kasten"
+                decide(Some((Role::Panel, x, y)), Some(&a)),
+                Click::Close,
+                "({x},{y}) is next to the panel"
             );
         }
 
-        // Kein Zeiger, kein Kasten: auch zu. Ein Menü, das auf einen Klick
-        // nicht reagiert, ist der Fehler, um den es hier geht.
-        assert_eq!(entscheiden(None, Some(&a)), Klick::Schliessen);
-        assert_eq!(
-            entscheiden(Some((Wer::Kasten, 5.0, 5.0)), None),
-            Klick::Schliessen
-        );
-        assert_eq!(entscheiden(None, None), Klick::Schliessen);
+        // No pointer, no panel: closed as well. A menu that does not react to
+        // a click is the bug this is about.
+        assert_eq!(decide(None, Some(&a)), Click::Close);
+        assert_eq!(decide(Some((Role::Panel, 5.0, 5.0)), None), Click::Close);
+        assert_eq!(decide(None, None), Click::Close);
     }
 
-    /// Die Ecken des Kastens gehören noch zum Kasten, einen Pixel weiter
-    /// nicht mehr.
+    /// The panel's corners still belong to the panel, one pixel further they
+    /// do not.
     #[test]
-    fn die_grenze_laeuft_an_der_kante_des_kastens() {
-        let Some(a) = aufbau() else {
+    fn the_border_runs_along_the_panel_edge() {
+        let Some(a) = layout() else {
             return;
         };
 
-        let (b, h) = (a.kasten.breite as f64, a.kasten.hoehe as f64);
+        let (w, h) = (f64::from(a.kasten.breite), f64::from(a.kasten.hoehe));
 
         for (x, y) in [
             (0.0, 0.0),
-            (b - 1.0, 0.0),
+            (w - 1.0, 0.0),
             (0.0, h - 1.0),
-            (b - 1.0, h - 1.0),
+            (w - 1.0, h - 1.0),
         ] {
             assert_eq!(
-                entscheiden(Some((Wer::Kasten, x, y)), Some(&a)),
-                Klick::Waehlen,
-                "({x},{y}) liegt noch im Kasten"
+                decide(Some((Role::Panel, x, y)), Some(&a)),
+                Click::Choose,
+                "({x},{y}) is still on the panel"
             );
         }
 
-        for (x, y) in [(-0.6, 0.0), (b, 0.0), (0.0, h), (b, h)] {
+        for (x, y) in [(-0.6, 0.0), (w, 0.0), (0.0, h), (w, h)] {
             assert_eq!(
-                entscheiden(Some((Wer::Kasten, x, y)), Some(&a)),
-                Klick::Schliessen,
-                "({x},{y}) liegt schon daneben"
+                decide(Some((Role::Panel, x, y)), Some(&a)),
+                Click::Close,
+                "({x},{y}) is already outside"
             );
         }
     }

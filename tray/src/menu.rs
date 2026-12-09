@@ -3,7 +3,7 @@
 //! ## Why the model lives here
 //!
 //! When each bar built its own menu (`linux.rs` as `ksni::MenuItem`,
-//! `fremd.rs` as `muda` items), there were two lists of the same thing, line
+//! `other_platforms.rs` as `muda` items), there were two lists of the same thing, line
 //! for line, and they **did** drift apart when "Clean up relay" was added.
 //!
 //! Our own menu window under Wayland makes it three, two of them on the same
@@ -79,7 +79,7 @@ impl Entry {
     /// The action behind the entry; `None` for text and separators.
     ///
     /// A greyed-out item returns **nothing**: otherwise each of the three
-    /// bindings would have to remember to check `aktiv`, and the one that
+    /// bindings would have to remember to check `enabled`, and the one that
     /// forgets switches out of ignorance.
     pub fn action(&self) -> Option<&Action> {
         match self {
@@ -267,7 +267,7 @@ mod tests {
         assert!(with.iter().any(|e| e.action() == Some(&Action::Off)));
     }
 
-    /// The durations from `DAUERN` all appear, in the same order.
+    /// The durations from `DURATIONS` all appear, in the same order.
     #[test]
     fn every_duration_has_its_item() {
         let (k, _rx) = control(Knowledge::Known(Status::default()));

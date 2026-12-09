@@ -3,8 +3,8 @@
 //! Pure Rust, without GTK. Runs in quickshell (Omarchy), waybar, KDE and
 //! GNOME with the `AppIndicator` extension.
 //!
-//! Only the binding to the bar is here. What the menu holds is in `menue`,
-//! what is shown in `ansicht`, what happens in `kern`, all three without
+//! Only the binding to the bar is here. What the menu holds is in `menu`,
+//! what is shown in `view`, what happens in `control`, all three without
 //! D-Bus, so macOS and Windows get the same controls and not a second,
 //! similar set.
 //!
@@ -26,7 +26,7 @@
 //!
 //! `MENU_ON_ACTIVATE` is a **constant** in `ksni::Tray`, so it cannot be
 //! switched at runtime. That is why `Tray` is generic over `BAR_MENU`: there
-//! are two instances of the same struct, and `starten` picks one. What the
+//! are two instances of the same struct, and `start` picks one. What the
 //! click then *does* is `Click` next to it; that needs no constant, and two
 //! modes share the same instance.
 //!
@@ -183,7 +183,7 @@ impl<const BAR_MENU: bool> ksni::Tray for Tray<BAR_MENU> {
     /// If an item names an icon, the bar takes **that** and ignores the
     /// pixmap. That was the cause of "dark on dark": the theme decides the
     /// colour, and no promise about the contrast to the bar comes with it.
-    /// See `symbol.rs`.
+    /// See `icon.rs`.
     fn icon_name(&self) -> String {
         String::new()
     }

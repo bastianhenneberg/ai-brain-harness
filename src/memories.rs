@@ -85,12 +85,12 @@ pub fn memory_index_path(dir: &Path) -> Option<PathBuf> {
     Some(memory_path_in(Path::new(&folder), dir))
 }
 
-/// The pure part of {@link `gedaechtnis_pfad`}: folder plus Claude's rule.
+/// The pure part of {@link `memory_index_path`}: folder plus Claude's rule.
 ///
 /// A separate function so the rule can be tested without environment
 /// variables. Rust runs tests in the same process concurrently, and `HOME` or
 /// `CLAUDE_CONFIG_DIR` belong to the whole process — a test that sets them
-/// pulls them out from under another one (`verbrauch` sets
+/// pulls them out from under another one (`usage` sets
 /// `CLAUDE_CONFIG_DIR` in its tests).
 fn memory_path_in(folder: &Path, dir: &Path) -> PathBuf {
     let key = dir.to_string_lossy().replace('/', "-");

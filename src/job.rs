@@ -366,7 +366,7 @@ fn run_all(args: &[String]) -> Result<(), String> {
             );
         }
 
-        // Same path as by hand: `annehmen` claims atomically, starts the run
+        // Same path as by hand: `accept` claims atomically, starts the run
         // and reports back. A second implementation of the same flow would be
         // a second place to forget the report.
         let mut own: Vec<String> = vec![dispatch.id.to_string()];

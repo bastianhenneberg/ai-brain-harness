@@ -9,7 +9,7 @@
 //! Most routines are watchers — scripts on a timer. "Is the newest snapshot
 //! younger than 26 hours" is a threshold question, not a thinking task. A model
 //! per run costs money for an answer that is already fixed. `art: befehl`
-//! therefore runs through the tool layer in `rechner.rs` without starting an
+//! therefore runs through the tool layer in `computer.rs` without starting an
 //! engine.
 //!
 //! `art: auftrag` is the other case — that is what the engine is for, and that
@@ -266,7 +266,7 @@ fn run_due(args: &[String]) -> Result<(), String> {
             continue;
         }
 
-        // Not `fuer_maske`: that is the CONVERSATION's permission grid. A
+        // Not `for_chat_screen`: that is the CONVERSATION's permission grid. A
         // routine's authority comes from when it was set up — see
         // `computer::for_routine`.
         let result = crate::computer::for_routine(&routine.content, TIMEOUT_SECONDS, &workdir);

@@ -19,7 +19,7 @@
 //! - `ai-brain` — access to the instance (tasks, memory, servers, privilege
 //!   windows). This is `ai-brain-harness mcp`.
 //! - `rechner` — this machine (services, disks, screen, keyboard). This is
-//!   `ai-brain-harness rechner-mcp`, see `rechner.rs`.
+//!   `ai-brain-harness rechner-mcp`, see `computer.rs`.
 //!
 //! So one conversation has both at once, which was the whole point: other
 //! tools could reach the machine but not our data; the AI Brain tools could
@@ -428,7 +428,7 @@ fn account_overview(env: &BTreeMap<String, String>) {
 
 /// `/konto <name>`
 fn switch_account(name: &str, env: &mut BTreeMap<String, String>, session: &mut Option<String>) {
-    match account::wechseln(name) {
+    match account::switch_to(name) {
         Ok(new) => {
             env.extend(new);
             // A conversation belongs to the account it started with,

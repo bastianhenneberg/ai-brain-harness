@@ -339,7 +339,7 @@ pub enum Reachability {
 /// measurement, which should say what is and not help along. And a `TokenError::Other`
 /// with the sentence in it could not tell "signed out" from "not reachable".
 pub fn reachability(c: &Connection, timeout: Duration) -> Reachability {
-    let token = match mcp::access_token_typisiert(c) {
+    let token = match mcp::access_token_typed(c) {
         Ok(t) => t,
         Err(mcp::TokenError::Rejected(m)) => return Reachability::SignedOut(m),
         Err(mcp::TokenError::Other(m)) => return Reachability::Unreachable(m),

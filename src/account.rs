@@ -334,7 +334,7 @@ impl InstanceAccount {
 /// Returns the variables the engine needs on the next turn. So the switch
 /// takes effect **from the next turn**, not retroactively: a running
 /// conversation belongs to the account it started with.
-pub fn wechseln(name: &str) -> Result<BTreeMap<String, String>, String> {
+pub fn switch_to(name: &str) -> Result<BTreeMap<String, String>, String> {
     let out = Command::new("imkr")
         .args(["account", "env", name])
         .output()

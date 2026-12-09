@@ -321,7 +321,7 @@ pub fn run_loop(
         }
 
         // No call came in the proper shape, but one is in the text: pick it up
-        // instead of throwing the turn away. See `griff_aus_text`: the fault
+        // instead of throwing the turn away. See `tool_call_from_text`: the fault
         // is in the transport, not in the model.
         if answer.tool_calls.is_empty() {
             if let Some(text) = answer.text.as_deref() {
@@ -742,7 +742,7 @@ fn register_provider(args: &[String]) -> Result<(), String> {
 fn set_default(name: &str) -> Result<(), String> {
     let mut store = provider::load()?;
 
-    if store.finden(name).is_none() {
+    if store.find(name).is_none() {
         return Err(format!("Provider '{name}' is not registered."));
     }
 
@@ -858,7 +858,7 @@ fn run(args: &[String]) -> Result<(), String> {
         }
     };
 
-    // The same variable the TUI sets: the guard in `rechner.rs` keeps
+    // The same variable the TUI sets: the guard in `computer.rs` keeps
     // deciding, not the loop.
     if rights == Authority::Control {
         std::env::set_var("AI_BRAIN_RECHNER_RECHTE", "steuernd");

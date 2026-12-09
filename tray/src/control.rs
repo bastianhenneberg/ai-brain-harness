@@ -241,7 +241,7 @@ pub fn take_error() -> Option<String> {
 /// Put an error from outside into the same slot.
 ///
 /// Used by the left click when our own menu window does not open: the click
-/// runs in the D-Bus thread, where nobody holds `&mut Kern`, and a click that
+/// runs in the D-Bus thread, where nobody holds `&mut Control`, and a click that
 /// silently does nothing is exactly the complaint this started with. This way
 /// the reason shows in the menu at the next tick, in the bar's menu, which
 /// still works in that case.
@@ -269,7 +269,7 @@ mod tests {
 
     /// Where "Open AI Brain" takes its address from, and when not.
     ///
-    /// The three layers from `ansicht.rs` apply here too: "I don't know" is
+    /// The three layers from `view.rs` apply here too: "I don't know" is
     /// not "not connected", and neither is "address known". An item that
     /// opens some URL out of ignorance would be worse than a greyed-out one.
     #[test]
@@ -414,7 +414,7 @@ mod tests {
     ///
     /// Switch off, process still running: the click on the icon switches on
     /// here, just like the checkbox. Clean-up goes through its own menu item
-    /// (`aufraeumen_noetig`), not through the icon click: there is only one
+    /// (`needs_cleanup`), not through the icon click: there is only one
     /// click, and it cannot mean both.
     #[test]
     fn in_the_fault_case_the_click_switches_on_and_does_not_clean_up() {

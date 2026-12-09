@@ -13,7 +13,7 @@
 //!
 //! ## The rule: look, then act, then report
 //!
-//! The same as in `einrichten`: no line of the summary claims anything that
+//! The same as in `setup`: no line of the summary claims anything that
 //! was not looked at. Here that means three steps:
 //!
 //! 1. **Is one running at all?** By process name, not by a marker file: the

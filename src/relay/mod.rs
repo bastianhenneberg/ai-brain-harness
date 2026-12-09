@@ -19,7 +19,7 @@
 //! file with an expiry (`leitung.json`, `{"bis": <unix>}`); if it is missing,
 //! unreadable, expired, or its expiry lies further ahead than the maximum
 //! duration, it counts as OFF. The same stance as for permissions in
-//! `rechner.rs`: what is not explicitly allowed is not allowed.
+//! `computer.rs`: what is not explicitly allowed is not allowed.
 //!
 //! The relay checks the switch continuously (every read tick, 100 ms) and
 //! hangs up **by itself** when it drops. An expiry enforced only by the other

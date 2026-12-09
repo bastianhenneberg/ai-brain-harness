@@ -49,7 +49,7 @@ impl LiveDisplay {
         })
     }
 
-    /// Start the painting thread. Ends once `beenden` was called.
+    /// Start the painting thread. Ends once `end` was called.
     pub fn spawn_painter(display: &Arc<Self>) -> std::thread::JoinHandle<()> {
         let a = Arc::clone(display);
         let mut step = 0usize;

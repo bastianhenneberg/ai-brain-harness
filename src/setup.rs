@@ -621,7 +621,7 @@ fn ask(text: &str, ask_user: bool) -> bool {
 /// reaches the summary. Otherwise the hint would be missing in exactly the
 /// case it is meant for — the one someone sees over ssh.
 ///
-/// The advice itself lives with the state, not here: `neustart` knows which
+/// The advice itself lives with the state, not here: `restart` knows which
 /// sentence belongs to which outcome.
 fn advise(b: &Report) {
     for (what, state) in &b.refreshed {

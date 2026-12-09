@@ -200,7 +200,7 @@ impl Default for Style {
     /// Deliberately not black on white: the tray lives in a bar, and bars are
     /// dark in the vast majority of cases. A light window on a dark screen
     /// is the worse mistake — the same point as with the icon ("dark on
-    /// dark", see `symbol.rs`).
+    /// dark", see `icon.rs`).
     ///
     /// The sizes are Omarchy's numbers at `base-size = 12` and
     /// `scale = 1.0`, i.e. what `space(px)` gives there without a theme.

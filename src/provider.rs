@@ -665,14 +665,14 @@ pub struct ProviderStore {
 }
 
 impl ProviderStore {
-    pub fn finden(&self, name: &str) -> Option<&Provider> {
+    pub fn find(&self, name: &str) -> Option<&Provider> {
         self.provider.iter().find(|a| a.name == name)
     }
 
     /// The provider for this run: the named one or the default.
     pub fn choose(&self, wanted: Option<&str>) -> Result<&Provider, String> {
         if let Some(name) = wanted {
-            self.finden(name).ok_or_else(|| {
+            self.find(name).ok_or_else(|| {
                 format!(
                     "Provider '{name}' is not registered. Registered: {}",
                     self.names()
@@ -684,7 +684,7 @@ impl ProviderStore {
                     .to_string()
             })?;
 
-            self.finden(default).ok_or_else(|| {
+            self.find(default).ok_or_else(|| {
                 format!(
                     "The default provider '{default}' is not registered. Registered: {}",
                     self.names()

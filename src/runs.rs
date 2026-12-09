@@ -21,7 +21,7 @@
 //! **How a vanished run is recognised: by its heartbeat, not by its
 //! process.** Asking `kill -0` needs either another dependency or `/proc`,
 //! which macOS does not have. Instead the supervisor stamps
-//! `zuletzt_gesehen`; if the stamp stops moving, it is gone. That also covers
+//! `last_seen`; if the stamp stops moving, it is gone. That also covers
 //! the case a process query misses: the process lives but does nothing
 //! anymore.
 
@@ -52,7 +52,7 @@ pub enum RunState {
     /// Done, without error.
     #[serde(rename = "fertig")]
     Done,
-    /// Cancelled, crashed or vanished. `grund` says which.
+    /// Cancelled, crashed or vanished. `reason` says which.
     #[serde(rename = "fehler")]
     Failed,
 }

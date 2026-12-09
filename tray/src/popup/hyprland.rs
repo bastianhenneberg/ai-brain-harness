@@ -3,9 +3,9 @@
 //! Four answers, all over the same socket, all **optional** — if one is
 //! missing, the caller falls back to a default:
 //!
-//! | [`zeigerstelle`] | where the pointer is, output-local |
-//! | [`rundung`] | `decoration:rounding` — Omarchy's `Style.cornerRadius` |
-//! | [`aussenluft`] | `general:gaps_out` halved — Omarchy's `Style.gapsOut` |
+//! | [`pointer_spot`] | where the pointer is, output-local |
+//! | [`rounding`] | `decoration:rounding` — Omarchy's `Style.cornerRadius` |
+//! | [`gaps_out`] | `general:gaps_out` halved — Omarchy's `Style.gapsOut` |
 //! | the bar | the layer surface whose icon was clicked ([`Spot::bar`]) |
 //!
 //! The last three make the menu look like Omarchy's own flyouts and hang in
@@ -133,7 +133,7 @@ pub fn gaps_out() -> Option<f32> {
     parse_gaps_out(&query("j/getoption general:gaps_out")?)
 }
 
-/// The calculation of [`aussenluft`], separate for testing.
+/// The calculation of [`gaps_out`], separate for testing.
 fn parse_gaps_out(json: &str) -> Option<f32> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
 
@@ -174,9 +174,9 @@ fn narrow(value: f64) -> f32 {
 
 /// The layer surface on `output` that contains `(x, y)` — the bar whose
 /// icon was just clicked. `(x, y)` and the result are **global** logical;
-/// [`zeigerstelle`] converts.
+/// [`pointer_spot`] converts.
 ///
-/// Separate from [`zeigerstelle`] so the search can be tested without a
+/// Separate from [`pointer_spot`] so the search can be tested without a
 /// compositor — it is the part that can be wrong.
 ///
 /// ## Why "contains the click" and not the name
@@ -288,14 +288,14 @@ fn find_layer(
 
 /// The namespace all our own surfaces start with.
 ///
-/// Lives here and not in `flaeche` so this module does not depend on it; the
-/// two constants there (`NAMENSRAUM_KASTEN`, `NAMENSRAUM_FAENGER`) both start
-/// with it, and a test in `flaeche` pins that down.
+/// Lives here and not in `surface` so this module does not depend on it; the
+/// two constants there (`NAMESPACE_PANEL`, `NAMESPACE_CATCHER`) both start
+/// with it, and a test in `surface` pins that down.
 pub const OWN_NAMESPACE: &str = "ai-brain-tray-menue";
 
 /// Is this surface thin enough to be a bar?
 ///
-/// The reasoning is at [`flaeche_finden`]. Here only the number: at most half
+/// The reasoning is at [`find_layer`]. Here only the number: at most half
 /// the output in **one** of the two directions. Without a known output size
 /// we don't guess but accept — then the level order is the best we have.
 fn is_bar(f: &LayerArea, output_width: f64, output_height: f64) -> bool {
@@ -524,7 +524,7 @@ mod tests {
             })
         );
 
-        // The second screen's bar comes in GLOBAL units — `zeigerstelle`
+        // The second screen's bar comes in GLOBAL units — `pointer_spot`
         // converts, not this function.
         assert_eq!(
             search("HEADLESS-1", 3500.0, 10.0),

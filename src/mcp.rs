@@ -246,14 +246,14 @@ impl std::fmt::Display for TokenError {
 /// on one machine: 600 to 760 an hour, because several pollers ran. Every
 /// mint costs the instance almost half a second.
 pub fn access_token(connection: &Connection) -> Result<String, String> {
-    access_token_typisiert(connection).map_err(|e| e.message().to_string())
+    access_token_typed(connection).map_err(|e| e.message().to_string())
 }
 
 /// The same, with the reason as a type instead of a sentence.
 ///
 /// For callers that must tell "signed out" from "unreachable" — `status`
 /// does.
-pub fn access_token_typisiert(connection: &Connection) -> Result<String, TokenError> {
+pub fn access_token_typed(connection: &Connection) -> Result<String, TokenError> {
     if let Some(token) = stored_token() {
         return Ok(token);
     }

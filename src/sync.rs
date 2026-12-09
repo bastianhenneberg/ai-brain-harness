@@ -16,7 +16,7 @@
 //!   adds" holds for files — not here.
 //! * MCP servers (type `mcp`) are commands too. They are only registered when
 //!   this machine chose them **one by one** — never through "all". The rules
-//!   for that live in `mcp_eintraege`.
+//!   for that live in `mcp_entries`.
 //!
 //! ## How changes are detected
 //!
@@ -526,7 +526,7 @@ fn plan_mcp(
         Some(crate::select::Selection::empty())
     };
 
-    let browser = mcp_entries::browser_finden();
+    let browser = mcp_entries::find_browser();
     let claude_configs = mcp_entries::claude_configs(
         &crate::config::home_dir()?,
         std::env::var_os("CLAUDE_CONFIG_DIR")

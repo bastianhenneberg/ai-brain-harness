@@ -8,8 +8,8 @@
 //! along with `muda`: one crate for two platforms.
 //!
 //! What is NOT repeated here: which line is shown, which colour applies, what
-//! a click means, how the harness is found. That lives in `ansicht`,
-//! `symbol`, `kern` and `harness` and is shared with Linux. This module only
+//! a click means, how the harness is found. That lives in `view`,
+//! `icon`, `control` and `harness` and is shared with Linux. This module only
 //! binds.
 //!
 //! ## The event loop

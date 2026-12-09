@@ -15,7 +15,7 @@
 //!
 //! **Rights: deliberately not widened by default.** Elevated rights
 //! (`--permission-mode` and friends) are only set behind the directory grant
-//! (`freigabe.rs`) — a lock built after the thing it is meant to secure has
+//! (`grant.rs`) — a lock built after the thing it is meant to secure has
 //! never existed. Without a grant a run uses the defaults of the tool.
 
 use std::fmt::Write as _;

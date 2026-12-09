@@ -112,7 +112,7 @@ impl Layout {
     /// `surface_width` × `surface_height` — **both logical**.
     ///
     /// `font` must be loaded in device pixels (i.e. with
-    /// `style.schriftgrad * scale`); here it is only measured.
+    /// `style.font_size * scale`); here it is only measured.
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_precision_loss,
@@ -337,7 +337,7 @@ impl Layout {
     /// Used to tell apart two clicks that are both "no hit" and mean opposite
     /// things: on the border (menu stays open) and beside it (menu closes).
     /// That the question reaches the box at all is due to Hyprland's pointer
-    /// redirection — see the header of `flaeche`.
+    /// redirection — see the header of `surface`.
     #[expect(
         clippy::cast_possible_truncation,
         reason = "pointer positions within one output, far below 2^23"
@@ -418,7 +418,7 @@ impl Layout {
 
     /// Paints the menu into `buffer` (ARGB8888, premultiplied).
     ///
-    /// `buffer` is exactly `kasten.breite × kasten.hoehe` large, and all
+    /// `buffer` is exactly `rect.width × rect.height` large, and all
     /// coordinates in it are box-local — the surface that catches the click
     /// beside it is a **different** one and stays empty.
     #[expect(

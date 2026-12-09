@@ -305,7 +305,7 @@ pub fn for_chat_screen(name: &str, args: &serde_json::Value) -> Result<String, S
     for_console_with(name, args, Authority::from_env())
 }
 
-/// `fuer_maske` with explicit rights — so the gate can be tested without the
+/// `for_chat_screen` with explicit rights — so the gate can be tested without the
 /// environment.
 fn for_console_with(
     name: &str,
@@ -327,7 +327,7 @@ fn for_console_with(
 
 /// Run a command from a routine.
 ///
-/// **Why this does NOT go through `fuer_maske`.** The rights gate there
+/// **Why this does NOT go through `for_chat_screen`.** The rights gate there
 /// belongs to the CONVERSATION: it decides whether a model may touch anything
 /// in this run. A routine has nothing to do with that — its authority comes
 /// from how it was created: a named person created it, with a reason, visible
@@ -335,7 +335,7 @@ fn for_console_with(
 /// `geraetAufloesen`). Running the command is not a decision of its own but
 /// carrying out a documented instruction.
 ///
-/// Going through `fuer_maske` failed: the fetcher set no environment
+/// Going through `for_chat_screen` failed: the fetcher set no environment
 /// variable, so `ReadOnly` applied and every routine reported "read only".
 /// Setting the variable would have been worse: the path would then look like
 /// a conversation with more rights, although it is something else.

@@ -9,7 +9,7 @@
 //! **The answer is passed through, not rebuilt.** Address, port, services
 //! and the `docker ps` check are written by `devstack-tool` on the instance;
 //! here they are only printed. A second place that describes the same answer
-//! is a second place that can drift from it (same pattern as `aufgaben`).
+//! is a second place that can drift from it (same pattern as `tasks`).
 //!
 //! The stack always runs on the INSTANCE's machine, not on this one. That is
 //! the point, not a flaw: Docker, address and reverse proxy live there, and

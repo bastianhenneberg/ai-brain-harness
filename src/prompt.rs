@@ -6,7 +6,7 @@
 //! that follows looks like an instance outage when someone only waited for a "y".
 //!
 //! That is why the check lives here and not at every call site: whoever wants
-//! to ask cannot get past [`darf_fragen`].
+//! to ask cannot get past [`may_ask`].
 
 use std::io::{IsTerminal, Write};
 

@@ -223,9 +223,9 @@ pub fn view(knowledge: &Knowledge, now: i64) -> View {
     // ## And why `bis` alone is not enough
     //
     // An AUTOMATIC relay has no remaining time — it has a condition.
-    // `status.bis` is then `null`, which used to mean "off". The bar would
+    // `status.until` is then `null`, which used to mean "off". The bar would
     // have said "off" while AI Brain was reading along: the old mix-up
-    // again, only more dangerous. So `status.an` decides, and `grund` says
+    // again, only more dangerous. So `status.on` decides, and `grund` says
     // why.
     let relay = match (status.on, on_until, status.reason.as_deref()) {
         (true, Some(until), _) => {

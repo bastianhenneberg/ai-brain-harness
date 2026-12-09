@@ -22,8 +22,8 @@
 //! | macOS | `NSStatusItem` | `tray-icon` + `winit` |
 //! | Windows | `Shell_NotifyIcon` | `tray-icon` + `winit` |
 //!
-//! What is shown (`ansicht`), what a click does (`kern`), what the icon looks
-//! like (`symbol`) and how the harness is found (`harness`) is the same for
+//! What is shown (`view`), what a click does (`control`), what the icon looks
+//! like (`icon`) and how the harness is found (`harness`) is the same for
 //! all three and free of platform code, so it is testable everywhere. Only
 //! attaching to the bar is per platform.
 //!

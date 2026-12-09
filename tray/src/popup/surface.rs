@@ -46,9 +46,9 @@
 //!
 //! ## What this module does NOT do
 //!
-//! It does not compute what the menu looks like (`malen`), it does not know
-//! the colours (`farben`), it does not know what a menu item means (`menue`,
-//! `kern`). It binds to Wayland — and only that.
+//! It does not compute what the menu looks like (`paint`), it does not know
+//! the colours (`colors`), it does not know what a menu item means (`menu`,
+//! `control`). It binds to Wayland — and only that.
 
 use std::fs::File;
 use std::io::Result as IoResult;
@@ -430,7 +430,7 @@ pub fn is_supported() -> bool {
     queue.roundtrip(&mut probe).is_ok() && probe.found
 }
 
-/// The minimal state for [`moeglich`] — only the one question, and no object
+/// The minimal state for [`is_supported`] — only the one question, and no object
 /// that could send events afterwards.
 struct Probe {
     found: bool,
@@ -832,7 +832,7 @@ impl State {
                 }
             }
             Role::Panel => {
-                // If the pointer is outside (Hyprland's redirection), `treffer`
+                // If the pointer is outside (Hyprland's redirection), `hit`
                 // returns `None` by itself — the highlight goes away, and
                 // rightly so: there is no item under the pointer.
                 let hit = self

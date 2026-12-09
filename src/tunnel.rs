@@ -1131,7 +1131,7 @@ fn target_from(
 /// the mask; an ordinary Claude Code session on this machine sees only the
 /// `ai-brain` server. Whoever wants to say "open the tunnel" without knowing
 /// which shell they sit in has to find the tool there. And the guard from
-/// `rechner.rs` does not fit here: it separates reading from changing, but
+/// `computer.rs` does not fit here: it separates reading from changing, but
 /// opening your own browser on your own machine is no privilege escalation —
 /// it is exactly what the human is asking for.
 pub fn tools() -> Vec<serde_json::Value> {

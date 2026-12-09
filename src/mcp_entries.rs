@@ -175,7 +175,7 @@ fn find_content(bundle: &serde_json::Value) -> Option<&serde_json::Value> {
 /// Same order as the chezmoi script this function comes from: Chromium
 /// first, then Chrome. On macOS and Windows browsers are not on the PATH —
 /// only the usual install locations help there.
-pub fn browser_finden() -> Option<PathBuf> {
+pub fn find_browser() -> Option<PathBuf> {
     find_browser_in(std::env::var_os("PATH"), &fixed_browser_locations())
 }
 

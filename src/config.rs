@@ -265,7 +265,7 @@ pub fn disconnect() -> Result<(), String> {
 /// If we followed it, we would write the MCP entry into an account directory,
 /// and `imkr account sync` replaces the whole `mcpServers` structure there
 /// with the one from `~/.claude.json`. The entry would be gone at the next
-/// sync, silently. Full reasoning at {@link `imkr_konten_versorgen`}.
+/// sync, silently. Full reasoning at {@link `provision_imkr_accounts`}.
 ///
 /// **"Fixing" this later introduces exactly that bug.** The way to the
 /// accounts goes through imkr, not through this function.
@@ -382,7 +382,7 @@ pub fn write_claude_config_with_report() -> Result<(PathBuf, Vec<String>), Strin
     Ok((path, removed))
 }
 
-/// Like {@link `write_claude_config_mit_bericht`}, without the report.
+/// Like {@link `write_claude_config_with_report`}, without the report.
 pub fn write_claude_config() -> Result<PathBuf, String> {
     write_claude_config_with_report().map(|(path, _)| path)
 }

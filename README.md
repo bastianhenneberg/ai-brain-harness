@@ -1187,7 +1187,7 @@ It reads `<theme>/shell.toml` **first**, **then**
 calculation depends on it (`space(px) = round(px × scale × base-size/12)`).
 
 Three things that surprise when rebuilding it, explained in
-`tray/src/popup/farben.rs`:
+`tray/src/popup/colors.rs`:
 
 - The border is **not** `popups.border` (often an opaque blue in the theme).
   The tray menu explicitly overrides it with the foreground at 0.45.

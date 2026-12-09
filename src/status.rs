@@ -70,7 +70,7 @@ pub fn show(args: &[String]) -> Result<(), String> {
 ///
 /// **They are words, not sentences.** A display compares them; a sentence
 /// would be a text pattern there that breaks with every rewording. The
-/// sentence sits next to it in `meldung`.
+/// sentence sits next to it in `notice`.
 fn reason_word(e: &Reachability) -> &'static str {
     match e {
         Reachability::Yes => "ok",

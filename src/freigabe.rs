@@ -53,12 +53,12 @@ fn speichern(freigaben: &Freigaben) -> Result<(), String> {
 
     if let Some(ordner) = p.parent() {
         std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", ordner.display()))?;
+            .map_err(|e| format!("Cannot create {}: {e}", ordner.display()))?;
     }
 
     let json = serde_json::to_string_pretty(freigaben).map_err(|e| format!("{e}"))?;
 
-    std::fs::write(&p, json).map_err(|e| format!("{} lässt sich nicht schreiben: {e}", p.display()))
+    std::fs::write(&p, json).map_err(|e| format!("Cannot write {}: {e}", p.display()))
 }
 
 /// Löst einen Pfad auf, soweit er existiert.
@@ -76,7 +76,7 @@ pub fn aufloesen(roh: &str) -> Result<PathBuf, String> {
     };
 
     std::fs::canonicalize(&erweitert)
-        .map_err(|e| format!("{} lässt sich nicht auflösen: {e}", erweitert.display()))
+        .map_err(|e| format!("Cannot resolve {}: {e}", erweitert.display()))
 }
 
 /// Liegt `verzeichnis` in einem freigegebenen Baum?
@@ -103,7 +103,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
         Some("add") | Some("dazu") => hinzufuegen(&args[1..]),
         Some("rm") | Some("weg") => entfernen(&args[1..]),
         Some(sonst) => Err(format!(
-            "Unbekannt: `{sonst}`. Möglich: `freigabe`, `freigabe add <pfad>`, `freigabe rm <pfad>`."
+            "Unknown: `{sonst}`. Possible: `grant`, `grant add <path>`, `grant rm <path>`."
         )),
     }
 }
@@ -112,18 +112,18 @@ fn zeigen() {
     let freigaben = laden();
 
     if freigaben.verzeichnisse.is_empty() {
-        println!("Keine Verzeichnisse freigegeben.");
+        println!("No directories granted.");
         println!();
-        println!("Ohne Freigabe laufen Agenten mit den Vorgaben ihres Werkzeugs — sie");
-        println!("fragen, bevor sie etwas tun. `--schreibend` und `--vollzugriff`");
-        println!("brauchen eine Freigabe:");
+        println!("Without a grant, agents run with their tool's defaults — they ask");
+        println!("before they do anything. `--write` and `--full-access` need a");
+        println!("grant:");
         println!();
-        println!("  ai-brain-harness freigabe add ~/Development");
+        println!("  ai-brain-harness grant add ~/Development");
 
         return;
     }
 
-    println!("Freigegeben für `--schreibend` und `--vollzugriff` (mit Unterverzeichnissen):");
+    println!("Granted for `--write` and `--full-access` (with subdirectories):");
     println!();
 
     for v in &freigaben.verzeichnisse {
@@ -131,24 +131,20 @@ fn zeigen() {
         println!(
             "  {}{}",
             v,
-            if noch_da {
-                ""
-            } else {
-                "   (gibt es nicht mehr)"
-            }
+            if noch_da { "" } else { "   (no longer exists)" }
         );
     }
 }
 
 fn hinzufuegen(args: &[String]) -> Result<(), String> {
     let Some(roh) = args.first() else {
-        return Err("Welches Verzeichnis? `ai-brain-harness freigabe add <pfad>`".to_string());
+        return Err("Which directory? `ai-brain-harness grant add <path>`".to_string());
     };
 
     let pfad = aufloesen(roh)?;
 
     if !pfad.is_dir() {
-        return Err(format!("{} ist kein Verzeichnis.", pfad.display()));
+        return Err(format!("{} is not a directory.", pfad.display()));
     }
 
     // Das Heimatverzeichnis oder die Wurzel freizugeben heisst „alles" —
@@ -158,9 +154,9 @@ fn hinzufuegen(args: &[String]) -> Result<(), String> {
 
     if heikel && !args.iter().any(|a| a == "--trotzdem") {
         return Err(format!(
-            "{} freizugeben heisst: alles, auch ~/.ssh und die Zugangsdaten dieser CLI.\n\
-             Gib ein Projektverzeichnis frei statt den ganzen Baum. Wenn du es \
-             wirklich willst:  ai-brain-harness freigabe add {} --trotzdem",
+            "Granting {} means: everything, including ~/.ssh and this CLI's credentials.\n\
+             Grant a project directory instead of the whole tree. If you \
+             really want it:  ai-brain-harness grant add {} --anyway",
             pfad.display(),
             roh
         ));
@@ -170,7 +166,7 @@ fn hinzufuegen(args: &[String]) -> Result<(), String> {
     let als_text = pfad.display().to_string();
 
     if freigaben.verzeichnisse.contains(&als_text) {
-        println!("{als_text} war schon freigegeben.");
+        println!("{als_text} was granted already.");
 
         return Ok(());
     }
@@ -179,7 +175,7 @@ fn hinzufuegen(args: &[String]) -> Result<(), String> {
     // Eintrag nichts — und zwei Einträge für dieselbe Sache driften
     // auseinander, sobald einer entfernt wird.
     if ist_frei_in(&pfad, &freigaben.verzeichnisse) {
-        println!("{als_text} liegt schon in einer Freigabe — kein zweiter Eintrag nötig.");
+        println!("{als_text} is inside a grant already — no second entry needed.");
 
         return Ok(());
     }
@@ -188,11 +184,11 @@ fn hinzufuegen(args: &[String]) -> Result<(), String> {
     freigaben.verzeichnisse.sort();
     speichern(&freigaben)?;
 
-    println!("Freigegeben: {als_text}");
+    println!("Granted: {als_text}");
 
     if heikel {
         println!();
-        println!("⚠  Das ist der ganze Baum. `ai-brain-harness freigabe rm` nimmt es zurück.");
+        println!("⚠  That is the whole tree. `ai-brain-harness grant rm` takes it back.");
     }
 
     Ok(())
@@ -200,7 +196,7 @@ fn hinzufuegen(args: &[String]) -> Result<(), String> {
 
 fn entfernen(args: &[String]) -> Result<(), String> {
     let Some(roh) = args.first() else {
-        return Err("Welches Verzeichnis? `ai-brain-harness freigabe rm <pfad>`".to_string());
+        return Err("Which directory? `ai-brain-harness grant rm <path>`".to_string());
     };
 
     let mut freigaben = laden();
@@ -216,12 +212,12 @@ fn entfernen(args: &[String]) -> Result<(), String> {
 
     if freigaben.verzeichnisse.len() == vorher {
         return Err(format!(
-            "{gesucht} war nicht freigegeben. Liste: ai-brain-harness freigabe"
+            "{gesucht} was not granted. List: ai-brain-harness grant"
         ));
     }
 
     speichern(&freigaben)?;
-    println!("Freigabe entfernt: {gesucht}");
+    println!("Grant removed: {gesucht}");
 
     Ok(())
 }
@@ -265,7 +261,7 @@ mod tests {
             assert_eq!(
                 aufgeloest,
                 PathBuf::from("/etc"),
-                "`..` muss aufgelöst werden, sonst ist die Freigabe eine Schreibweise"
+                "`..` must be resolved, otherwise the grant is just a spelling"
             );
             assert!(!ist_frei_in(&aufgeloest, &[tief.display().to_string()]));
         }

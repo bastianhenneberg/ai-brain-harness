@@ -25,7 +25,7 @@ pub fn aktuelles(umgebung: &BTreeMap<String, String>) -> String {
         .or_else(|| std::env::var("CLAUDE_CONFIG_DIR").ok());
 
     let Some(pfad) = pfad else {
-        return "Standard".to_string();
+        return "default".to_string();
     };
 
     // `…/accounts/claude/alice` → `claude:alice`
@@ -35,7 +35,7 @@ pub fn aktuelles(umgebung: &BTreeMap<String, String>) -> String {
         [name, werkzeug] if pfad.contains("/accounts/") => format!("{werkzeug}:{name}"),
         // `.claude` ist der Standardordner, kein Kontoname. „Konto .claude"
         // liest sich wie ein Versehen.
-        [name, ..] if *name == ".claude" => "Standard".to_string(),
+        [name, ..] if *name == ".claude" => "default".to_string(),
         [name, ..] => (*name).to_string(),
         _ => pfad,
     }
@@ -129,15 +129,16 @@ pub fn anmeldehinweis(umgebung: &BTreeMap<String, String>) -> String {
     // und die landet auf dem Bildschirm. Beim ersten Echttest standen neun
     // Leerzeichen vor jeder Folgezeile.
     [
-        "Dieser Rechner ist nicht am Modellanbieter angemeldet.".to_string(),
-        format!("In {ordner} liegt keine `.credentials.json`, und es ist"),
-        "kein Token in der Umgebung gesetzt.".to_string(),
+        "This machine is not logged in to the model provider.".to_string(),
+        format!("There is no `.credentials.json` in {ordner}, and no"),
+        "token is set in the environment.".to_string(),
         String::new(),
-        "Anmelden:       claude login         (öffnet den Browser)".to_string(),
-        "Ohne Browser:   claude setup-token   (langlebiges Token, braucht ein Abo)".to_string(),
+        "Log in:           claude login         (opens the browser)".to_string(),
+        "Without browser:  claude setup-token   (long-lived token, needs a subscription)"
+            .to_string(),
         String::new(),
-        "Ohne Anmeldung laufen weiterhin: /aufgaben, /auftraege, /daueraufgaben,".to_string(),
-        "/dienste, /rechner, /erinnerungen. Es fehlt nur das Gespräch.".to_string(),
+        "Without a login these still work: /aufgaben, /auftraege, /daueraufgaben,".to_string(),
+        "/dienste, /rechner, /erinnerungen. Only the conversation is missing.".to_string(),
     ]
     .join("\n")
 }
@@ -159,9 +160,9 @@ impl Quelle {
     pub fn lesbar(self) -> &'static str {
         match self {
             Quelle::Imkr => "imkr",
-            Quelle::Rechner => "dieser Rechner",
+            Quelle::Rechner => "this machine",
             Quelle::AiBrain => "AI Brain",
-            Quelle::Keine => "keine Anmeldung",
+            Quelle::Keine => "no login",
         }
     }
 }
@@ -241,11 +242,11 @@ pub fn token_aus_ai_brain(label: Option<&str>) -> Result<(String, String, String
     )?;
 
     let antwort: TokenAntwort = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf get-model-account-token-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Reply to get-model-account-token-tool is unreadable: {e}"))?;
 
     if antwort.token.trim().is_empty() {
         return Err(format!(
-            "AI Brain liefert für '{}' ein leeres Token.",
+            "AI Brain returns an empty token for '{}'.",
             antwort.label
         ));
     }
@@ -273,7 +274,7 @@ pub fn aus_ai_brain() -> Result<Vec<InstanzKonto>, String> {
     )?;
 
     let antwort: InstanzAntwort = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf list-model-accounts-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Reply to list-model-accounts-tool is unreadable: {e}"))?;
 
     Ok(antwort.konten)
 }
@@ -304,7 +305,7 @@ impl InstanzKonto {
         let mut z = format!("  {:<28} {}", self.label, self.art);
 
         if !self.aktiv {
-            z.push_str("  abgeschaltet");
+            z.push_str("  disabled");
         } else if let Some(zustand) = &self.zustand {
             z.push_str(&format!("  {zustand}"));
         }
@@ -337,7 +338,7 @@ pub fn wechseln(name: &str) -> Result<BTreeMap<String, String>, String> {
     let aus = Command::new("imkr")
         .args(["account", "env", name])
         .output()
-        .map_err(|e| format!("imkr liess sich nicht rufen: {e}"))?;
+        .map_err(|e| format!("imkr could not be called: {e}"))?;
 
     let text = String::from_utf8_lossy(&aus.stdout).to_string();
     let fehler = String::from_utf8_lossy(&aus.stderr).trim().to_string();
@@ -347,7 +348,7 @@ pub fn wechseln(name: &str) -> Result<BTreeMap<String, String>, String> {
         // ich hier erfinden könnte („both agents have an account alice:
         // say claude:alice or codex:alice").
         return Err(if fehler.is_empty() {
-            format!("imkr kennt kein Konto '{name}'.")
+            format!("imkr knows no account '{name}'.")
         } else {
             fehler
         });
@@ -357,7 +358,7 @@ pub fn wechseln(name: &str) -> Result<BTreeMap<String, String>, String> {
 
     if umgebung.is_empty() {
         return Err(format!(
-            "imkr nennt für '{name}' keine Umgebung — ohne die ändert ein Wechsel nichts."
+            "imkr gives no environment for '{name}' — without one a switch changes nothing."
         ));
     }
 
@@ -407,7 +408,7 @@ pub fn modell(umgebung: &BTreeMap<String, String>) -> String {
         .cloned()
         .or_else(|| std::env::var("ANTHROPIC_MODEL").ok())
         .filter(|m| !m.is_empty())
-        .unwrap_or_else(|| "Vorgabe des Werkzeugs".to_string())
+        .unwrap_or_else(|| "tool default".to_string())
 }
 
 /// Die Gegenstelle, falls eine fremde eingestellt ist.
@@ -478,7 +479,7 @@ mod tests {
 
         let z = k[0].zeile();
 
-        assert!(z.contains("abgeschaltet"), "{z}");
+        assert!(z.contains("disabled"), "{z}");
         // Der Zustand „ok" darf daneben nicht stehen — abgeschaltet und ok
         // zugleich liest sich wie „laeuft".
         assert!(!z.contains("ok"), "{z}");
@@ -695,7 +696,7 @@ mod tests {
         // „Konto .claude" liest sich wie ein Versehen.
         let u = mit(&[("CLAUDE_CONFIG_DIR", "/home/x/.claude")]);
 
-        assert_eq!(aktuelles(&u), "Standard");
+        assert_eq!(aktuelles(&u), "default");
     }
 
     #[test]
@@ -742,7 +743,7 @@ mod tests {
         // Ein falscher Modellname im Schirm ist schlimmer als keiner.
         let m = modell(&leer());
 
-        assert!(m.contains("Vorgabe") || !m.is_empty());
+        assert!(m.contains("default") || !m.is_empty());
     }
 
     #[test]

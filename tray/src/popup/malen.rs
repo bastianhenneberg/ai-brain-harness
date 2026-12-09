@@ -831,28 +831,28 @@ mod tests {
 
     fn eintraege() -> Vec<Eintrag> {
         vec![
-            Eintrag::Zeile("Verbunden mit AI Brain".into()),
-            Eintrag::Zeile("Leitung aus".into()),
+            Eintrag::Zeile("Connected to AI Brain".into()),
+            Eintrag::Zeile("Relay off".into()),
             Eintrag::Trenner,
             Eintrag::Haken {
-                text: "Live-Leitung".into(),
+                text: "Live relay".into(),
                 gesetzt: false,
                 aktiv: true,
                 aktion: Aktion::Umschalten,
             },
             Eintrag::Punkt {
-                text: "… ab jetzt 30 min".into(),
+                text: "… from now for 30 min".into(),
                 aktiv: true,
                 aktion: Aktion::An("30m".into()),
             },
             Eintrag::Trenner,
             Eintrag::Punkt {
-                text: "AI Brain öffnen".into(),
+                text: "Open AI Brain".into(),
                 aktiv: false,
                 aktion: Aktion::Brain,
             },
             Eintrag::Punkt {
-                text: "Tray beenden".into(),
+                text: "Quit tray".into(),
                 aktiv: true,
                 aktion: Aktion::Beenden,
             },
@@ -1086,13 +1086,13 @@ mod tests {
 
         let kurz = vec![
             Eintrag::Punkt {
-                text: "Beenden".into(),
+                text: "Quit".into(),
                 aktiv: true,
                 aktion: Aktion::Beenden,
             },
             Eintrag::Trenner,
             Eintrag::Punkt {
-                text: "Mehr".into(),
+                text: "More".into(),
                 aktiv: true,
                 aktion: Aktion::Brain,
             },
@@ -1107,7 +1107,7 @@ mod tests {
         );
 
         let lang = vec![Eintrag::Punkt {
-            text: "Leitung aufräumen (Prozess läuft ohne Schalter)".into(),
+            text: "Clean up relay (process runs without switch)".into(),
             aktiv: true,
             aktion: Aktion::Aus,
         }];
@@ -1452,10 +1452,10 @@ mod tests {
             };
 
             let liste = vec![
-                Eintrag::Zeile("Verbunden mit AI Brain (laptop)".into()),
-                Eintrag::Zeile("Leitung aus".into()),
+                Eintrag::Zeile("Connected to AI Brain (laptop)".into()),
+                Eintrag::Zeile("Relay off".into()),
                 Eintrag::Punkt {
-                    text: "Tray beenden".into(),
+                    text: "Quit tray".into(),
                     aktiv: true,
                     aktion: Aktion::Beenden,
                 },
@@ -1482,7 +1482,7 @@ mod tests {
             return;
         };
 
-        let lang = "Fehler: ".to_string() + &"sehr lange Begruendung ".repeat(30);
+        let lang = "Error: ".to_string() + &"very long reason ".repeat(30);
         let liste = vec![Eintrag::Zeile(lang.clone())];
 
         let a = aufbau(&liste, &mut s, 1.0, (400.0, 20.0), (1920, 1080));
@@ -1498,7 +1498,7 @@ mod tests {
 
         assert!(s.breite(&gekuerzt) <= platz, "passt nicht in {platz}");
         assert!(gekuerzt.ends_with('…'));
-        assert!(gekuerzt.starts_with("Fehler: "));
+        assert!(gekuerzt.starts_with("Error: "));
     }
 
     /// Ein gesetztes Häkchen sieht anders aus als ein leeres.
@@ -1516,7 +1516,7 @@ mod tests {
 
         let malen = |gesetzt: bool, s: &mut Schrift| -> (Vec<u32>, Aufbau) {
             let liste = vec![Eintrag::Haken {
-                text: "Live-Leitung".into(),
+                text: "Live relay".into(),
                 gesetzt,
                 aktiv: true,
                 aktion: Aktion::Umschalten,

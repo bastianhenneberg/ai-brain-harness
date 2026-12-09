@@ -77,23 +77,20 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
     }
 
     let liste: Liste = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf list-tasks-bundle-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of list-tasks-bundle-tool: {e}"))?;
 
     if liste.aufgaben.is_empty() {
         match &liste.projekt {
-            Some(p) => println!("Keine offenen Aufgaben in {p}."),
-            None => println!("Keine offenen Aufgaben."),
+            Some(p) => println!("No open tasks in {p}."),
+            None => println!("No open tasks."),
         }
 
         return Ok(());
     }
 
     match &liste.projekt {
-        Some(p) => println!("{} offene Aufgabe(n) in {p}:", liste.aufgaben.len()),
-        None => println!(
-            "{} offene Aufgabe(n), projektuebergreifend:",
-            liste.aufgaben.len()
-        ),
+        Some(p) => println!("{} open task(s) in {p}:", liste.aufgaben.len()),
+        None => println!("{} open task(s), across projects:", liste.aufgaben.len()),
     }
 
     println!();
@@ -110,7 +107,7 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
     }
 
     println!();
-    println!("Anfangen:  ai-brain-harness agent --task <nummer> --imkr");
+    println!("Start:  ai-brain-harness agent --task <number> --imkr");
 
     Ok(())
 }
@@ -136,7 +133,7 @@ mod tests {
             assert_eq!(
                 zeichen(p).chars().count(),
                 2,
-                "Prioritaet {p:?} bricht die Spalte"
+                "priority {p:?} breaks the column"
             );
         }
     }

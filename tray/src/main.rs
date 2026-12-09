@@ -58,38 +58,39 @@ mod fremd;
 use fremd as leiste;
 
 const HILFE: &str = "\
-ai-brain-tray — zeigt Verbindung und Live-Leitung des AI-Brain-Harness in der
-Leiste und schaltet die Leitung.
+ai-brain-tray — shows the connection and the live relay of the AI Brain Harness
+in the bar and switches the relay.
 
-Aufrufe:
-  ai-brain-tray               den Tray starten
-  ai-brain-tray --pruefen     nur pruefen, ob es hier eine Leiste gibt
-  ai-brain-tray --autostart   beim Anmelden starten
+Usage:
+  ai-brain-tray               start the tray
+  ai-brain-tray --pruefen     only check whether there is a bar here
+  ai-brain-tray --autostart   start at login
   ai-brain-tray --kein-autostart
+                              do not start at login any more
 
-Bedienung:
-  Linksklick    schaltet die Live-Leitung an (30 min) oder aus
-  Rechtsklick   oeffnet das Menue
-  Im Menue      Haekchen „Live-Leitung“, Dauern, AI Brain oeffnen, Protokoll
-                oeffnen, Beenden
+Controls:
+  Left click    turns the live relay on (30 min) or off
+  Right click   opens the menu
+  In the menu   checkbox \u{201c}Live relay\u{201d}, durations, open AI Brain, open log,
+                quit
 
-Das Menue zeigt die Leiste. Unter Omarchy (quickshell) schliesst ein zweiter
-Rechtsklick es nicht wieder — ein Klick daneben schon. Das liegt an der
-Leiste: StatusNotifierItem hat keinen Weg, ihr „schliess mein Menue“ zu sagen,
-und quickshell ruft ContextMenu nicht.
+The bar shows the menu. Under Omarchy (quickshell) a second right click does
+not close it again — a click next to it does. That is the bar's doing:
+StatusNotifierItem has no way to tell it \u{201c}close my menu\u{201d}, and quickshell
+does not call ContextMenu.
 
-AI_BRAIN_TRAY_MENUE legt die Bedienung von Hand fest:
-  schalter   Vorgabe, siehe oben
-  eigen      Linksklick zeigt unser eigenes Menuefenster (auf/zu, Esc, Klick
-             daneben); braucht Wayland mit wlr-layer-shell. Der Rechtsklick
-             zeigt dann weiter das Menue der Leiste — also zwei Menues.
-  leiste     Linksklick oeffnet das Menue der Leiste, es wird nicht geschaltet
+AI_BRAIN_TRAY_MENUE sets the controls by hand:
+  schalter   default, see above
+  eigen      left click shows our own menu window (open/close, Esc, click
+             next to it); needs Wayland with wlr-layer-shell. Right click
+             still shows the bar's menu — so two menus.
+  leiste     left click opens the bar's menu, nothing is switched
 
-Das Symbol: grau nicht verbunden, blau verbunden, gruen Leitung laeuft,
-gelb unterwegs, rot gestoert. Gefuellt heisst Leitung an, hohl heisst aus.
+The icon: grey not connected, blue connected, green relay running,
+yellow on its way, red failing. Filled means relay on, hollow means off.
 
-Der Harness wird neben diesem Programm, in ~/.local/bin und im PATH gesucht,
-oder unter AI_BRAIN_HARNESS, wenn gesetzt.
+The harness is looked for next to this program, in ~/.local/bin and in PATH,
+or at AI_BRAIN_HARNESS if set.
 ";
 
 fn main() {
@@ -134,7 +135,7 @@ fn main() {
             print!("{HILFE}");
             Ok(())
         }
-        Some(anders) => Err(format!("Unbekannt: {anders}\n\n{HILFE}")),
+        Some(anders) => Err(format!("Unknown: {anders}\n\n{HILFE}")),
     };
 
     if let Err(grund) = ergebnis {

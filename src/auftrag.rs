@@ -81,7 +81,7 @@ fn holen(connection: &Connection, annehmen: bool) -> Result<Vec<Auftrag>, String
     )?;
 
     let antwort: Antwort = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf fetch-dispatches-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of fetch-dispatches-tool: {e}"))?;
 
     Ok(antwort.auftraege)
 }
@@ -168,32 +168,32 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
     }
 
     if auftraege.is_empty() {
-        println!("Keine Aufträge für diesen Rechner.");
+        println!("No jobs for this machine.");
         println!();
-        println!("Aufträge legt AI Brain an — aus der Oberfläche, dem Avatar oder per");
-        println!("`dispatch-task-to-device-tool`. Dieser Rechner holt sie dann hier ab.");
+        println!("AI Brain creates jobs — from the web interface, the avatar or with");
+        println!("`dispatch-task-to-device-tool`. This machine then fetches them here.");
 
         return Ok(());
     }
 
-    println!("{} Auftrag/Aufträge für diesen Rechner:", auftraege.len());
+    println!("{} job(s) for this machine:", auftraege.len());
     println!();
 
     for a in &auftraege {
         println!(
-            "  #{:<5} Aufgabe #{:<6} {:<12} {:<11} {}",
+            "  #{:<5} task #{:<6} {:<12} {:<11} {}",
             a.id,
             a.task_id,
             a.projekt.as_deref().unwrap_or("—"),
             // Wie lange liegt er schon? Ein Auftrag, der seit Tagen wartet,
             // ist eine andere Nachricht als einer von vor fünf Minuten.
             seit(a.angelegt.as_deref()),
-            a.titel.as_deref().unwrap_or("(ohne Titel)")
+            a.titel.as_deref().unwrap_or("(no title)")
         );
     }
 
     println!();
-    println!("Annehmen und starten:  ai-brain-harness auftrag <nummer>");
+    println!("Take and start:  ai-brain-harness job <number>");
 
     Ok(())
 }
@@ -205,15 +205,13 @@ pub fn anzeigen(args: &[String]) -> Result<(), String> {
 /// an derselben Aufgabe.
 pub fn annehmen(args: &[String]) -> Result<(), String> {
     let Some(roh) = args.first() else {
-        return Err(
-            "Welcher Auftrag? `ai-brain-harness auftrag <nummer>` (Liste: `auftraege`)".to_string(),
-        );
+        return Err("Which job? `ai-brain-harness job <number>` (list: `jobs`)".to_string());
     };
 
     let gesucht: u64 = roh
         .trim_start_matches('#')
         .parse()
-        .map_err(|_| format!("`{roh}` ist keine Auftragsnummer."))?;
+        .map_err(|_| format!("`{roh}` is not a job number."))?;
 
     let connection = config::load()?;
 
@@ -224,8 +222,8 @@ pub fn annehmen(args: &[String]) -> Result<(), String> {
 
     let Some(ziel) = offen.iter().find(|a| a.id == gesucht) else {
         return Err(format!(
-            "Auftrag #{gesucht} liegt für diesen Rechner nicht (mehr) bereit.\n\
-             Was anliegt:  ai-brain-harness auftraege"
+            "Job #{gesucht} is not (or no longer) waiting for this machine.\n\
+             What is waiting:  ai-brain-harness jobs"
         ));
     };
 
@@ -237,11 +235,11 @@ pub fn annehmen(args: &[String]) -> Result<(), String> {
 
     if !angenommen.iter().any(|a| a.id == gesucht) {
         return Err(format!(
-            "Auftrag #{gesucht} war schneller weg als dieser Aufruf — ein anderer Lauf hat ihn."
+            "Job #{gesucht} was gone before this call — another run has it."
         ));
     }
 
-    println!("Auftrag #{gesucht} angenommen (Aufgabe #{task}).");
+    println!("Job #{gesucht} taken (task #{task}).");
     println!();
 
     // Von hier übernimmt der gewöhnliche Lauf. `--task` holt die Beschreibung
@@ -262,16 +260,13 @@ pub fn annehmen(args: &[String]) -> Result<(), String> {
     // niemand sieht, ob er etwas geworden ist. Das Melden darf den Ausgang des
     // Laufs nicht verschlucken: Es ergänzt ihn, es ersetzt ihn nicht.
     let (status, text) = match &ausgang {
-        Ok(()) => (
-            "completed",
-            format!("Lauf zu Auftrag #{gesucht} durchgelaufen."),
-        ),
+        Ok(()) => ("completed", format!("Run for job #{gesucht} finished.")),
         Err(e) => ("failed", e.clone()),
     };
 
     if let Err(e) = melden(&connection, gesucht, status, &text) {
-        eprintln!("Hinweis: Ergebnis von Auftrag #{gesucht} nicht gemeldet ({e}).");
-        eprintln!("Nachtragen: ai-brain-harness auftrag-melden {gesucht} {status}");
+        eprintln!("Note: result of job #{gesucht} not reported ({e}).");
+        eprintln!("Report it later: ai-brain-harness job-report {gesucht} {status}");
     }
 
     ausgang
@@ -301,31 +296,29 @@ fn melden(connection: &Connection, auftrag: u64, status: &str, text: &str) -> Re
 /// und die Aufgabe hinge in `in_progress` — für jeden Filter unsichtbar.
 pub fn nachmelden(args: &[String]) -> Result<(), String> {
     let (Some(roh), Some(status)) = (args.first(), args.get(1)) else {
-        return Err(
-            "`ai-brain-harness auftrag-melden <nummer> <completed|failed> [text]`".to_string(),
-        );
+        return Err("`ai-brain-harness job-report <number> <completed|failed> [text]`".to_string());
     };
 
     if status != "completed" && status != "failed" {
         return Err(format!(
-            "`{status}` ist kein Status. Möglich: completed, failed."
+            "`{status}` is not a status. Possible: completed, failed."
         ));
     }
 
     let nummer: u64 = roh
         .trim_start_matches('#')
         .parse()
-        .map_err(|_| format!("`{roh}` ist keine Auftragsnummer."))?;
+        .map_err(|_| format!("`{roh}` is not a job number."))?;
 
     let connection = config::load()?;
     let text = if args.len() > 2 {
         args[2..].join(" ")
     } else {
-        format!("Von Hand als {status} vermerkt.")
+        format!("Marked as {status} by hand.")
     };
 
     melden(&connection, nummer, status, &text)?;
-    println!("Auftrag #{nummer} als {status} gemeldet.");
+    println!("Job #{nummer} reported as {status}.");
 
     Ok(())
 }
@@ -349,7 +342,7 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
 
     if offen.is_empty() {
         if !still {
-            println!("Keine Auftraege fuer diesen Rechner.");
+            println!("No jobs for this machine.");
         }
 
         return Ok(());
@@ -361,7 +354,7 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
         // Nicht still verschlucken: eine erreichte Grenze ist ein Befund.
         // Wer sie nicht sieht, haelt die Auftraege fuer vergessen.
         return Err(format!(
-            "Tagesgrenze erreicht: {bereits} von {GRENZE_PRO_TAG} unbeaufsichtigten Laeufen.\n             {} Auftrag/Auftraege bleiben liegen. Von Hand fahren:  ai-brain-harness auftrag <nummer>",
+            "Daily limit reached: {bereits} of {GRENZE_PRO_TAG} unattended runs.\n             {} job(s) stay waiting. Run by hand:  ai-brain-harness job <number>",
             offen.len()
         ));
     }
@@ -371,7 +364,7 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
 
     if !still {
         println!(
-            "{} Auftrag/Auftraege, {} heute schon gelaufen (Grenze {GRENZE_PRO_TAG}).",
+            "{} job(s), {} run today already (limit {GRENZE_PRO_TAG}).",
             offen.len(),
             bereits
         );
@@ -386,7 +379,7 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
             println!(
                 "  #{} {}",
                 auftrag.id,
-                auftrag.titel.as_deref().unwrap_or("(ohne Titel)")
+                auftrag.titel.as_deref().unwrap_or("(no title)")
             );
         }
 
@@ -420,11 +413,11 @@ pub fn fahren(args: &[String]) -> Result<(), String> {
 
     if !still || gescheitert > 0 || liegen > 0 {
         println!();
-        println!("{gefahren} gefahren, {gescheitert} gescheitert, {liegen} liegen (Tagesgrenze).");
+        println!("{gefahren} run, {gescheitert} failed, {liegen} waiting (daily limit).");
     }
 
     if gescheitert > 0 {
-        return Err(format!("{gescheitert} Auftrag/Auftraege sind gescheitert."));
+        return Err(format!("{gescheitert} job(s) failed."));
     }
 
     Ok(())

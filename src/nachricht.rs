@@ -76,11 +76,9 @@ pub fn fuehren(args: &[String]) -> Result<(), String> {
         Some("abholen") => abholen(&args[1..]),
         Some("bestaetigen") => bestaetigen(&args[1..]),
         Some(anderes) => Err(format!(
-            "`{anderes}` kenne ich nicht. Möglich: kontakte, senden, abholen, bestaetigen."
+            "I do not know `{anderes}`. Possible: contacts, send, fetch, confirm."
         )),
-        None => {
-            Err("`ai-brain-harness nachricht <kontakte|senden|abholen|bestaetigen>`".to_string())
-        }
+        None => Err("`ai-brain-harness message <contacts|send|fetch|confirm>`".to_string()),
     }
 }
 
@@ -123,21 +121,18 @@ fn kontakte(args: &[String]) -> Result<(), String> {
     }
 
     let daten: Kontakte = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf list-agent-contacts-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of list-agent-contacts-tool: {e}"))?;
 
-    println!(
-        "Dieser Rechner: {} ({})",
-        daten.ich.rechner, daten.ich.person
-    );
+    println!("This machine: {} ({})", daten.ich.rechner, daten.ich.person);
     println!();
 
     if daten.kontakte.is_empty() {
-        println!("Niemand sonst hat einen Rechner angebunden — es gibt keinen, der abholt.");
+        println!("Nobody else has connected a machine — there is no one to fetch it.");
 
         return Ok(());
     }
 
-    println!("Erreichbar:");
+    println!("Reachable:");
 
     for k in &daten.kontakte {
         println!(
@@ -151,9 +146,7 @@ fn kontakte(args: &[String]) -> Result<(), String> {
     }
 
     println!();
-    println!(
-        "Schicken:  ai-brain-harness nachricht senden <person> <text>   (Text `-`: von stdin)"
-    );
+    println!("Send:  ai-brain-harness message send <person> <text>   (text `-`: from stdin)");
 
     Ok(())
 }
@@ -179,7 +172,7 @@ fn senden(args: &[String]) -> Result<(), String> {
 
     let Some(person) = rest.first() else {
         return Err(
-            "An wen? `ai-brain-harness nachricht senden <person> <text>` (Liste: `nachricht kontakte`)"
+            "To whom? `ai-brain-harness message send <person> <text>` (list: `message contacts`)"
                 .to_string(),
         );
     };
@@ -195,14 +188,14 @@ fn senden(args: &[String]) -> Result<(), String> {
     let text = if text == "-" {
         let mut gelesen = String::new();
         std::io::Read::read_to_string(&mut std::io::stdin(), &mut gelesen)
-            .map_err(|e| format!("Die Nachricht ließ sich nicht von stdin lesen: {e}"))?;
+            .map_err(|e| format!("Cannot read the message from stdin: {e}"))?;
         gelesen
     } else {
         text
     };
 
     if text.trim().is_empty() {
-        return Err("Die Nachricht ist leer. `nachricht senden <person> <text>`".to_string());
+        return Err("The message is empty. `message send <person> <text>`".to_string());
     }
 
     let connection = config::load()?;
@@ -221,10 +214,10 @@ fn senden(args: &[String]) -> Result<(), String> {
     let roh = mcp::call_tool(&connection, &token, "send-agent-message-tool", nutzlast)?;
 
     let gesendet: Gesendet = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf send-agent-message-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of send-agent-message-tool: {e}"))?;
 
     println!(
-        "Nachricht #{} liegt für {} bereit.",
+        "Message #{} is ready for {}.",
         gesendet.id,
         gesendet.an.as_deref().unwrap_or(person.as_str())
     );
@@ -253,17 +246,17 @@ fn abholen(args: &[String]) -> Result<(), String> {
     }
 
     let postfach: Postfach = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf fetch-agent-messages-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of fetch-agent-messages-tool: {e}"))?;
 
     if postfach.nachrichten.is_empty() {
-        println!("Keine Nachrichten.");
+        println!("No messages.");
 
         return Ok(());
     }
 
     for n in &postfach.nachrichten {
         println!(
-            "#{} von {}{}{}",
+            "#{} from {}{}{}",
             n.id,
             n.von_person.as_deref().unwrap_or("?"),
             n.von
@@ -280,29 +273,26 @@ fn abholen(args: &[String]) -> Result<(), String> {
 
         // Grösser als eins heisst: schon einmal geholt, nie bestätigt.
         if n.abholungen > 1 {
-            println!(
-                "  (zum {}. Mal geholt — noch nicht bestätigt)",
-                n.abholungen
-            );
+            println!("  (fetched {} times — not confirmed yet)", n.abholungen);
         }
 
         println!();
     }
 
-    println!("Eingereiht melden:  ai-brain-harness nachricht bestaetigen <nummer>");
+    println!("Confirm it is queued:  ai-brain-harness message confirm <number>");
 
     Ok(())
 }
 
 fn bestaetigen(args: &[String]) -> Result<(), String> {
     let Some(roh) = args.first() else {
-        return Err("`ai-brain-harness nachricht bestaetigen <nummer>`".to_string());
+        return Err("`ai-brain-harness message confirm <number>`".to_string());
     };
 
     let nummer: u64 = roh
         .trim_start_matches('#')
         .parse()
-        .map_err(|_| format!("`{roh}` ist keine Nachrichtennummer."))?;
+        .map_err(|_| format!("`{roh}` is not a message number."))?;
 
     let connection = config::load()?;
     let token = mcp::access_token(&connection)?;

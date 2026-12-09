@@ -56,18 +56,18 @@ pub struct Schrift {
 impl Schrift {
     /// Lädt die Schrift der Leiste in der Grösse `grad` (Gerätepixel).
     pub fn laden(grad: f32) -> Result<Self, String> {
-        let pfad = finden().ok_or("Keine Schrift gefunden (fontconfig?).")?;
+        let pfad = finden().ok_or("No font found (fontconfig?).")?;
 
         let roh = std::fs::read(&pfad)
-            .map_err(|e| format!("Schrift {} nicht lesbar: {e}", pfad.display()))?;
+            .map_err(|e| format!("Font {} not readable: {e}", pfad.display()))?;
 
         let font = fontdue::Font::from_bytes(roh, fontdue::FontSettings::default())
-            .map_err(|e| format!("Schrift {} unlesbar: {e}", pfad.display()))?;
+            .map_err(|e| format!("Font {} unparsable: {e}", pfad.display()))?;
 
         let masse = font.horizontal_line_metrics(grad).ok_or_else(|| {
             format!(
-                "Schrift {} hat keine waagerechten Masse — ist das eine \
-                 senkrechte Schrift?",
+                "Font {} has no horizontal metrics — is it a \
+                 vertical font?",
                 pfad.display()
             )
         })?;
@@ -272,7 +272,7 @@ mod tests {
         };
 
         let kurz = s.breite("AI Brain");
-        let lang = s.breite("AI Brain öffnen");
+        let lang = s.breite("Open AI Brain");
 
         assert!(lang > kurz, "{lang} muss grösser sein als {kurz}");
         assert!(kurz > 0.0);

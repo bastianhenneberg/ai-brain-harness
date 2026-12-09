@@ -139,7 +139,7 @@ fn pfad(e: &Eintrag) -> Result<PathBuf, String> {
     let basis = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .ok_or("Weder XDG_CONFIG_HOME noch HOME gesetzt.")?;
+        .ok_or("Neither XDG_CONFIG_HOME nor HOME is set.")?;
 
     Ok(basis.join("autostart").join(format!("{}.desktop", e.datei)))
 }
@@ -149,7 +149,7 @@ pub fn ein(e: &Eintrag) -> Result<(), String> {
     let pfad = pfad(e)?;
     schreiben(&pfad, &desktop_eintrag(e, &eigenes_programm()?))?;
 
-    println!("Autostart eingerichtet: {}", pfad.display());
+    println!("Autostart set up: {}", pfad.display());
     Ok(())
 }
 
@@ -164,7 +164,7 @@ pub fn aus(e: &Eintrag) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 fn pfad(e: &Eintrag) -> Result<PathBuf, String> {
-    let heim = std::env::var_os("HOME").ok_or("HOME ist nicht gesetzt.")?;
+    let heim = std::env::var_os("HOME").ok_or("HOME is not set.")?;
 
     Ok(PathBuf::from(heim)
         .join("Library")
@@ -177,7 +177,7 @@ pub fn ein(e: &Eintrag) -> Result<(), String> {
     let pfad = pfad(e)?;
     schreiben(&pfad, &plist(e, &eigenes_programm()?))?;
 
-    println!("Autostart eingerichtet: {}", pfad.display());
+    println!("Autostart set up: {}", pfad.display());
 
     // Sofort anmelden, damit es nicht erst beim nächsten Anmelden gilt. Ein
     // Fehlschlag ist kein Grund zum Abbruch: Die Datei liegt, und beim
@@ -194,7 +194,7 @@ pub fn ein(e: &Eintrag) -> Result<(), String> {
         .unwrap_or(false);
 
     if !geladen {
-        println!("launchctl hat ihn nicht sofort übernommen — er startet beim nächsten Anmelden.");
+        println!("launchctl did not load it right away — it starts at the next login.");
     }
 
     Ok(())
@@ -246,16 +246,16 @@ pub fn ein(e: &Eintrag) -> Result<(), String> {
             "/f",
         ])
         .output()
-        .map_err(|e| format!("reg.exe nicht startbar: {e}"))?;
+        .map_err(|e| format!("reg.exe could not be started: {e}"))?;
 
     if !ausgabe.status.success() {
         return Err(format!(
-            "Der Run-Eintrag liess sich nicht schreiben: {}",
+            "Could not write the Run entry: {}",
             String::from_utf8_lossy(&ausgabe.stderr).trim()
         ));
     }
 
-    println!("Autostart eingerichtet: {RUN_SCHLUESSEL}\\{}", e.run_wert);
+    println!("Autostart set up: {RUN_SCHLUESSEL}\\{}", e.run_wert);
     Ok(())
 }
 
@@ -264,14 +264,14 @@ pub fn aus(e: &Eintrag) -> Result<(), String> {
     let ausgabe = std::process::Command::new("reg")
         .args(["delete", RUN_SCHLUESSEL, "/v", e.run_wert, "/f"])
         .output()
-        .map_err(|e| format!("reg.exe nicht startbar: {e}"))?;
+        .map_err(|e| format!("reg.exe could not be started: {e}"))?;
 
     if ausgabe.status.success() {
-        println!("Autostart entfernt.");
+        println!("Autostart removed.");
     } else {
         // `reg delete` scheitert auch, wenn es nichts zu löschen gibt — das
         // ist kein Fehler, sondern der gewünschte Zustand.
-        println!("Kein Autostart eingerichtet.");
+        println!("No autostart set up.");
     }
 
     Ok(())
@@ -301,21 +301,20 @@ impl Eintrag<'_> {
 fn schreiben(pfad: &std::path::Path, inhalt: &str) -> Result<(), String> {
     if let Some(ordner) = pfad.parent() {
         std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} ist nicht anlegbar: {e}", ordner.display()))?;
+            .map_err(|e| format!("{} cannot be created: {e}", ordner.display()))?;
     }
 
-    std::fs::write(pfad, inhalt)
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))
+    std::fs::write(pfad, inhalt).map_err(|e| format!("{} cannot be written: {e}", pfad.display()))
 }
 
 #[cfg(not(windows))]
 fn entfernen(pfad: &std::path::Path) -> Result<(), String> {
     match std::fs::remove_file(pfad) {
-        Ok(()) => println!("Autostart entfernt: {}", pfad.display()),
+        Ok(()) => println!("Autostart removed: {}", pfad.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            println!("Kein Autostart eingerichtet.")
+            println!("No autostart set up.")
         }
-        Err(e) => return Err(format!("{} lässt sich nicht löschen: {e}", pfad.display())),
+        Err(e) => return Err(format!("{} cannot be deleted: {e}", pfad.display())),
     }
 
     Ok(())
@@ -324,7 +323,7 @@ fn entfernen(pfad: &std::path::Path) -> Result<(), String> {
 fn eigenes_programm() -> Result<String, String> {
     std::env::current_exe()
         .map(|p| p.display().to_string())
-        .map_err(|e| format!("Eigener Pfad unbekannt: {e}"))
+        .map_err(|e| format!("Own path unknown: {e}"))
 }
 
 #[cfg(test)]
@@ -335,7 +334,7 @@ mod tests {
         label: "de.peppermint.ai-brain-tray",
         datei: "ai-brain-tray",
         name: "AI Brain",
-        kommentar: "Live-Leitung des AI-Brain-Harness",
+        kommentar: "Live relay of the AI Brain Harness",
         run_wert: "ai-brain-tray",
         args: &[],
     };
@@ -343,9 +342,8 @@ mod tests {
     const DIENST: Eintrag = Eintrag {
         label: "de.peppermint.ai-brain-leitung",
         datei: "ai-brain-leitung",
-        name: "AI Brain — Leitung",
-        kommentar:
-            "Haelt die Leitung zu AI Brain, solange ein Channel diesen Rechner freigegeben hat",
+        name: "AI Brain — Relay",
+        kommentar: "Keeps the relay to AI Brain open while a channel has granted this machine",
         run_wert: "ai-brain-leitung",
         args: &["leitung", "dienst"],
     };

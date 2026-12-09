@@ -202,7 +202,7 @@ fn holen(connection: &Connection, projekt: Option<&str>) -> Result<Vec<Erinnerun
     let roh = mcp::call_tool(connection, &token, "list-harness-memories-tool", nutzlast)?;
 
     let antwort: Antwort = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf list-harness-memories-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Reply to list-harness-memories-tool is unreadable: {e}"))?;
 
     Ok(antwort.erinnerungen)
 }
@@ -235,7 +235,7 @@ fn schicken(
     Ok(roh
         .get("status")
         .and_then(|s| s.as_str())
-        .unwrap_or("übertragen")
+        .unwrap_or("sent")
         .to_string())
 }
 
@@ -251,7 +251,7 @@ pub fn abgleichen(args: &[String]) -> Result<(), String> {
 
     if bilanz.gescheitert > 0 {
         return Err(format!(
-            "{} von {} Einträgen sind nicht angekommen — siehe oben.",
+            "{} of {} entries did not arrive — see above.",
             bilanz.gescheitert,
             bilanz.gescheitert + bilanz.zurueckgegeben
         ));
@@ -295,8 +295,8 @@ pub struct Bilanz {
 pub fn bilanz_wort(b: &Bilanz, verzeichnis: &Path) -> String {
     if !b.angewendet {
         return format!(
-            "nur angesehen: {} kämen von AI Brain, {} gingen hin — \
-             `ai-brain-harness erinnerungen --apply --verzeichnis {}`",
+            "dry run: {} would come from AI Brain, {} would go there — \
+             `ai-brain-harness memories --apply --dir {}`",
             b.offen_hier,
             b.offen_dort,
             verzeichnis.display()
@@ -304,21 +304,18 @@ pub fn bilanz_wort(b: &Bilanz, verzeichnis: &Path) -> String {
     }
 
     let mut satz = if b.geholt + b.zurueckgegeben == 0 {
-        "nichts zu übertragen, beide Seiten gleich".to_string()
+        "nothing to transfer, both sides equal".to_string()
     } else {
-        format!("{} geholt, {} zurückgegeben", b.geholt, b.zurueckgegeben)
+        format!("{} fetched, {} given back", b.geholt, b.zurueckgegeben)
     };
 
     if b.gescheitert > 0 {
-        satz.push_str(&format!(
-            ", {} nicht angekommen (siehe oben)",
-            b.gescheitert
-        ));
+        satz.push_str(&format!(", {} did not arrive (see above)", b.gescheitert));
     }
 
     if b.konflikte > 0 {
         satz.push_str(&format!(
-            ", {} beidseitig geändert und nicht angefasst",
+            ", {} changed on both sides and left alone",
             b.konflikte
         ));
     }
@@ -351,19 +348,20 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), Strin
     let dort_gewinnt = args.iter().any(|a| a == "--dort-gewinnt");
 
     if hier_gewinnt && dort_gewinnt {
-        return Err("`--hier-gewinnt` und `--dort-gewinnt` zugleich geht nicht.".to_string());
+        return Err("`--here-wins` and `--there-wins` together is not possible.".to_string());
     }
 
     let verzeichnis = match wert("--verzeichnis") {
         Some(p) => crate::freigabe::aufloesen(&p)?,
-        None => std::env::current_dir().map_err(|e| format!("Arbeitsverzeichnis unlesbar: {e}"))?,
+        None => {
+            std::env::current_dir().map_err(|e| format!("Working directory unreadable: {e}"))?
+        }
     };
 
     let projekt = wert("--projekt").or_else(|| crate::chat::projekt_aus_claude_md(&verzeichnis));
 
-    let pfad = gedaechtnis_pfad(&verzeichnis).ok_or_else(|| {
-        "HOME ist nicht gesetzt — der Ort des Gedächtnisses ist unbekannt.".to_string()
-    })?;
+    let pfad = gedaechtnis_pfad(&verzeichnis)
+        .ok_or_else(|| "HOME is not set — the location of the memory is unknown.".to_string())?;
 
     let connection = config::load()?;
     let hier = lokal(&pfad);
@@ -409,25 +407,25 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), Strin
 
     if !still {
         println!(
-            "Gedächtnis {} · {}",
-            projekt.as_deref().unwrap_or("(ohne Projekt)"),
+            "Memory {} · {}",
+            projekt.as_deref().unwrap_or("(no project)"),
             pfad.display()
         );
         println!();
-        println!("  hier, noch nicht dort : {}", neu_dort.len());
-        println!("  dort, noch nicht hier : {}", neu_hier.len());
-        println!("  beidseitig geändert   : {}", konflikt.len());
-        println!("  gleich                : {}", gleich.len());
+        println!("  here, not yet there   : {}", neu_dort.len());
+        println!("  there, not yet here   : {}", neu_hier.len());
+        println!("  changed on both sides : {}", konflikt.len());
+        println!("  equal                 : {}", gleich.len());
     }
 
     if !neu_hier.is_empty() && !still {
         println!();
-        println!("Kommt von AI Brain:");
+        println!("Comes from AI Brain:");
 
         for n in &neu_hier {
             let Some(e) = dort.get(n) else { continue };
             let wo = if e.projekt.is_empty() {
-                "überall"
+                "everywhere"
             } else {
                 &e.projekt
             };
@@ -440,11 +438,11 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), Strin
         println!();
 
         if hier_gewinnt {
-            println!("Beidseitig geändert — diese Seite gilt, geht nach AI Brain:");
+            println!("Changed on both sides — this side wins, goes to AI Brain:");
         } else if dort_gewinnt {
-            println!("Beidseitig geändert — AI Brain gilt, wird hier überschrieben:");
+            println!("Changed on both sides — AI Brain wins, overwritten here:");
         } else {
-            println!("Beidseitig geändert — wird nicht angefasst:");
+            println!("Changed on both sides — left alone:");
         }
 
         for n in &konflikt {
@@ -453,7 +451,7 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), Strin
 
         if !hier_gewinnt && !dort_gewinnt {
             println!();
-            println!("  Entscheiden mit --hier-gewinnt oder --dort-gewinnt.");
+            println!("  Decide with --here-wins or --there-wins.");
         }
     }
 
@@ -463,9 +461,9 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), Strin
             // Mit dem Verzeichnis, nicht nur mit dem Schalter: Der Ort des
             // Gedaechtnisses haengt am Arbeitsverzeichnis, und ein Befehl zum
             // Abschreiben, der nur woanders getippt wirkt, ist eine Falle.
-            println!("Nichts geschrieben. Anwenden:");
+            println!("Nothing written. To apply:");
             println!(
-                "  ai-brain-harness erinnerungen --apply --verzeichnis {}",
+                "  ai-brain-harness memories --apply --dir {}",
                 verzeichnis.display()
             );
         }
@@ -502,14 +500,14 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), Strin
     }
 
     std::fs::create_dir_all(&pfad)
-        .map_err(|e| format!("{} lässt sich nicht anlegen: {e}", pfad.display()))?;
+        .map_err(|e| format!("{} cannot be created: {e}", pfad.display()))?;
 
     for name in &neu_hier {
         let Some(e) = dort.get(name) else { continue };
         let ziel = pfad.join(format!("{name}.md"));
 
         std::fs::write(&ziel, &e.inhalt)
-            .map_err(|err| format!("{} nicht schreibbar: {err}", ziel.display()))?;
+            .map_err(|err| format!("{} not writable: {err}", ziel.display()))?;
     }
 
     for name in &neu_dort {
@@ -578,12 +576,12 @@ pub fn abgleichen_mit_bilanz(args: &[String]) -> Result<(Bilanz, PathBuf), Strin
             println!();
         }
 
-        println!("{} geholt, {zurueck} zurückgegeben.", neu_hier.len());
+        println!("{} fetched, {zurueck} given back.", neu_hier.len());
     }
 
     if !gescheitert.is_empty() {
         println!();
-        println!("Nicht übertragen ({}):", gescheitert.len());
+        println!("Not transferred ({}):", gescheitert.len());
 
         for (name, grund) in &gescheitert {
             println!("  - {name}: {grund}");
@@ -664,14 +662,14 @@ mod tests {
 
         let zeile = bilanz_wort(&b, Path::new("/home/x/Development/imkr"));
 
-        assert!(zeile.starts_with("nur angesehen"), "{zeile}");
+        assert!(zeile.starts_with("dry run"), "{zeile}");
         assert!(zeile.contains("94"), "{zeile}");
         assert!(zeile.contains("7"), "{zeile}");
         // Ein Hinweis ohne Befehl laesst suchen — und der Ort gehoert dazu,
         // weil das Gedaechtnis am Arbeitsverzeichnis haengt.
         assert!(zeile.contains("--apply"), "{zeile}");
         assert!(zeile.contains("/home/x/Development/imkr"), "{zeile}");
-        assert!(!zeile.contains("abgeglichen"), "{zeile}");
+        assert!(!zeile.contains("synced"), "{zeile}");
     }
 
     #[test]
@@ -685,7 +683,7 @@ mod tests {
 
         assert_eq!(
             bilanz_wort(&b, Path::new("/egal")),
-            "94 geholt, 7 zurückgegeben"
+            "94 fetched, 7 given back"
         );
     }
 
@@ -698,7 +696,7 @@ mod tests {
 
         assert_eq!(
             bilanz_wort(&b, Path::new("/egal")),
-            "nichts zu übertragen, beide Seiten gleich"
+            "nothing to transfer, both sides equal"
         );
     }
 
@@ -718,9 +716,9 @@ mod tests {
 
         let zeile = bilanz_wort(&b, Path::new("/egal"));
 
-        assert!(zeile.contains("3 geholt, 1 zurückgegeben"), "{zeile}");
-        assert!(zeile.contains("1 nicht angekommen"), "{zeile}");
-        assert!(zeile.contains("2 beidseitig geändert"), "{zeile}");
+        assert!(zeile.contains("3 fetched, 1 given back"), "{zeile}");
+        assert!(zeile.contains("1 did not arrive"), "{zeile}");
+        assert!(zeile.contains("2 changed on both sides"), "{zeile}");
     }
 
     #[test]

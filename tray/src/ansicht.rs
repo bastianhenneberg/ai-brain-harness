@@ -120,7 +120,7 @@ impl Farbe {
 }
 
 /// Wie die Live-Leitung in der Anzeige heisst — mit dem, was sie bedeutet.
-const LEITUNG_WAS: &str = "Live-Leitung (AI Brain sieht deine Panes)";
+const LEITUNG_WAS: &str = "Live relay (AI Brain sees your panes)";
 
 /// Die ganze Anzeige in einem Stück.
 ///
@@ -161,7 +161,7 @@ pub fn ansicht(wissen: &Wissen, jetzt: i64) -> Ansicht {
     let status = match wissen {
         Wissen::Unbekannt => {
             return Ansicht {
-                verbindung: "Verbindung: wird gelesen …".into(),
+                verbindung: "Connection: reading …".into(),
                 leitung: format!("{LEITUNG_WAS}: …"),
                 lage: None,
                 quelle: None,
@@ -171,8 +171,8 @@ pub fn ansicht(wissen: &Wissen, jetzt: i64) -> Ansicht {
         }
         Wissen::Fehler(grund) => {
             return Ansicht {
-                verbindung: "Harness antwortet nicht".into(),
-                leitung: format!("{LEITUNG_WAS}: unbekannt"),
+                verbindung: "Harness does not answer".into(),
+                leitung: format!("{LEITUNG_WAS}: unknown"),
                 lage: Some(grund.clone()),
                 quelle: None,
                 farbe: Farbe::Rot,
@@ -191,15 +191,15 @@ pub fn ansicht(wissen: &Wissen, jetzt: i64) -> Ansicht {
     // Zugang kommt, steht im Tooltip.
     let (verbindung, verbunden, quelle) = match &status.verbindung {
         Some(Some(v)) => (
-            format!("Mit AI Brain verbunden (Gerät {})", v.geraet),
+            format!("Connected to AI Brain (device {})", v.geraet),
             true,
             v.basis.as_deref().map(rechnername),
         ),
-        Some(None) => ("Nicht mit AI Brain verbunden".into(), false, None),
+        Some(None) => ("Not connected to AI Brain".into(), false, None),
         // Der Harness ist älter als dieses Feld. Nicht „nicht verbunden"
         // behaupten — das wäre dieselbe Verwechslung noch einmal, nur
         // andersherum.
-        None => ("Verbindung: unbekannt (Harness zu alt)".into(), false, None),
+        None => ("Connection: unknown (harness too old)".into(), false, None),
     };
 
     let an_bis = status.bis.filter(|_| status.an);
@@ -223,25 +223,25 @@ pub fn ansicht(wissen: &Wissen, jetzt: i64) -> Ansicht {
     // frühere Verwechslung noch einmal, nur gefaehrlicher. Also entscheidet
     // `status.an`, und `grund` sagt, warum.
     let leitung = match (status.an, an_bis, status.grund.as_deref()) {
-        (true, Some(bis), _) => format!("{LEITUNG_WAS}: an, noch {}", restzeit(bis - jetzt)),
+        (true, Some(bis), _) => format!("{LEITUNG_WAS}: on, {} left", restzeit(bis - jetzt)),
         // „Automatisch" allein beantwortet nur die halbe Frage. Die ganze
         // lautet *wer sieht da mit?* — und wer mehrere Channels hat, liest
         // „ein Channel" und weiss es nicht. Deshalb stehen die Namen dabei,
         // sobald der Harness sie liefert.
         (true, None, _) => match freigaben(status) {
-            Some(wer) => format!("{LEITUNG_WAS}: an — automatisch, Freigabe {wer}"),
-            None => format!(
-                "{LEITUNG_WAS}: an — automatisch, solange ein Channel diesen Rechner freigegeben hat"
-            ),
+            Some(wer) => format!("{LEITUNG_WAS}: on — automatic, granted by {wer}"),
+            None => {
+                format!("{LEITUNG_WAS}: on — automatic, while a channel has granted this machine")
+            }
         },
         // Abgeschaltet ist etwas anderes als „niemand hat eingeschaltet": Es
         // ist eine Entscheidung, und sie gilt bis zum naechsten Einschalten.
         // Wer das nicht liest, wartet darauf, dass die Leitung von selbst
         // wiederkommt.
         (false, _, Some("abgeschaltet")) => {
-            format!("{LEITUNG_WAS}: aus — abgeschaltet, bis du wieder einschaltest")
+            format!("{LEITUNG_WAS}: off — switched off until you turn it on again")
         }
-        (false, ..) => format!("{LEITUNG_WAS}: aus"),
+        (false, ..) => format!("{LEITUNG_WAS}: off"),
     };
 
     let (lage, stoerung, laeuft) = lage_text(status, status.an);
@@ -294,8 +294,8 @@ fn lage_text(status: &Status, an: bool) -> (Option<String>, bool, bool) {
         return match &status.lage {
             Some(l) if l.stand == "aufgelegt" => (
                 Some(format!(
-                    "Zuletzt aufgelegt: {}",
-                    l.grund.as_deref().unwrap_or("Grund im Protokoll")
+                    "Last hung up: {}",
+                    l.grund.as_deref().unwrap_or("reason in the log")
                 )),
                 false,
                 false,
@@ -307,34 +307,34 @@ fn lage_text(status: &Status, an: bool) -> (Option<String>, bool, bool) {
     match (&status.lage, status.prozess) {
         (Some(l), _) if l.stand == "aufgelegt" => (
             Some(format!(
-                "Aufgelegt: {}",
-                l.grund.as_deref().unwrap_or("Grund im Protokoll")
+                "Hung up: {}",
+                l.grund.as_deref().unwrap_or("reason in the log")
             )),
             true,
             false,
         ),
         (_, None) => (
-            Some("Leitung läuft nicht, Grund im Protokoll".into()),
+            Some("Relay not running, reason in the log".into()),
             true,
             false,
         ),
         (Some(l), Some(_)) if l.stand == "verbunden" => (
             Some(match &l.pane {
-                Some(pane) => format!("Verbunden, zeigt {pane}"),
-                None => "Verbunden, zeigt nichts".into(),
+                Some(pane) => format!("Connected, showing {pane}"),
+                None => "Connected, showing nothing".into(),
             }),
             false,
             true,
         ),
         (Some(l), Some(_)) if l.stand == "getrennt" => (
             Some(format!(
-                "Getrennt: {}",
-                l.grund.as_deref().unwrap_or("versucht es wieder")
+                "Disconnected: {}",
+                l.grund.as_deref().unwrap_or("retrying")
             )),
             true,
             false,
         ),
-        (_, Some(_)) => (Some("Verbindet …".into()), false, false),
+        (_, Some(_)) => (Some("Connecting …".into()), false, false),
     }
 }
 
@@ -384,9 +384,9 @@ mod tests {
             0,
         );
 
-        assert_eq!(a.verbindung, "Mit AI Brain verbunden (Gerät laptop)");
+        assert_eq!(a.verbindung, "Connected to AI Brain (device laptop)");
         assert_eq!(a.quelle.as_deref(), Some("x"));
-        assert_eq!(a.leitung, "Live-Leitung (AI Brain sieht deine Panes): aus");
+        assert_eq!(a.leitung, "Live relay (AI Brain sees your panes): off");
         assert_eq!(a.farbe, Farbe::Blau);
         assert!(!a.gefuellt);
     }
@@ -407,12 +407,12 @@ mod tests {
             0,
         );
 
-        assert!(a.leitung.contains("an — automatisch"), "{}", a.leitung);
-        assert!(a.leitung.contains("freigegeben"), "{}", a.leitung);
-        assert!(!a.leitung.contains("aus"), "{}", a.leitung);
+        assert!(a.leitung.contains("on — automatic"), "{}", a.leitung);
+        assert!(a.leitung.contains("granted"), "{}", a.leitung);
+        assert!(!a.leitung.contains("off"), "{}", a.leitung);
         assert_eq!(a.farbe, Farbe::Gruen);
         assert!(a.gefuellt, "eine stehende Leitung ist gefüllt");
-        assert_eq!(a.lage.as_deref(), Some("Verbunden, zeigt avatar-imkr/1"));
+        assert_eq!(a.lage.as_deref(), Some("Connected, showing avatar-imkr/1"));
     }
 
     #[test]
@@ -429,7 +429,7 @@ mod tests {
         );
 
         assert!(
-            a.leitung.contains("an — automatisch, Freigabe avatar-1"),
+            a.leitung.contains("on — automatic, granted by avatar-1"),
             "{}",
             a.leitung
         );
@@ -447,7 +447,7 @@ mod tests {
         );
 
         assert!(
-            a.leitung.contains("Freigabe avatar-1, werkstatt"),
+            a.leitung.contains("granted by avatar-1, werkstatt"),
             "{}",
             a.leitung
         );
@@ -466,8 +466,8 @@ mod tests {
             0,
         );
 
-        assert!(a.leitung.contains("solange ein Channel"), "{}", a.leitung);
-        assert!(!a.leitung.contains("Freigabe "), "{}", a.leitung);
+        assert!(a.leitung.contains("while a channel"), "{}", a.leitung);
+        assert!(!a.leitung.contains("granted by "), "{}", a.leitung);
     }
 
     #[test]
@@ -500,7 +500,7 @@ mod tests {
 
         assert!(
             a.leitung
-                .contains("aus — abgeschaltet, bis du wieder einschaltest"),
+                .contains("off — switched off until you turn it on again"),
             "{}",
             a.leitung
         );
@@ -522,7 +522,7 @@ mod tests {
             0,
         );
 
-        assert_eq!(a.leitung, "Live-Leitung (AI Brain sieht deine Panes): aus");
+        assert_eq!(a.leitung, "Live relay (AI Brain sees your panes): off");
         assert_eq!(a.farbe, Farbe::Blau);
         assert_eq!(a.lage, None);
     }
@@ -537,7 +537,7 @@ mod tests {
             0,
         );
 
-        assert!(a.leitung.contains("an, noch"), "{}", a.leitung);
+        assert!(a.leitung.contains("on, "), "{}", a.leitung);
         assert!(a.gefuellt);
     }
 
@@ -548,7 +548,7 @@ mod tests {
             0,
         );
 
-        assert_eq!(a.verbindung, "Nicht mit AI Brain verbunden");
+        assert_eq!(a.verbindung, "Not connected to AI Brain");
         assert_eq!(a.farbe, Farbe::Grau);
     }
 
@@ -559,7 +559,7 @@ mod tests {
             0,
         );
 
-        assert_eq!(a.verbindung, "Verbindung: unbekannt (Harness zu alt)");
+        assert_eq!(a.verbindung, "Connection: unknown (harness too old)");
     }
 
     #[test]
@@ -573,9 +573,9 @@ mod tests {
 
         assert_eq!(
             a.leitung,
-            "Live-Leitung (AI Brain sieht deine Panes): an, noch 2 h"
+            "Live relay (AI Brain sees your panes): on, 2 h left"
         );
-        assert_eq!(a.lage.as_deref(), Some("Verbunden, zeigt bau/2"));
+        assert_eq!(a.lage.as_deref(), Some("Connected, showing bau/2"));
         assert_eq!(a.farbe, Farbe::Gruen);
         assert!(a.gefuellt);
     }
@@ -591,7 +591,7 @@ mod tests {
 
         assert_eq!(
             a.lage.as_deref(),
-            Some("Aufgelegt: AI Brain verweigert (403).")
+            Some("Hung up: AI Brain verweigert (403).")
         );
         assert_eq!(a.farbe, Farbe::Rot);
     }
@@ -628,10 +628,7 @@ mod tests {
             0,
         );
 
-        assert_eq!(
-            a.lage.as_deref(),
-            Some("Zuletzt aufgelegt: Schalter gefallen.")
-        );
+        assert_eq!(a.lage.as_deref(), Some("Last hung up: Schalter gefallen."));
         assert_eq!(a.farbe, Farbe::Blau);
     }
 
@@ -639,7 +636,7 @@ mod tests {
     fn harness_stumm_ist_rot() {
         let a = ansicht(&Wissen::Fehler("nicht startbar".into()), 0);
 
-        assert_eq!(a.verbindung, "Harness antwortet nicht");
+        assert_eq!(a.verbindung, "Harness does not answer");
         assert_eq!(a.farbe, Farbe::Rot);
     }
 
@@ -683,7 +680,7 @@ mod tests {
 
         for a in faelle {
             assert!(
-                a.leitung.contains("AI Brain sieht deine Panes"),
+                a.leitung.contains("AI Brain sees your panes"),
                 "ohne Erklaerung: {}",
                 a.leitung
             );

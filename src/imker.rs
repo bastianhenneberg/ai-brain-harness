@@ -61,10 +61,10 @@ pub fn fuehren(args: &[String]) -> Result<(), String> {
         Some("holen") => holen(&args[1..]),
         Some("beendet") => beendet(&args[1..]),
         Some(anderes) => Err(format!(
-            "`{anderes}` kenne ich nicht. Möglich: abgleichen, holen, beendet."
+            "I do not know `{anderes}`. Possible: sync, fetch, ended."
         )),
         None => Err(
-            "`ai-brain-harness imker <abgleichen|holen|beendet> --rechner <r> --name <n> [--ordner <pfad>]`"
+            "`ai-brain-harness keepers <sync|fetch|ended> --machine <m> --name <n> [--folder <path>]`"
                 .to_string(),
         ),
     }
@@ -74,14 +74,14 @@ pub fn fuehren(args: &[String]) -> Result<(), String> {
 fn adresse(args: &[String], mit_ordner: bool) -> Result<(String, String, Option<PathBuf>), String> {
     let rechner = flagge(args, "--rechner")
         .map(|(w, _)| w)
-        .ok_or("`--rechner` fehlt.")?;
+        .ok_or("`--machine` is missing.")?;
     let name = flagge(args, "--name")
         .map(|(w, _)| w)
-        .ok_or("`--name` fehlt.")?;
+        .ok_or("`--name` is missing.")?;
     let ordner = flagge(args, "--ordner").map(|(w, _)| PathBuf::from(w));
 
     if mit_ordner && ordner.is_none() {
-        return Err("`--ordner` fehlt.".to_string());
+        return Err("`--folder` is missing.".to_string());
     }
 
     Ok((rechner, name, ordner))
@@ -151,7 +151,7 @@ fn liste(
         serde_json::json!({ "rechner": rechner, "name": name }),
     )?;
     let liste: Liste = serde_json::from_value(roh)
-        .map_err(|e| format!("Antwort auf imker-holen-tool ist unlesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the answer of imker-holen-tool: {e}"))?;
 
     Ok(liste
         .dateien
@@ -166,7 +166,7 @@ fn abgleichen(args: &[String]) -> Result<(), String> {
     let ordner = ordner.unwrap_or_default();
 
     if !ordner.is_dir() {
-        return Err(format!("{} ist kein Ordner.", ordner.display()));
+        return Err(format!("{} is not a folder.", ordner.display()));
     }
 
     let connection = config::load()?;
@@ -185,13 +185,13 @@ fn abgleichen(args: &[String]) -> Result<(), String> {
 
         if groesse > GRENZE_BYTES {
             uebersprungen.push(format!(
-                "{pfad} ({groesse} Bytes, gespiegelt wird bis {GRENZE_BYTES})"
+                "{pfad} ({groesse} bytes, mirrored up to {GRENZE_BYTES})"
             ));
             continue;
         }
 
         let Ok(bytes) = std::fs::read(&datei) else {
-            fehler.push(format!("{pfad}: nicht lesbar"));
+            fehler.push(format!("{pfad}: not readable"));
             continue;
         };
 
@@ -266,7 +266,7 @@ fn abgleichen(args: &[String]) -> Result<(), String> {
         println!("{zusammen}");
     } else {
         println!(
-            "{name}: {} geschickt, {} gelöscht, {} übersprungen, {} Fehler",
+            "{name}: {} sent, {} deleted, {} skipped, {} errors",
             geschickt.len(),
             geloescht.len(),
             uebersprungen.len(),
@@ -281,7 +281,7 @@ fn abgleichen(args: &[String]) -> Result<(), String> {
     if fehler.is_empty() {
         Ok(())
     } else {
-        Err(format!("{} Datei(en) nicht gespiegelt.", fehler.len()))
+        Err(format!("{} file(s) not mirrored.", fehler.len()))
     }
 }
 
@@ -298,7 +298,7 @@ fn holen(args: &[String]) -> Result<(), String> {
 
     if !leer {
         return Err(format!(
-            "{} gibt es schon — eine vorhandene Arbeitskopie wird nie überschrieben.",
+            "{} exists already — an existing working copy is never overwritten.",
             ordner.display()
         ));
     }
@@ -316,9 +316,7 @@ fn holen(args: &[String]) -> Result<(), String> {
             .any(|teil| teil.is_empty() || teil == "." || teil == "..")
             || pfad.starts_with('/')
         {
-            return Err(format!(
-                "`{pfad}` ist kein Pfad innerhalb eines Keeper-Ordners."
-            ));
+            return Err(format!("`{pfad}` is not a path inside a keeper folder."));
         }
 
         let roh = mcp::call_tool(
@@ -328,7 +326,7 @@ fn holen(args: &[String]) -> Result<(), String> {
             serde_json::json!({ "rechner": rechner, "name": name, "pfad": pfad }),
         )?;
         let datei: Datei = serde_json::from_value(roh)
-            .map_err(|e| format!("Antwort auf imker-holen-tool ist unlesbar: {e}"))?;
+            .map_err(|e| format!("Cannot read the answer of imker-holen-tool: {e}"))?;
 
         if datei.pfad.is_none() {
             continue;
@@ -355,7 +353,7 @@ fn holen(args: &[String]) -> Result<(), String> {
     if args.iter().any(|a| a == "--json") {
         println!("{}", serde_json::json!({ "geholt": geholt }));
     } else {
-        println!("{geholt} Datei(en) nach {} geholt.", ordner.display());
+        println!("{geholt} file(s) fetched into {}.", ordner.display());
     }
 
     Ok(())
@@ -373,7 +371,7 @@ fn beendet(args: &[String]) -> Result<(), String> {
         serde_json::json!({ "rechner": rechner, "name": name, "beendet": true }),
     )?;
 
-    println!("{name} ist in AI Brain als beendet vermerkt.");
+    println!("{name} is marked as ended in AI Brain.");
 
     Ok(())
 }

@@ -53,13 +53,13 @@ pub fn als_prozess() -> Result<(), String> {
 
     std::io::stdin()
         .read_to_string(&mut hinein)
-        .map_err(|e| format!("Menü nicht von stdin lesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the menu from stdin: {e}"))?;
 
     let eintraege: Vec<Eintrag> = serde_json::from_str(hinein.trim())
-        .map_err(|e| format!("Menü nicht lesbar ({e}). Erwartet wird die Liste aus `menue`."))?;
+        .map_err(|e| format!("Cannot read the menu ({e}). Expected the list from `menue`."))?;
 
     if eintraege.is_empty() {
-        return Err("Leeres Menü — da gäbe es nichts zu zeigen.".into());
+        return Err("Empty menu — there would be nothing to show.".into());
     }
 
     geduld_wecken();
@@ -68,7 +68,7 @@ pub fn als_prozess() -> Result<(), String> {
 
     if let Some(aktion) = gewaehlt {
         let zeile =
-            serde_json::to_string(&aktion).map_err(|e| format!("Aktion nicht schreibbar: {e}"))?;
+            serde_json::to_string(&aktion).map_err(|e| format!("Cannot write the action: {e}"))?;
 
         println!("{zeile}");
     }
@@ -97,19 +97,19 @@ pub fn als_prozess() -> Result<(), String> {
 /// gegen ein Schachbrett gelegt: So ist zu sehen, wo etwas durchscheint,
 /// statt es für einen Farbton zu halten.
 pub fn als_bild(pfad: Option<&str>) -> Result<(), String> {
-    let pfad = pfad.ok_or("Wohin? `--menue-bild <datei.ppm>`")?;
+    let pfad = pfad.ok_or("Where to? `--menue-bild <file.ppm>`")?;
 
     let mut hinein = String::new();
 
     std::io::stdin()
         .read_to_string(&mut hinein)
-        .map_err(|e| format!("Menü nicht von stdin lesbar: {e}"))?;
+        .map_err(|e| format!("Cannot read the menu from stdin: {e}"))?;
 
     let eintraege: Vec<Eintrag> = serde_json::from_str(hinein.trim())
-        .map_err(|e| format!("Menü nicht lesbar ({e}). Erwartet wird die Liste aus `menue`."))?;
+        .map_err(|e| format!("Cannot read the menu ({e}). Expected the list from `menue`."))?;
 
     if eintraege.is_empty() {
-        return Err("Leeres Menü — da gäbe es nichts zu zeigen.".into());
+        return Err("Empty menu — there would be nothing to show.".into());
     }
 
     // Die Skalierung über eine Variable, damit sich derselbe Kasten in
@@ -173,9 +173,9 @@ pub fn als_bild(pfad: Option<&str>) -> Result<(), String> {
         }
     }
 
-    std::fs::write(pfad, ppm).map_err(|e| format!("{pfad} nicht schreibbar: {e}"))?;
+    std::fs::write(pfad, ppm).map_err(|e| format!("{pfad} not writable: {e}"))?;
 
-    println!("{pfad}: {breite}×{hoehe} bei Skalierung {skalierung}");
+    println!("{pfad}: {breite}×{hoehe} at scale {skalierung}");
 
     Ok(())
 }
@@ -248,11 +248,10 @@ impl Fenster {
 
         self.schliessen();
 
-        let selbst =
-            std::env::current_exe().map_err(|e| format!("Eigenen Pfad nicht gefunden: {e}"))?;
+        let selbst = std::env::current_exe().map_err(|e| format!("Own path not found: {e}"))?;
 
         let text =
-            serde_json::to_string(eintraege).map_err(|e| format!("Menü nicht schreibbar: {e}"))?;
+            serde_json::to_string(eintraege).map_err(|e| format!("Cannot write the menu: {e}"))?;
 
         let mut kind = Command::new(&selbst)
             .arg("--menue")
@@ -260,19 +259,16 @@ impl Fenster {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| format!("Menüfenster nicht startbar: {e}"))?;
+            .map_err(|e| format!("Menu window could not be started: {e}"))?;
 
         // Der Schreibzeiger muss weg, sonst liest das Kind bis zum Sankt
         // Nimmerleinstag auf das Ende der Eingabe.
         {
-            let mut hinein = kind
-                .stdin
-                .take()
-                .ok_or("Menüfenster nimmt keine Eingabe an.")?;
+            let mut hinein = kind.stdin.take().ok_or("Menu window takes no input.")?;
 
             hinein
                 .write_all(text.as_bytes())
-                .map_err(|e| format!("Menü nicht übergebbar: {e}"))?;
+                .map_err(|e| format!("Cannot hand over the menu: {e}"))?;
         }
 
         let heraus = kind.stdout.take();

@@ -203,8 +203,8 @@ fn configure_tools() -> Result<(), String> {
     // einen MCP-Eintrag, der beim Start sofort scheitert.
     let connection = config::load()?;
 
-    println!("Instanz : {}", connection.base_url);
-    println!("Gerät   : {}", connection.device_name);
+    println!("Instance : {}", connection.base_url);
+    println!("Device   : {}", connection.device_name);
     println!();
 
     let (path, geraeumt) = config::write_claude_config_mit_bericht()?;
@@ -215,7 +215,7 @@ fn configure_tools() -> Result<(), String> {
     // sucht an der falschen Stelle.
     for schluessel in &geraeumt {
         println!(
-            "              alter Eintrag „{schluessel}“ entfernt (zeigte auf eine frühere Fassung)"
+            "              old entry \"{schluessel}\" removed (pointed to an earlier version)"
         );
     }
 
@@ -224,24 +224,24 @@ fn configure_tools() -> Result<(), String> {
     // Lauf schlicht falsch.
     match config::write_codex_config()? {
         Some(stand) => println!("Codex       : {}", stand.wort()),
-        None => println!("Codex       : nicht installiert, übersprungen"),
+        None => println!("Codex       : not installed, skipped"),
     }
 
     match config::write_pi_config()? {
         Some(stand) => println!("pi          : {}", stand.wort()),
-        None => println!("pi          : nicht installiert, übersprungen"),
+        None => println!("pi          : not installed, skipped"),
     }
 
     // Zuletzt, und das ist keine Reihenfolge nach Geschmack: `imkr account
     // sync` verteilt die mcpServers AUS `~/.claude.json` in die Konten. Vor
     // dem Schreiben aufgerufen, verteilte es den alten Stand.
     match config::imkr_konten_versorgen()? {
-        Some(_) => println!("imkr-Konten : über „imkr account sync“ versorgt"),
-        None => println!("imkr-Konten : imkr nicht installiert, übersprungen"),
+        Some(_) => println!("imkr accounts: supplied via \"imkr account sync\""),
+        None => println!("imkr accounts: imkr not installed, skipped"),
     }
 
     println!();
-    println!("Starte die Werkzeuge neu, damit die Einträge greifen.");
+    println!("Restart the tools so the entries take effect.");
 
     Ok(())
 }
@@ -299,7 +299,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         Some(other) => {
-            eprintln!("Unbekannter Befehl: {other}\n");
+            eprintln!("Unknown command: {other}\n");
             print!("{USAGE}");
             return ExitCode::FAILURE;
         }
@@ -311,7 +311,7 @@ fn main() -> ExitCode {
             // Fehler gehen immer nach stderr: im `mcp`-Modus ist stdout der
             // JSON-RPC-Kanal, dort würde eine Fehlermeldung das Protokoll
             // zerstören und Claude Code mit einem Parse-Fehler abbrechen.
-            eprintln!("Fehler: {err}");
+            eprintln!("Error: {err}");
             ExitCode::FAILURE
         }
     }

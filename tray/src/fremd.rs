@@ -163,13 +163,13 @@ pub fn pruefen() -> Result<(), String> {
         let ausgabe = std::process::Command::new("launchctl")
             .arg("managername")
             .output()
-            .map_err(|e| format!("launchctl nicht startbar: {e}"))?;
+            .map_err(|e| format!("launchctl could not be started: {e}"))?;
 
         let name = String::from_utf8_lossy(&ausgabe.stdout).trim().to_string();
 
         if name != "Aqua" {
             return Err(format!(
-                "Keine Fenster-Sitzung (launchctl managername: {name}) — hier gibt es keine Menüleiste."
+                "No window session (launchctl managername: {name}) — there is no menu bar here."
             ));
         }
     }
@@ -179,7 +179,7 @@ pub fn pruefen() -> Result<(), String> {
         let sitzung = std::env::var("SESSIONNAME").unwrap_or_default();
 
         if sitzung.eq_ignore_ascii_case("Services") {
-            return Err("Dienstsitzung ohne Infobereich.".into());
+            return Err("Service session without a notification area.".into());
         }
     }
 
@@ -309,7 +309,7 @@ pub fn starten() -> Result<(), String> {
                         symbol = Some(t);
                     }
                     Err(e) => {
-                        eprintln!("Kein Tray verfügbar: {e}");
+                        eprintln!("No tray available: {e}");
                         *lauf = ControlFlow::ExitWithCode(1);
                     }
                 }

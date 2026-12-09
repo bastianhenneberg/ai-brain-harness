@@ -251,42 +251,86 @@ fn read_list(args: &[String], i: usize, option: &str) -> Result<Vec<String>, Str
         .collect())
 }
 
-pub fn run(args: &[String]) -> Result<(), String> {
-    let mut device: Option<String> = None;
-    let mut set: Option<Vec<String>> = None;
-    let mut all = false;
-    let mut show_only = false;
-    let mut add: Vec<String> = Vec::new();
-    let mut remove: Vec<String> = Vec::new();
+/// What `select` was asked to do.
+struct Options {
+    device: Option<String>,
+    set: Option<Vec<String>>,
+    all: bool,
+    show_only: bool,
+    add: Vec<String>,
+    remove: Vec<String>,
+}
 
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--geraet" | "--gerät" => {
-                i += 1;
-                device = args.get(i).cloned();
-            }
-            "--setzen" => {
-                i += 1;
-                set = Some(read_list(args, i, "--set")?);
-            }
-            "--dazu" => {
-                i += 1;
-                add.extend(read_list(args, i, "--add")?);
-            }
-            "--weg" => {
-                i += 1;
-                remove.extend(read_list(args, i, "--remove")?);
-            }
-            "--alles" => all = true,
-            "--zeigen" => show_only = true,
-            other => return Err(format!("Unknown option for select: {other}")),
-        }
-        i += 1;
+/// Where a choice is saved, and under which name it is shown.
+struct Target<'a> {
+    connection: &'a Connection,
+    token: &'a str,
+    device: Option<&'a str>,
+    device_name: &'a str,
+}
+
+impl Target<'_> {
+    fn save(&self, mode: &str, list: &[String]) -> Result<(), String> {
+        save(
+            self.connection,
+            self.token,
+            self.device,
+            mode,
+            list,
+            self.device_name,
+        )
     }
+}
 
-    let changes_single = !add.is_empty() || !remove.is_empty();
-    if changes_single && (all || set.is_some()) {
+/// The choice as it is being edited.
+struct Choice {
+    mode: String,
+    chosen: BTreeSet<String>,
+    typed: bool,
+}
+
+/// One line typed in the interactive list.
+#[derive(Debug, PartialEq)]
+enum Key<'a> {
+    /// Enter: save and leave.
+    Save,
+    /// Leave without saving.
+    Cancel,
+    /// Switch to "all".
+    All,
+    /// Switch to "choice" with nothing ticked.
+    None,
+    /// `/word`: search, the word after the slash.
+    Search(&'a str),
+    /// Anything else: numbers to toggle.
+    Toggle(&'a str),
+}
+
+impl<'a> Key<'a> {
+    fn parse(input: &'a str) -> Self {
+        match input {
+            "" => Key::Save,
+            "q" | "Q" | "quit" | "abbruch" => Key::Cancel,
+            "all" | "alles" | "alle" => Key::All,
+            "none" | "keine" => Key::None,
+            search if search.starts_with('/') => Key::Search(&search[1..]),
+            numbers => Key::Toggle(numbers),
+        }
+    }
+}
+
+/// What the interactive loop does after a key.
+enum Next {
+    Continue,
+    Save,
+    Cancel,
+}
+
+pub fn run(args: &[String]) -> Result<(), String> {
+    let options = parse_options(args)?;
+
+    let changes_single = !options.add.is_empty() || !options.remove.is_empty();
+    if changes_single && (options.all || options.set.is_some()) {
         return Err(
             "--add/--remove change the existing choice; not together with --set or --all."
                 .to_string(),
@@ -302,20 +346,21 @@ pub fn run(args: &[String]) -> Result<(), String> {
         GET_TOOL,
         serde_json::json!({
             "catalogue": true,
-            "device": device.clone().unwrap_or_default(),
+            "device": options.device.clone().unwrap_or_default(),
         }),
     )?;
 
     let catalogue = read_catalogue(&state);
-    let choice = Auswahl::read(&state);
-    let typed = choice.typed;
-    let mut chosen: BTreeSet<String> = choice.as_keys(&catalogue);
-
-    let mut mode = state
-        .get("mode")
-        .and_then(|m| m.as_str())
-        .unwrap_or(MODE_ALL)
-        .to_string();
+    let read = Auswahl::read(&state);
+    let mut choice = Choice {
+        typed: read.typed,
+        chosen: read.as_keys(&catalogue),
+        mode: state
+            .get("mode")
+            .and_then(|m| m.as_str())
+            .unwrap_or(MODE_ALL)
+            .to_string(),
+    };
 
     let device_name = state
         .get("device")
@@ -323,81 +368,36 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .unwrap_or("this machine")
         .to_string();
 
+    let target = Target {
+        connection: &connection,
+        token: &token,
+        device: options.device.as_deref(),
+        device_name: &device_name,
+    };
+
     // Non-interactive paths first: they work without a terminal and are the
     // way for scripts and agents.
-    if all {
+    if options.all {
         // Chosen MCP servers stay chosen — "all" turns them neither on nor off.
-        let list = to_save(MODE_ALL, &chosen, typed);
+        let list = to_save(MODE_ALL, &choice.chosen, choice.typed);
 
-        return save(
-            &connection,
-            &token,
-            device.as_deref(),
-            MODE_ALL,
-            &list,
-            &device_name,
-        );
+        return target.save(MODE_ALL, &list);
     }
 
     if changes_single {
-        // Resolve everything first, then change: an unknown or ambiguous name
-        // aborts before anything is saved.
-        let mut errors = Vec::new();
-        let mut resolved = |names: &[String]| -> Vec<String> {
-            names
-                .iter()
-                .filter_map(|n| resolve(n, &catalogue).map_err(|e| errors.push(e)).ok())
-                .collect()
-        };
-        let add = resolved(&add);
-        let remove = resolved(&remove);
-
-        if !errors.is_empty() {
-            for f in &errors {
-                eprintln!("{f}");
-            }
-            return Err("Nothing saved.".to_string());
-        }
-
-        let (changed, notes) = change(&mode, &mut chosen, &add, &remove);
-        for m in &notes {
-            println!("{m}");
-        }
-
-        if !changed {
-            println!("Nothing changed.");
-            return Ok(());
-        }
-
-        let list = to_save(&mode, &chosen, typed);
-
-        return save(
-            &connection,
-            &token,
-            device.as_deref(),
-            &mode,
-            &list,
-            &device_name,
-        );
+        return change_single(&target, &mut choice, &catalogue, &options);
     }
 
-    if let Some(list) = set {
-        return save(
-            &connection,
-            &token,
-            device.as_deref(),
-            MODE_CHOICE,
-            &list,
-            &device_name,
-        );
+    if let Some(list) = &options.set {
+        return target.save(MODE_CHOICE, list);
     }
 
-    if show_only || !std::io::stdin().is_terminal() {
+    if options.show_only || !std::io::stdin().is_terminal() {
         // Without a terminal nothing is asked — otherwise a run would hang in
         // a prompt nobody sees until the time limit hits.
-        show(&device_name, &mode, &chosen, &catalogue);
+        show(&device_name, &choice.mode, &choice.chosen, &catalogue);
 
-        if !show_only {
+        if !options.show_only {
             println!();
             println!("No terminal — nothing changed.");
             println!(
@@ -408,8 +408,94 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
 
+    interactive(&target, &mut choice, &catalogue)
+}
+
+fn parse_options(args: &[String]) -> Result<Options, String> {
+    let mut options = Options {
+        device: None,
+        set: None,
+        all: false,
+        show_only: false,
+        add: Vec::new(),
+        remove: Vec::new(),
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--geraet" | "--gerät" => {
+                i += 1;
+                options.device = args.get(i).cloned();
+            }
+            "--setzen" => {
+                i += 1;
+                options.set = Some(read_list(args, i, "--set")?);
+            }
+            "--dazu" => {
+                i += 1;
+                options.add.extend(read_list(args, i, "--add")?);
+            }
+            "--weg" => {
+                i += 1;
+                options.remove.extend(read_list(args, i, "--remove")?);
+            }
+            "--alles" => options.all = true,
+            "--zeigen" => options.show_only = true,
+            other => return Err(format!("Unknown option for select: {other}")),
+        }
+        i += 1;
+    }
+
+    Ok(options)
+}
+
+/// `--add` / `--remove`: change the existing choice by name.
+fn change_single(
+    target: &Target,
+    choice: &mut Choice,
+    catalogue: &[Entry],
+    options: &Options,
+) -> Result<(), String> {
+    // Resolve everything first, then change: an unknown or ambiguous name
+    // aborts before anything is saved.
+    let mut errors = Vec::new();
+    let mut resolved = |names: &[String]| -> Vec<String> {
+        names
+            .iter()
+            .filter_map(|n| resolve(n, catalogue).map_err(|e| errors.push(e)).ok())
+            .collect()
+    };
+    let add = resolved(&options.add);
+    let remove = resolved(&options.remove);
+
+    if !errors.is_empty() {
+        for f in &errors {
+            eprintln!("{f}");
+        }
+        return Err("Nothing saved.".to_string());
+    }
+
+    let (changed, notes) = change(&choice.mode, &mut choice.chosen, &add, &remove);
+    for m in &notes {
+        println!("{m}");
+    }
+
+    if !changed {
+        println!("Nothing changed.");
+        return Ok(());
+    }
+
+    let list = to_save(&choice.mode, &choice.chosen, choice.typed);
+
+    target.save(&choice.mode, &list)
+}
+
+/// The interactive list: show, read a line, handle it — until saved or
+/// cancelled.
+fn interactive(target: &Target, choice: &mut Choice, catalogue: &[Entry]) -> Result<(), String> {
     loop {
-        show(&device_name, &mode, &chosen, &catalogue);
+        show(target.device_name, &choice.mode, &choice.chosen, catalogue);
         println!();
         println!("Numbers toggle · \"all\" · \"none\" · \"/word\" searches · Enter saves · \"q\" cancels");
         print!("> ");
@@ -431,94 +517,99 @@ pub fn run(args: &[String]) -> Result<(), String> {
             return Ok(());
         }
 
-        let input = line.trim();
+        match handle_key(Key::parse(line.trim()), choice, catalogue) {
+            Next::Continue => {}
+            Next::Save => {
+                let list = to_save(&choice.mode, &choice.chosen, choice.typed);
 
-        match input {
-            "" => {
-                let list = to_save(&mode, &chosen, typed);
-
-                return save(
-                    &connection,
-                    &token,
-                    device.as_deref(),
-                    &mode,
-                    &list,
-                    &device_name,
-                );
+                return target.save(&choice.mode, &list);
             }
-            "q" | "Q" | "quit" | "abbruch" => {
+            Next::Cancel => {
                 println!("Cancelled, nothing changed.");
 
                 return Ok(());
             }
-            "all" | "alles" | "alle" => {
-                mode = MODE_ALL.to_string();
-            }
-            "none" | "keine" => {
-                mode = MODE_CHOICE.to_string();
-                chosen.clear();
-            }
-            search if search.starts_with('/') => {
-                let word = search[1..].trim().to_lowercase();
-                let hits: Vec<&Entry> = catalogue
-                    .iter()
-                    .filter(|e| {
-                        e.slug.to_lowercase().contains(&word)
-                            || e.name.to_lowercase().contains(&word)
-                    })
-                    .collect();
-
-                println!();
-                if hits.is_empty() {
-                    println!("Nothing found for \"{word}\".");
-                } else {
-                    for e in hits {
-                        let number = catalogue
-                            .iter()
-                            .position(|k| k.key() == e.key())
-                            .unwrap_or(0)
-                            + 1;
-                        println!(
-                            "  {number:>3} [{}] {} ({})",
-                            if chosen.contains(&e.key()) { "x" } else { " " },
-                            e.name,
-                            e.kind
-                        );
-                    }
-                }
-                println!();
-            }
-            _ => {
-                let mut unknown: Vec<String> = Vec::new();
-
-                for part in input.split_whitespace() {
-                    match part.parse::<usize>() {
-                        Ok(n) if n >= 1 && n <= catalogue.len() => {
-                            let entry = &catalogue[n - 1];
-                            let key = entry.key();
-                            if !chosen.remove(&key) {
-                                chosen.insert(key);
-                            }
-                            // As soon as someone chooses one by one, "all" is
-                            // no longer meant — otherwise you tick something
-                            // and nothing changes, because everything applies
-                            // anyway. MCP servers are the exception: they
-                            // never belong to "all", so ticking one does not
-                            // mean unticking the rest.
-                            if !entry.is_mcp() {
-                                mode = MODE_CHOICE.to_string();
-                            }
-                        }
-                        _ => unknown.push(part.to_string()),
-                    }
-                }
-
-                if !unknown.is_empty() {
-                    println!();
-                    println!("Not a valid number: {}", unknown.join(", "));
-                }
-            }
         }
+    }
+}
+
+/// Applies one typed line to the choice.
+fn handle_key(key: Key, choice: &mut Choice, catalogue: &[Entry]) -> Next {
+    match key {
+        Key::Save => return Next::Save,
+        Key::Cancel => return Next::Cancel,
+        Key::All => {
+            choice.mode = MODE_ALL.to_string();
+        }
+        Key::None => {
+            choice.mode = MODE_CHOICE.to_string();
+            choice.chosen.clear();
+        }
+        Key::Search(word) => search(word, &choice.chosen, catalogue),
+        Key::Toggle(input) => toggle(input, choice, catalogue),
+    }
+
+    Next::Continue
+}
+
+/// `/word`: lists the entries whose slug or name contains the word.
+fn search(word: &str, chosen: &BTreeSet<String>, catalogue: &[Entry]) {
+    let word = word.trim().to_lowercase();
+    let hits: Vec<&Entry> = catalogue
+        .iter()
+        .filter(|e| e.slug.to_lowercase().contains(&word) || e.name.to_lowercase().contains(&word))
+        .collect();
+
+    println!();
+    if hits.is_empty() {
+        println!("Nothing found for \"{word}\".");
+    } else {
+        for e in hits {
+            let number = catalogue
+                .iter()
+                .position(|k| k.key() == e.key())
+                .unwrap_or(0)
+                + 1;
+            println!(
+                "  {number:>3} [{}] {} ({})",
+                if chosen.contains(&e.key()) { "x" } else { " " },
+                e.name,
+                e.kind
+            );
+        }
+    }
+    println!();
+}
+
+/// Numbers: toggles each listed entry.
+fn toggle(input: &str, choice: &mut Choice, catalogue: &[Entry]) {
+    let mut unknown: Vec<String> = Vec::new();
+
+    for part in input.split_whitespace() {
+        match part.parse::<usize>() {
+            Ok(n) if n >= 1 && n <= catalogue.len() => {
+                let entry = &catalogue[n - 1];
+                let key = entry.key();
+                if !choice.chosen.remove(&key) {
+                    choice.chosen.insert(key);
+                }
+                // As soon as someone chooses one by one, "all" is
+                // no longer meant — otherwise you tick something
+                // and nothing changes, because everything applies
+                // anyway. MCP servers are the exception: they
+                // never belong to "all", so ticking one does not
+                // mean unticking the rest.
+                if !entry.is_mcp() {
+                    choice.mode = MODE_CHOICE.to_string();
+                }
+            }
+            _ => unknown.push(part.to_string()),
+        }
+    }
+
+    if !unknown.is_empty() {
+        println!();
+        println!("Not a valid number: {}", unknown.join(", "));
     }
 }
 

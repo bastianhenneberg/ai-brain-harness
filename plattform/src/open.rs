@@ -39,7 +39,7 @@ pub fn command() -> (&'static str, &'static [&'static str]) {
 /// returns 0 on some systems and does nothing. That is why the assistant
 /// **always** shows the address as well instead of relying on this value.
 #[must_use]
-pub fn now(target: &str) -> bool {
+pub fn launch(target: &str) -> bool {
     let (program, leading_args) = command();
 
     Command::new(program)

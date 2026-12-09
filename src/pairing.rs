@@ -233,7 +233,7 @@ fn device_flow(
     println!("  {address}");
 
     if browser && browser_makes_sense() {
-        if ai_brain_plattform::open::now(address) {
+        if ai_brain_plattform::open::launch(address) {
             println!();
             println!("  (Browser opened — if none shows up, use the address above.)");
         } else {

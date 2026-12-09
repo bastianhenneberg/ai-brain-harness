@@ -126,7 +126,7 @@ pub fn query() -> Knowledge {
 /// harness. What stays here is that a failed call does not matter to the
 /// tray: a log that does not open is annoying and nothing more.
 pub fn open(path: &str) {
-    let _ = ai_brain_plattform::open::now(path);
+    let _ = ai_brain_plattform::open::launch(path);
 }
 
 #[cfg(test)]

@@ -4,6 +4,13 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 0.12.1 — 2026-12-09
+
+- Code: one set of workspace lints with clippy::pedantic; unsafe code is denied outside the
+  platform crate's getuid(2). Comments and internal names are English, without ticket numbers,
+  dates or names.
+- Sizes and times that could overflow now saturate or fail instead of wrapping.
+
 ## 0.12.0 — 2026-12-09
 
 - Output, help texts, prompts and errors are in English; so are the README and the docs.

@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file.
 
 ## Unreleased
 
+## 0.11.0 — 2026-12-09
+
+- English command line: `setup`, `message send --from --to`, `notice send --kind --machine
+  --session --window`, `keepers sync --machine --folder`, `relay on|off`, `scheduler
+  --install`, `select --add|--remove|--set|--all`, `sync --prune --yes`, and the rest
+  (see `ai-brain-harness help`). The German names keep working.
+- The top-level help is in English.
+
 ## 0.10.2 — 2026-12-09
 
 - First release from the open-source repository `bastianhenneberg/ai-brain-harness`;

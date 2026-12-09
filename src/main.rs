@@ -29,6 +29,7 @@ mod anzeige;
 mod aufgaben;
 mod auftrag;
 mod chat;
+mod cli_names;
 mod config;
 mod dauerauftrag;
 mod devstack;
@@ -65,125 +66,122 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 AI Brain Harness
 
-Aufrufe:
-  ai-brain-harness einrichten [...]   Alles in einem Befehl: verbinden, abgleichen,
-                                  MCP eintragen, Leitung und Leiste anbieten
-  ai-brain-harness connect [domain]   Rechner mit einer AI-Brain-Instanz verbinden
-                                  (ohne Angabe: die Instanz, von der dieses
-                                  Programm kam)
-  ai-brain-harness mcp                Als MCP-Server laufen (startet Claude Code selbst)
-  ai-brain-harness select             Waehlen, welche Eintraege dieser Rechner bekommt
-  ai-brain-harness sync               Skills, Agents und gewaehlte MCP-Server abgleichen
-  ai-brain-harness erinnerungen [..]  Das Gedaechtnis mit AI Brain abgleichen
-  ai-brain-harness publish <name>     Einen lokalen Eintrag ins Repository geben
-  ai-brain-harness chat [...]         Ein Gespraech hier fuehren (kurz: `brain`)
-  ai-brain-harness agent [...]        Einen Agentenlauf hier starten
-  ai-brain-harness agents             Welche Agentenlaeufe hier laufen
-  ai-brain-harness schleife [...]     Der eigene Agentenloop, ohne fremde Befehlszeile
-                                  (<frage> | --liste | --eintragen | --messen)
-  ai-brain-harness aufgaben [...]     Offene Aufgaben eines Projekts (--projekt, --json)
-  ai-brain-harness auftraege          Was AI Brain fuer diesen Rechner bereitlegt
-  ai-brain-harness auftrag <nummer>   Einen Auftrag annehmen und abarbeiten
-  ai-brain-harness auftrag-melden ..  Ergebnis eines Auftrags nachtragen
-  ai-brain-harness daueraufgaben      Dauerauftraege dieses Rechners (--fahren, --json)
-  ai-brain-harness taktgeber [...]    Taktgeber fuer Auftraege und Dauerauftraege
-                                  (--einrichten [--takt <kalender>] |
-                                  --entfernen | --zustand)
-  ai-brain-harness nachricht ..       Nachrichten zwischen imkrs:
-                                  kontakte | senden <person> <text> |
-                                  abholen | bestaetigen <nummer>
-  ai-brain-harness meldung ..         imkr-Ereignisse im gemeinsamen Posteingang:
-                                  senden --art <blocked|done|failed|account|
-                                  message> --rechner <r> --sitzung <s>
-                                  --pane <n> [--fenster <n>] [--agent <name>]
-                                  [--link <url>] <titel> (Text auf stdin) |
-                                  gelesen [--json] | bestaetigen <nummer>
-  ai-brain-harness imker ..           Keeper-Ordner aus imkr ins AI Brain spiegeln:
-                                  abgleichen --rechner <r> --name <n> --ordner <pfad>
-                                  [--json] | holen … --ordner <pfad> (nur in einen
-                                  leeren Ordner) | beendet --rechner <r> --name <n>
-  ai-brain-harness freigabe [...]     Verzeichnisse fuer Laeufe mit mehr Rechten
-  ai-brain-harness leitung [...]      Live-Leitung: ein imkr-Pane in AI Brain zeigen
-                                  (an [--dauer 30m] | aus | status), Standard aus
-  ai-brain-harness tunnel [...]       Den Browser deines Rechners an einen Agenten
-                                  hier geben (start | status | stop)
-  ai-brain-harness devstack [..]      Einen lokalen Dev-Stack der Instanz ohne
-                                  Browser steuern (status | start | stop |
-                                  liste <projekt>)
-  ai-brain-harness logs <kennung>     Was ein Lauf geschrieben hat
-  ai-brain-harness stop <kennung>     Einen Lauf beenden
-  ai-brain-harness status [--json]    Haengt dieser Rechner? Prueft die Instanz echt
-                                  (Verbindung, Leitung, Tunnel, Taktgeber, Laeufe)
-  ai-brain-harness verbrauch [...]    Token und Zeit der Sitzungen melden
-                                  (melden | zeigen | stand | an | aus | hook)
-  ai-brain-harness configure          Traegt den MCP-Server in Claude Code und Codex ein
-  ai-brain-harness disconnect         Entfernt die lokale Verbindung
+Usage:
+  ai-brain-harness setup [...]        Everything in one go: connect, sync, register
+                                  MCP, offer the relay and the tray
+  ai-brain-harness connect [domain]   Connect this machine to an AI Brain instance
+                                  (without one: the instance this program came from)
+  ai-brain-harness mcp                Run as an MCP server (Claude Code starts it)
+  ai-brain-harness select             Choose which entries this machine gets
+  ai-brain-harness sync               Sync skills, agents and chosen MCP servers
+  ai-brain-harness memories [...]     Sync the memory with AI Brain
+  ai-brain-harness publish <name>     Publish a local entry to the repository
+  ai-brain-harness chat [...]         Have a conversation here (short: `brain`)
+  ai-brain-harness agent [...]        Start an agent run here
+  ai-brain-harness agents             Which agent runs are running here
+  ai-brain-harness loop [...]         The harness' own agent loop
+                                  (<question> | --list | --register | --measure)
+  ai-brain-harness tasks [...]        Open tasks of a project (--project, --json)
+  ai-brain-harness jobs               What AI Brain has queued for this machine
+  ai-brain-harness job <number>       Take a job and work through it
+  ai-brain-harness job-report ..      Report a job's result afterwards
+  ai-brain-harness routines           This machine's recurring jobs (--run, --json)
+  ai-brain-harness scheduler [...]    Timer for jobs and routines
+                                  (--install [--interval <calendar>] | --remove;
+                                  without a flag: its state)
+  ai-brain-harness message ..         Messages between imkrs:
+                                  contacts | send <person> <text|-> [--from <address>]
+                                  [--to <address>] | fetch | confirm <number>
+  ai-brain-harness notice ..          imkr events in the shared inbox:
+                                  send --kind <blocked|done|failed|account|message>
+                                  --machine <m> --session <s> --pane <n> [--window <n>]
+                                  [--agent <name>] [--link <url>] <title> (text on
+                                  stdin) | read [--json] | confirm <number>
+  ai-brain-harness keepers ..         Mirror imkr keeper folders into AI Brain:
+                                  sync --machine <m> --name <n> --folder <path>
+                                  [--json] | fetch … --folder <path> (into an empty
+                                  folder only) | ended --machine <m> --name <n>
+  ai-brain-harness grant [...]        Directories for runs with more rights
+                                  (add <dir> | rm <dir> | ls)
+  ai-brain-harness relay [...]        Live relay: show an imkr pane in AI Brain
+                                  (on [--duration 30m] | off | status), off by default
+  ai-brain-harness tunnel [...]       Lend this machine's browser to an agent
+                                  (start [--to <host>] [--here] | status | stop)
+  ai-brain-harness devstack [..]      Control a local dev stack of the instance
+                                  (status | start | stop | liste <project>)
+  ai-brain-harness logs <id>          What a run wrote (--lines <n>)
+  ai-brain-harness stop <id>          Stop a run
+  ai-brain-harness status [--json]    Is this machine stuck? Checks the instance for real
+                                  (connection, relay, tunnel, scheduler, runs)
+  ai-brain-harness usage [...]        Report tokens and time of sessions
+                                  (report | show | state | on | off | hook)
+  ai-brain-harness configure          Register the MCP server in Claude Code and Codex
+  ai-brain-harness disconnect         Remove the local connection
 
-Beispiel:
+  The German command and flag names of earlier versions keep working.
+
+Example:
   ai-brain-harness connect brain.example.com
 
-Optionen für `sync`:
-  --apply               Änderungen wirklich schreiben (ohne: erst fragen)
-  --only <name>         Nur diesen einen Eintrag
-  --force               Auch überschreiben, wo lokal geändert wurde
-                        (die lokale Fassung wird gesichert)
-  --aufraeumen          Nicht mehr ausgewählte Einträge entfernen — aber nur solche,
-                        die die CLI selbst geschrieben hat und die seither
-                        unverändert sind
-  --ja                  Nicht fragen, sichere Vorgabe nehmen: anwenden ja, aber
-                        nichts überschreiben und nichts entfernen. Dafür bleiben
-                        --force und --aufraeumen nötig.
+Options for `sync`:
+  --apply               Really write the changes (without: ask first)
+  --only <name>         Only this one entry
+  --force               Also overwrite what was changed locally
+                        (the local version is backed up)
+  --prune               Remove entries that are no longer chosen — only those the
+                        harness wrote itself and that are unchanged since
+  --yes                 Do not ask, take the safe default: apply, but overwrite
+                        and remove nothing; --force and --prune still apply.
 
-  Am Terminal fragt `sync` vor dem Anwenden und bei jedem strittigen Eintrag
-  einzeln (behalten / überschreiben / Unterschied ansehen). Ohne Terminal wird
-  NIE gefragt — dann gilt, was an Optionen dasteht.
+  At a terminal `sync` asks before applying and for each disputed entry
+  (keep / overwrite / show the difference). Without a terminal it NEVER asks —
+  then the options given decide.
 
-  MCP-Server (Typ mcp) traegt `sync` nur ein, wenn sie auf diesem Rechner per
-  `select` einzeln gewaehlt sind — nie ueber „alles“. Eingetragen wird in jede
-  Claude-Konfiguration (~/.claude.json, $CLAUDE_CONFIG_DIR, imkr-Konten) und
-  ueber `codex mcp add` in Codex. Die Konfiguration wird vorher gesichert.
+  `sync` registers MCP servers (type mcp) only when they are chosen one by one
+  on this machine with `select` — never through \u{201c}all\u{201d}. They go into every
+  Claude configuration (~/.claude.json, $CLAUDE_CONFIG_DIR, imkr accounts) and
+  through `codex mcp add` into Codex. The configuration is backed up first.
 
-Optionen für `agent`:
-  --task <N>            Aufgabe aus AI Brain (die Beschreibung wird geholt)
-  --projekt <slug>      Projekt, in dem gearbeitet wird
-  --modell claude|codex Welche Schleife gemietet wird (Vorgabe: claude)
-  --dir <Pfad>          Arbeitsverzeichnis (Vorgabe: das aktuelle)
-  --fortsetzen          Die letzte Unterhaltung in diesem Verzeichnis weiterfuehren
-  --sitzung <id>        Eine bestimmte Unterhaltung weiterfuehren (siehe `logs`)
-  --imkr                In einem neuen imkr-Fenster statt als Kindprozess
-  --zeitgrenze <Sek>    Nach dieser Zeit abbrechen (Vorgabe 3600, 0 = keine)
-  --schreibend          Darf Dateien schreiben, ohne zu fragen
-  --vollzugriff         Fragt nichts mehr („God-Mode“)
-  --trocken             Nur zeigen, was gestartet wuerde, samt Vorlauf
+Options for `agent`:
+  --task <N>            A task from AI Brain (its description is fetched)
+  --project <slug>      The project to work in
+  --model claude|codex  Which loop is used (default: claude)
+  --dir <path>          Working directory (default: the current one)
+  --continue            Continue the last conversation in this directory
+  --session <id>        Continue a given conversation (see `logs`)
+  --imkr                In a new imkr window instead of as a child process
+  --timeout <sec>       Stop after this time (default 3600, 0 = none)
+  --write               May write files without asking
+  --full-access         Asks nothing any more
+  --dry-run             Only show what would start, with its preamble
 
-  --schreibend und --vollzugriff gehen NUR in freigegebenen Verzeichnissen:
-    ai-brain-harness freigabe add ~/Development
+  --write and --full-access work ONLY in granted directories:
+    ai-brain-harness grant add ~/Development
 
-  Freie Woerter werden der Auftrag: `agent --projekt x \"Changelog schreiben\"`.
+  Free words become the task: `agent --project x \"write the changelog\"`.
 
-Optionen für `select`:
-  --zeigen              Nur anzeigen, nichts fragen und nichts aendern
-  --dazu a,b            Ohne Rueckfrage ergaenzen; der Modus bleibt (alles bleibt alles)
-  --weg a,b             Ohne Rueckfrage entfernen; der Modus bleibt
-                        Namen als typ/slug (mcp/playwright) oder eindeutiger Slug
-  --setzen a,b,c        Ohne Rueckfrage genau diese Eintraege setzen. ACHTUNG: stellt
-                        auf Modus auswahl und ERSETZT die ganze Liste — zum Ergaenzen
-                        --dazu nehmen
-  --alles               Ohne Rueckfrage auf alles stellen (auch kuenftige Eintraege;
-                        MCP-Server nie — die bleiben, wie sie einzeln gewaehlt sind)
-  --geraet <Name>       Ein anderes eigenes Geraet einstellen (Standard: dieser Rechner)
+Options for `select`:
+  --show                Only show, ask nothing and change nothing
+  --add a,b             Add without asking; the mode stays (all stays all)
+  --remove a,b          Remove without asking; the mode stays
+                        Names as type/slug (mcp/playwright) or a unique slug
+  --set a,b,c           Set exactly these entries without asking. CAUTION: switches
+                        to choice mode and REPLACES the whole list — use --add to add
+  --all                 Switch to all without asking (future entries too; never
+                        MCP servers — they stay as chosen one by one)
+  --device <name>       Set up another device of yours (default: this machine)
 
-  Ohne Terminal wird nie gefragt — dann zeigt `select` nur an.
+  Without a terminal it never asks — then `select` only shows.
 
-Optionen für `connect`:
-  --name <Gerätename>   Abweichender Gerätename (Standard: Hostname)
-  --no-claude-config    Claude-Code-Konfiguration nicht anfassen
-  --kein-browser        Die Bestätigungsseite nicht öffnen. Der Code und die
-                        Adresse stehen ohnehin im Terminal — über ssh ohne
-                        Anzeige wird sie von sich aus nicht geöffnet.
-  --neu                 Auch dann koppeln, wenn dieser Rechner schon verbunden ist.
-                        Legt einen ZWEITEN Gerätezugang an — für ein Update ist das
-                        nicht nötig, da genügt das Ersetzen des Programms.
+Options for `connect`:
+  --name <device name>  Another device name (default: the hostname)
+  --no-claude-config    Leave Claude Code's configuration alone
+  --no-browser          Do not open the confirmation page. The code and the
+                        address are in the terminal anyway — over ssh without a
+                        display it is not opened on its own.
+  --new                 Pair even when this machine is connected already.
+                        Creates a SECOND device access — not needed for an
+                        update, replacing the program is enough.
 ";
 
 /// Trägt den MCP-Server nachträglich in die vorhandenen Werkzeuge ein.
@@ -249,7 +247,7 @@ fn configure_tools() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = cli_names::normalize(std::env::args().skip(1).collect());
 
     // Vor allem anderen: die Ablage des alten Namens herüberholen.
     // Steht hier und nicht in `config_dir()`, weil das eine reine

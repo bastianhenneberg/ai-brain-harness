@@ -7,9 +7,13 @@ license = "MIT"
 publish = false
 repository = "https://github.com/bastianhenneberg/ai-brain-harness"
 
-# Keine. Alles hier ist Dateitext oder ein Aufruf von `launchctl`, `reg.exe`,
+# Nur serde: die Dateien der Leitung (`leitung.json`, `leitung-zustand.json`)
+# lesen Harness und Tray hier mit demselben Code; beide hatten serde schon.
+# Sonst ist alles Dateitext oder ein Aufruf von `launchctl`, `reg.exe`,
 # `xdg-open`, `open` bzw. `cmd /C start`.
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [lints]
 workspace = true

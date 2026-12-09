@@ -25,6 +25,12 @@
 )]
 pub mod autostart;
 pub mod open;
+#[allow(
+    unsafe_code,
+    reason = "proc_pidpath(3) on macOS, OpenProcess & co. on Windows, documented at each block"
+)]
+pub mod process;
+pub mod relay;
 
 pub use autostart::AutostartEntry;
 

@@ -233,6 +233,7 @@ pub fn start() -> Result<(), String> {
     });
 
     let mut control = Control::new(signal);
+    let mut reader = harness::Reader::default();
     let mut icon: Option<TrayIcon> = None;
     let mut mapping: HashMap<MenuId, Action> = HashMap::new();
     let mut shown: Option<(View, Option<String>)> = None;
@@ -317,7 +318,7 @@ pub fn start() -> Result<(), String> {
             Event::UserEvent(Message::IconClick) => control.toggle(),
 
             Event::UserEvent(Message::Tick) => {
-                control.knowledge = harness::query();
+                control.knowledge = reader.query();
 
                 if let Some(f) = control::take_error() {
                     control.last_error = Some(f);

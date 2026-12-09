@@ -42,20 +42,10 @@ impl std::fmt::Debug for Connection {
 /// message about a variable nobody there knows.
 pub use ai_brain_plattform::home_dir;
 
+/// The folder the harness keeps everything in. The rule lives in
+/// `ai-brain-plattform`, because the tray reads the relay's files there too.
 pub fn config_dir() -> Result<PathBuf, String> {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        return Ok(PathBuf::from(xdg).join("ai-brain-cli"));
-    }
-
-    // On Windows this belongs in %APPDATA%, not in a hidden folder in the
-    // home directory. XDG does not exist there.
-    if cfg!(windows) {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            return Ok(PathBuf::from(appdata).join("ai-brain-cli"));
-        }
-    }
-
-    Ok(home_dir()?.join(".config").join("ai-brain-cli"))
+    ai_brain_plattform::relay::store_dir()
 }
 
 pub fn config_path() -> Result<PathBuf, String> {

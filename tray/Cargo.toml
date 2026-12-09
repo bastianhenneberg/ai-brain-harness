@@ -2,7 +2,7 @@
 name = "ai-brain-tray"
 version = "0.6.1"
 edition = "2021"
-description = "Tray für den AI-Brain-Harness: zeigt die Live-Leitung und schaltet sie"
+description = "Tray for the AI Brain harness: shows the live relay and switches it"
 license = "MIT"
 publish = false
 repository = "https://github.com/bastianhenneberg/ai-brain-harness"
@@ -12,26 +12,26 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ai-brain-plattform = { path = "../plattform" }
 
-# Linux: StatusNotifierItem ueber D-Bus, reines Rust, ohne GTK.
-# Ohne tokio: der blockierende Weg ueber async-io reicht fuer ein Menue.
+# Linux: StatusNotifierItem over D-Bus, pure Rust, without GTK.
+# Without tokio: the blocking path over async-io is enough for a menu.
 #
-# Dazu seit v0.5.4 das eigene Menuefenster: wlr-layer-shell ueber
-# Wayland, auch das in reinem Rust.
+# Plus the tray's own menu window: wlr-layer-shell over Wayland, also in
+# pure Rust.
 #
-# `wayland-client` OHNE das Merkmal `system` — dann nimmt es die eigene
-# Rust-Fassung des Protokolls statt libwayland. Das ist hier keine Vorliebe,
-# sondern haelt drei Zusagen:
+# `wayland-client` WITHOUT the `system` feature: then it uses its own Rust
+# implementation of the protocol instead of libwayland. That is no matter of
+# taste here, it keeps three promises:
 #
-#   * Das Programm bleibt EINE Datei ohne Systembibliothek. Der Tray kommt
-#     per `curl | sh` auf einen Rechner; eine Abhaengigkeit, die beim Start
-#     fehlt, waere ein Tray, der nicht erscheint und nicht sagt warum.
-#   * Der Bau in der CI braucht kein `libwayland-dev`. Die Werkstatt baut
-#     heute ohne Systempakete, und das soll so bleiben.
-#   * Kein GTK, kein libxkbcommon, kein gtk-layer-shell. Der Tray laeuft
-#     auch auf einer Installation, die von GTK nichts weiss.
+#   * The program stays ONE file without a system library. The tray reaches
+#     a machine by `curl | sh`; a dependency missing at start would be a tray
+#     that does not appear and does not say why.
+#   * The CI build needs no `libwayland-dev`. The build runs without system
+#     packages today, and it should stay that way.
+#   * No GTK, no libxkbcommon, no gtk-layer-shell. The tray also runs on an
+#     installation that knows nothing of GTK.
 #
-# `fontdue` rastert die Buchstaben (reines Rust, no_std-faehig). Welche
-# Schrift, sagt `fc-match` — dieselbe Frage, die Omarchys Leiste stellt.
+# `fontdue` rasterises the glyphs (pure Rust, no_std capable). Which font,
+# `fc-match` says: the same question Omarchy's bar asks.
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.7", default-features = false, features = ["blocking", "async-io"] }
 wayland-client = "0.31"
@@ -39,13 +39,13 @@ wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 fontdue = { version = "0.9", default-features = false, features = ["std"] }
 
-# macOS und Windows: NSStatusItem bzw. Shell_NotifyIcon ueber tray-icon, dazu
-# tao als Ereignisschleife (beides nimmt die Leiste nur aus einem laufenden
-# Eventloop im Haupt-Faden an).
+# macOS and Windows: NSStatusItem or Shell_NotifyIcon through tray-icon, with
+# tao as the event loop (both bars accept the icon only from a running event
+# loop on the main thread).
 #
-# Je Plattform getrennt eingetragen, nicht gemeinsam: Unter Linux zieht
-# tray-icon GTK und libappindicator nach, und eine headless Installation soll
-# davon nichts wissen muessen. Der Tray fuer Linux braucht es ohnehin nicht.
+# Listed per platform, not shared: on Linux tray-icon pulls in GTK and
+# libappindicator, and a headless installation should not have to know about
+# that. The Linux tray does not need it anyway.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = { version = "0.26", default-features = false }
 tao = "0.37"

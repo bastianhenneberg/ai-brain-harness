@@ -2,7 +2,7 @@
 name = "ai-brain-harness"
 version = "0.12.3"
 edition = "2021"
-description = "Verbindet einen Rechner mit einer AI-Brain-Instanz, stellt deren MCP-Server bereit und startet lokale Agentenlaeufe"
+description = "Connects a machine to an AI Brain instance, serves its MCP server and starts local agent runs"
 license = "MIT"
 publish = false
 repository = "https://github.com/bastianhenneberg/ai-brain-harness"
@@ -23,8 +23,8 @@ lto = true
 codegen-units = 1
 opt-level = "z"
 
-# Der Tray ist ein eigenes Binary: Er braucht eine Desktop-Sitzung, der
-# Harness nicht — und ein Tray-Absturz soll keine Leitung kappen.
+# The tray is a binary of its own: it needs a desktop session, the harness
+# does not, and a tray crash must not cut a relay.
 [workspace]
 members = ["tray", "plattform"]
 

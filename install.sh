@@ -1,68 +1,70 @@
 #!/bin/sh
-# AI Brain Harness — Installation
+# AI Brain Harness — installation
 #
 #   curl -fsSL https://raw.githubusercontent.com/bastianhenneberg/ai-brain-harness/main/install.sh | sh
 #
-# Legt das Programm in ~/.local/bin ab und sorgt dafür, dass dieses
-# Verzeichnis in zsh und bash im PATH liegt. Vorhandene Einträge werden
-# erkannt, mehrfaches Ausführen ändert nichts doppelt.
+# Puts the program into ~/.local/bin and makes sure that directory is in the
+# PATH of zsh and bash. Existing entries are recognised, so running it again
+# adds nothing twice.
 #
-# Bewusst POSIX-sh: das Skript läuft, bevor irgendetwas über die Shell des
-# Nutzers bekannt ist.
+# POSIX sh on purpose: the script runs before anything is known about the
+# user's shell.
 #
-# Der empfohlene Weg ist der über die eigene Instanz
-# (`curl -fsSL https://deine-brain-domain.de/install.sh | sh`) — dort steckt
-# die Adresse schon im Befehl. Dieses Skript ist der Weg ohne Instanz.
+# The recommended way is through your own instance
+# (`curl -fsSL https://your-brain-domain.example/install.sh | sh`): there the
+# address is already part of the command. This script is the way without an
+# instance.
 
 set -eu
 
 REPO="bastianhenneberg/ai-brain-harness"
 REPO_URL="https://github.com/${REPO}.git"
 BIN_NAME="ai-brain-harness"
-# Der Befehl hiess bis zum 15.10.2026 `ai-brain-cli`. Davon haengen
-# MCP-Eintraege, `brain`, Skripte und das imkr-Plugin ab. Der alte Name bleibt
-# deshalb als Verweis, bis alle Rechner umgestellt sind.
-ALT_NAME="ai-brain-cli"
+# The command used to be called `ai-brain-cli`. MCP entries, `brain`, scripts
+# and the imkr plugin depend on that name, so it stays as a link until every
+# machine has moved over.
+OLD_NAME="ai-brain-cli"
 TRAY_NAME="ai-brain-tray"
 INSTALL_DIR="${AI_BRAIN_COMPANION_BIN_DIR:-$HOME/.local/bin}"
-MARKER="# ai-brain-harness: ~/.local/bin in den PATH"
+MARKER="# ai-brain-harness: ~/.local/bin in the PATH"
+# Earlier versions wrote this marker; a shell config that has it is done.
+OLD_MARKER="# ai-brain-harness: ~/.local/bin in den PATH"
 
 say() { printf '%s\n' "$*"; }
 warn() { printf '%s\n' "$*" >&2; }
-die() { printf 'Fehler: %s\n' "$*" >&2; exit 1; }
+die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 
 need() {
     command -v "$1" >/dev/null 2>&1 || die "$2"
 }
 
-# Ein Trap, einmal gesetzt. Zwei Traps in zwei Funktionen ueberschreiben sich
-# gegenseitig — und wer vor dem `trap` abbricht, laesst seine Dateien liegen.
-# Die Variablen werden erst beim Aufraeumen gelesen, also darf sie setzen, wer
-# will.
+# One trap, set once. Two traps in two functions overwrite each other, and
+# whoever stops before their `trap` leaves their files behind. The variables
+# are read only when cleaning up, so anyone may set them.
 work=""
 release_json=""
 
-aufraeumen() {
+clean_up() {
     [ -n "$work" ] && rm -rf "$work"
     [ -n "$release_json" ] && rm -f "$release_json"
     return 0
 }
 
-trap aufraeumen EXIT INT TERM
+trap clean_up EXIT INT TERM
 
-# --------------------------------------------------------------- fertig ----
+# --------------------------------------------------------------- release ----
 
-# Welches gebaute Programm passt zu diesem Rechner?
-ziel_erkennen() {
+# Which built program fits this machine?
+detect_target() {
     system="$(uname -s)"
     arch="$(uname -m)"
 
     case "$system/$arch" in
         Linux/x86_64)          echo "x86_64-unknown-linux-gnu" ;;
-        # Der Raspberry Pi. `arm64` steht daneben, weil nicht jeder
-        # Kernel `aarch64` meldet — dasselbe Programm, zwei Schreibweisen.
-        # Ein 32-Bit-ARM (`armv7l`, `armhf`) ist NICHT gemeint und faellt
-        # absichtlich in den Quelltext-Zweig.
+        # The Raspberry Pi. `arm64` is listed too because not every kernel
+        # reports `aarch64`: the same program, two spellings. A 32-bit ARM
+        # (`armv7l`, `armhf`) is NOT meant and falls into the source branch
+        # on purpose.
         Linux/aarch64|Linux/arm64)   echo "aarch64-unknown-linux-gnu" ;;
         Darwin/arm64|Darwin/aarch64) echo "aarch64-apple-darwin" ;;
         Darwin/x86_64)         echo "x86_64-apple-darwin" ;;
@@ -70,12 +72,11 @@ ziel_erkennen() {
     esac
 }
 
-# Die Adresse einer Datei im letzten Release — oder nichts.
+# The address of a file in the latest release, or nothing.
 #
-# Das Release wird EINMAL abgefragt und zwischengelegt: Der Tray fragt danach
-# noch einmal nach seiner eigenen Datei, und die GitHub-API zaehlt Abfragen
-# ohne Anmeldung (60 pro Stunde).
-release_laden() {
+# The release is fetched ONCE and kept: the tray asks again for its own file
+# afterwards, and the GitHub API counts unauthenticated requests (60 an hour).
+load_release() {
     [ -n "$release_json" ] && return 0
     command -v curl >/dev/null 2>&1 || return 1
 
@@ -91,34 +92,34 @@ release_laden() {
     return 0
 }
 
-release_adresse() {
-    datei="$1"
+release_url() {
+    file="$1"
 
-    release_laden || return 1
+    load_release || return 1
 
-    url="$(grep -o "https://[^\"]*/${datei}" "$release_json" | head -1)"
+    url="$(grep -o "https://[^\"]*/${file}" "$release_json" | head -1)"
 
     [ -n "$url" ] || return 1
     printf '%s\n' "$url"
 }
 
-# Versucht, das gebaute Programm aus dem letzten Release zu holen.
+# Tries to fetch the built program from the latest release.
 #
-# Gelingt das, spart es dem Nutzer eine Rust-Installation und eine halbe Minute
-# Bauzeit. Gelingt es nicht — kein Release, unbekannte Plattform, kein Netz —
-# faellt das Skript auf den Quelltext zurueck, statt abzubrechen.
+# If that works, the user needs no Rust installation and saves half a minute
+# of building. If it does not (no release, unknown platform, no network), the
+# script falls back to the source instead of giving up.
 download_release() {
-    ziel="$(ziel_erkennen)"
+    target="$(detect_target)"
 
-    [ -n "$ziel" ] || return 1
+    [ -n "$target" ] || return 1
     command -v curl >/dev/null 2>&1 || return 1
 
-    say "Suche ein gebautes Programm fuer $ziel …"
+    say "Looking for a built program for $target …"
 
-    # Beide Namen, neuester zuerst: Releases von vor dem 15.10.2026 tragen
-    # noch `ai-brain-cli-<ziel>`. Wer nur den neuen Namen sucht, laeuft an
-    # einer Datei vorbei, die daliegt.
-    url="$(release_adresse "${BIN_NAME}-${ziel}" || release_adresse "${ALT_NAME}-${ziel}")" || return 1
+    # Both names, newest first: older releases still carry
+    # `ai-brain-cli-<target>`. Looking only for the new name would miss a
+    # file that is there.
+    url="$(release_url "${BIN_NAME}-${target}" || release_url "${OLD_NAME}-${target}")" || return 1
 
     [ -n "$url" ] || return 1
 
@@ -129,96 +130,93 @@ download_release() {
     mkdir -p "$INSTALL_DIR"
     install -m 755 "$work/$BIN_NAME" "$INSTALL_DIR/$BIN_NAME"
 
-    say "Fertiges Programm uebernommen — kein Bau noetig."
+    say "Took the built program, nothing to build."
     return 0
 }
 
-# ---------------------------------------------------------------- bauen ----
+# ----------------------------------------------------------------- build ----
 
 build_from_source() {
-    need git "git wird gebraucht, ist aber nicht installiert."
-    need cargo "Rust (cargo) wird gebraucht. Installieren mit:
+    need git "git is needed but not installed."
+    need cargo "Rust (cargo) is needed. Install it with:
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-Danach eine neue Shell öffnen und dieses Skript erneut ausführen."
+Then open a new shell and run this script again."
 
-    # Auch bei Abbruch aufräumen — sonst bleiben Klone im temporären
-    # Verzeichnis liegen, jeder ein paar hundert Megabyte nach dem Bauen. Das
-    # macht der Trap oben.
+    # Clean up on abort as well, or clones pile up in the temporary
+    # directory, each a few hundred megabytes after building. The trap above
+    # does that.
     work="$(mktemp -d)"
 
-    say "Hole den Quelltext …"
+    say "Fetching the source …"
     git clone --depth 1 --quiet "$REPO_URL" "$work/src"
 
-    say "Baue (das dauert beim ersten Mal etwa eine halbe Minute) …"
+    say "Building (about half a minute the first time) …"
     ( cd "$work/src" && cargo build --release --quiet )
 
     mkdir -p "$INSTALL_DIR"
     install -m 755 "$work/src/target/release/$BIN_NAME" "$INSTALL_DIR/$BIN_NAME"
 
-    # Der Quelltext liegt schon da — den Tray von hier zu bauen kostet nur noch
-    # die Bauzeit. Gebaut wird er aber nur, wenn er auch angeboten wird.
-    quelltext="$work/src"
+    # The source is already here, so building the tray from it only costs the
+    # build time. It is built only if it is offered, though.
+    source_dir="$work/src"
 }
 
-# ------------------------------------------------------------------ Tray ----
+# ------------------------------------------------------------------ tray ----
 
-# `ai-brain-tray` zeigt die Live-Leitung in der Leiste und schaltet sie. Er
-# braucht eine Desktop-Sitzung; der Harness nicht. Deshalb wird er nicht
-# mitinstalliert, sondern angeboten — und nur dort, wo er etwas anzeigen kann.
+# `ai-brain-tray` shows the live relay in the bar and switches it. It needs a
+# desktop session; the harness does not. So it is not installed along with
+# it but offered, and only where it can show something.
 #
-#   AI_BRAIN_TRAY=0   nie anbieten
-#   AI_BRAIN_TRAY=1   anbieten, auch wenn die Erkennung unten daneben liegt
+#   AI_BRAIN_TRAY=0   never offer it
+#   AI_BRAIN_TRAY=1   offer it, even if the detection below gets it wrong
 
-# Ein Rechner, auf dem niemand vor dem Bildschirm sitzt, bekommt keinen Tray —
-# etwa der, auf dem AI Brain selbst und die Agenten laufen. Er kann trotzdem
-# eine Desktop-Sitzung HABEN, die Pruefung darunter faengt ihn also nicht ab.
-# Deshalb ein eigener Riegel: eine Markierungsdatei, die dort einmal angelegt
-# wird. Am Hostnamen laesst sich das nicht erkennen — der lautet auf vielen
-# Rechnern gleich (z. B. `omarchy`), und eine Pruefung darauf wuerde fremde
-# Laptops mitsperren.
+# A machine nobody sits in front of gets no tray, e.g. the one that runs AI
+# Brain itself and the agents. It can still HAVE a desktop session, so the
+# check below does not catch it. Hence a lock of its own: a marker file
+# created there once. The host name cannot tell: it is the same on many
+# machines (e.g. `omarchy`), and a check on it would lock out other people's
+# laptops too.
 #
 #   touch ~/.config/ai-brain-cli/kein-tray
-ist_ohne_bildschirm_markiert() {
+marked_headless() {
     [ -e "${XDG_CONFIG_HOME:-$HOME/.config}/ai-brain-cli/kein-tray" ]
 }
 
-# Gibt es hier eine Leiste, die ein Symbol annimmt?
+# Is there a bar here that takes an icon?
 #
-# Die Frage ist je Plattform eine andere, und sie muss je Plattform neu
-# beantwortet werden:
+# The question differs per platform and has to be answered per platform:
 #
-#   Linux   ein org.kde.StatusNotifierWatcher auf dem Sitzungsbus
-#   macOS   eine Fenster-Sitzung (launchctl managername sagt Aqua)
-#   sonst   nein
-hat_tray_sitzung() {
+#   Linux   an org.kde.StatusNotifierWatcher on the session bus
+#   macOS   a window session (launchctl managername says Aqua)
+#   other   no
+has_tray_session() {
     case "$(uname -s)" in
-        Linux)  hat_tray_linux ;;
-        Darwin) hat_tray_macos ;;
+        Linux)  has_tray_linux ;;
+        Darwin) has_tray_macos ;;
         *)      return 1 ;;
     esac
 }
 
-# macOS hat immer eine Menueleiste — wenn man in einer Fenster-Sitzung sitzt.
-# Ueber SSH oder aus einem Dienst heraus sagt `launchctl managername`
-# `Background` bzw. `StandardIO`, und dort gaebe es nichts, woran ein
-# NSStatusItem haengen koennte.
+# macOS always has a menu bar, as long as you sit in a window session. Over
+# SSH or from a service `launchctl managername` says `Background` or
+# `StandardIO`, and there would be nothing an NSStatusItem could hang on.
 #
-# Das ist weniger genau als der Watcher unter Linux: Es sagt „hier ist eine
-# Sitzung", nicht „hier nimmt etwas Symbole an". Mehr ist unter macOS nicht zu
-# holen — dafuer ist der stille Fall, den der Watcher abfaengt (Tray startet,
-# bleibt aber unsichtbar), dort nicht bekannt: Die Menueleiste ist Teil des
-# Systems und kein Programm, das fehlen kann.
-hat_tray_macos() {
+# That is less precise than the watcher on Linux: it says "there is a
+# session", not "something here takes icons". macOS offers no more. In
+# exchange the silent case the watcher catches (the tray starts but stays
+# invisible) does not happen there: the menu bar is part of the system, not a
+# program that can be missing.
+has_tray_macos() {
     command -v launchctl >/dev/null 2>&1 || return 1
     [ "$(launchctl managername 2>/dev/null)" = "Aqua" ]
 }
 
-# Eine Desktop-Sitzung MIT einer Leiste, die StatusNotifierItem bedient.
+# A desktop session WITH a bar that serves StatusNotifierItem.
 #
-# Beides muss stimmen. Ohne Sitzungsbus findet der Tray niemanden; ohne Watcher
-# startet er und bleibt unsichtbar — der unangenehmere Fall, weil nichts
-# darauf hinweist.
-hat_tray_linux() {
+# Both must hold. Without a session bus the tray finds nobody; without a
+# watcher it starts and stays invisible, the worse case, because nothing
+# points to it.
+has_tray_linux() {
     [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || return 1
 
     if command -v busctl >/dev/null 2>&1; then
@@ -246,13 +244,13 @@ hat_tray_linux() {
         return 1
     fi
 
-    # Kein Werkzeug, um zu fragen. Dann wird nicht geraten — ein Tray, der
-    # unsichtbar bleibt, ist schlimmer als keiner.
+    # No tool to ask with. Then do not guess: a tray that stays invisible is
+    # worse than none.
     return 1
 }
 
-# Ist der Tray hier ueberhaupt am Platz?
-tray_erwuenscht() {
+# Does the tray belong here at all?
+tray_wanted() {
     if [ "${AI_BRAIN_TRAY:-}" = "0" ]; then
         return 1
     fi
@@ -261,42 +259,36 @@ tray_erwuenscht() {
         return 0
     fi
 
-    # Bis zum 27.10.2026 stand hier ein Riegel gegen alles, was nicht Linux
-    # ist, mit der Begruendung: ksni spricht StatusNotifierItem ueber D-Bus,
-    # und das gibt es unter macOS und Windows nicht — ein Tray dort waere ein
-    # eigenes Programm mit eigener Signaturfrage.
+    # The tray serves both kinds of bar from ONE program (ksni on Linux,
+    # tray-icon on macOS and Windows), and it ships unsigned with an honest
+    # notice, see `tray_signature_notice`.
     #
-    # Die Technik stimmte, die Folgerung nicht: Der Tray haelt seit v0.3.0
-    # beide Leisten in EINEM Programm (ksni unter Linux, tray-icon unter macOS
-    # und Windows). Die Signaturfrage ist entschieden — unsigniert ausliefern
-    # und es ehrlich ansagen, siehe `tray_signatur_hinweis`.
-    #
-    # Windows faellt hier trotzdem heraus: Dieses Skript ist POSIX-sh, dort
-    # laeuft `install.ps1`.
+    # Windows still drops out here: this script is POSIX sh, there
+    # `install.ps1` runs.
     case "$(uname -s)" in
         Linux|Darwin) : ;;
         *)            return 1 ;;
     esac
 
-    if ist_ohne_bildschirm_markiert; then
-        say "Kein Tray: ~/.config/ai-brain-cli/kein-tray ist gesetzt — hier sitzt niemand vor dem Bildschirm."
+    if marked_headless; then
+        say "No tray: ~/.config/ai-brain-cli/kein-tray is set, nobody sits in front of this screen."
         return 1
     fi
 
-    if ! hat_tray_sitzung; then
-        say "Keine Desktop-Sitzung mit StatusNotifier gefunden — kein Tray."
-        say "Nachtraeglich:  AI_BRAIN_TRAY=1 sh install.sh"
+    if ! has_tray_session; then
+        say "No desktop session with a StatusNotifier found, no tray."
+        say "Later:  AI_BRAIN_TRAY=1 sh install.sh"
         return 1
     fi
 
     return 0
 }
 
-tray_holen() {
-    ziel="$(ziel_erkennen)"
+fetch_tray() {
+    target="$(detect_target)"
 
-    if [ -n "$ziel" ] && command -v curl >/dev/null 2>&1; then
-        url="$(release_adresse "${TRAY_NAME}-${ziel}" || true)"
+    if [ -n "$target" ] && command -v curl >/dev/null 2>&1; then
+        url="$(release_url "${TRAY_NAME}-${target}" || true)"
 
         if [ -n "${url:-}" ]; then
             tray_work="$(mktemp -d)"
@@ -312,199 +304,199 @@ tray_holen() {
         fi
     fi
 
-    # Kein Release, aber der Quelltext liegt vom Bauen noch da.
-    if [ -n "${quelltext:-}" ] && [ -d "$quelltext" ]; then
-        say "Baue den Tray aus dem Quelltext …"
-        ( cd "$quelltext" && cargo build --release --quiet -p "$TRAY_NAME" )
-        install -m 755 "$quelltext/target/release/$TRAY_NAME" "$INSTALL_DIR/$TRAY_NAME"
+    # No release, but the source is still here from building.
+    if [ -n "${source_dir:-}" ] && [ -d "$source_dir" ]; then
+        say "Building the tray from source …"
+        ( cd "$source_dir" && cargo build --release --quiet -p "$TRAY_NAME" )
+        install -m 755 "$source_dir/target/release/$TRAY_NAME" "$INSTALL_DIR/$TRAY_NAME"
         return 0
     fi
 
     return 1
 }
 
-# Was der Nutzer ueber die fehlende Signatur wissen muss — bevor es ihn
-# ueberrascht.
+# What the user has to know about the missing signature, before it surprises
+# them.
 #
-# Der Tray ist nicht signiert (Entscheidung vom 27.10.2026: jetzt ausliefern,
-# Signierung im Workflow vorbereitet). Das ist kein Grund zur Sorge, aber ein
-# Grund zur Ansage: Eine Warnung, die unerwartet kommt, sieht wie ein
-# kaputtes Programm aus. Eine, die angekuendigt wurde, ist eine Fussnote.
+# The tray is not signed (shipped now, signing prepared in the workflow).
+# That is no reason to worry, but a reason to say so: a warning that comes
+# unexpected looks like a broken program, one that was announced is a
+# footnote.
 #
-# Unter macOS ist der haeufige Fall ausdruecklich NICHT betroffen: `curl`
-# setzt kein `com.apple.quarantine`, also startet das Programm ohne
-# Rueckfrage. Gatekeeper meldet sich erst, wenn die Datei das Merkmal doch
-# traegt — etwa weil sie im Browser geholt oder aus einem Archiv entpackt
-# wurde. Genau dieser Unterschied gehoert dazugesagt, sonst sucht man den
-# Fehler an der falschen Stelle.
-tray_signatur_hinweis() {
+# On macOS the common case is explicitly NOT affected: `curl` sets no
+# `com.apple.quarantine`, so the program starts without asking. Gatekeeper
+# only speaks up when the file does carry the attribute, e.g. because it was
+# downloaded in a browser or unpacked from an archive. That difference has to
+# be said, or one looks for the fault in the wrong place.
+tray_signature_notice() {
     [ "$(uname -s)" = "Darwin" ] || return 0
 
     say ""
-    say "Hinweis: Der Tray ist nicht signiert (noch kein Apple-Zertifikat)."
-    say "So, wie er hier ankommt — per curl —, startet er trotzdem ohne"
-    say "Rueckfrage: curl setzt kein Quarantaene-Merkmal."
-    say "Sollte Gatekeeper sich doch melden (\"kann nicht geoeffnet werden,"
-    say "weil der Entwickler nicht verifiziert werden kann\"), hilft eins von:"
+    say "Note: the tray is not signed (no Apple certificate yet)."
+    say "The way it arrives here, by curl, it still starts without asking:"
+    say "curl sets no quarantine attribute."
+    say "Should Gatekeeper speak up anyway (\"cannot be opened because the"
+    say "developer cannot be verified\"), one of these helps:"
     say "  xattr -d com.apple.quarantine $INSTALL_DIR/$TRAY_NAME"
-    say "  oder: Systemeinstellungen → Datenschutz & Sicherheit → \"Dennoch oeffnen\""
+    say "  or: System Settings → Privacy & Security → \"Open Anyway\""
 }
 
-# Kennt das installierte Programm den Einrichtungsassistenten?
+# Does the installed program know the setup assistant?
 #
-# Die Sonde statt einer Versionspruefung: Eine Zahl zu vergleichen heisst,
-# zwei Stellen gleichzeitig zu pflegen. Was das Programm kann, sagt es selbst.
-# Dasselbe Muster wie bei `leitung dienst` weiter unten.
+# A probe instead of a version check: comparing a number means keeping two
+# places in step. What the program can do, it says itself. The same pattern
+# as for the relay service further down.
 #
-# Kennt es ihn, uebernimmt er die beiden Fragen (Tray-Autostart,
-# Leitungsdienst) und verbindet und gleicht ausserdem ab. Kennt er ihn nicht —
-# ein Rechner, der eine aeltere Fassung behaelt —, bleibt alles wie vorher.
-assistent_da() {
+# If it knows it, the assistant takes over both questions (tray autostart,
+# relay service) and also connects and syncs. If not (a machine that keeps an
+# older version), everything stays as before.
+has_assistant() {
     "$INSTALL_DIR/$BIN_NAME" einrichten --help 2>/dev/null \
         | grep -qE "ai-brain-harness (einrichten|setup)"
 }
 
-tray_anbieten() {
-    tray_erwuenscht || return 0
+offer_tray() {
+    tray_wanted || return 0
 
     say ""
-    say "Diese Sitzung kann einen Tray anzeigen — hole $TRAY_NAME …"
+    say "This session can show a tray, fetching $TRAY_NAME …"
 
-    if ! tray_holen; then
-        say "Kein Tray verfuegbar (kein Release, kein Quelltext)."
-        say "Von Hand:  cargo install --git https://github.com/${REPO} $TRAY_NAME"
+    if ! fetch_tray; then
+        say "No tray available (no release, no source)."
+        say "By hand:  cargo install --git https://github.com/${REPO} $TRAY_NAME"
         return 0
     fi
 
-    say "Tray installiert: $INSTALL_DIR/$TRAY_NAME"
+    say "Tray installed: $INSTALL_DIR/$TRAY_NAME"
 
-    tray_signatur_hinweis
+    tray_signature_notice
 
-    # Kennt das Programm den Assistenten, fragt ER nach dem Autostart — und
-    # zwar in derselben Reihe wie nach dem Leitungsdienst. Zwei Fragen aus
-    # einer Quelle statt zwei aus zweien.
-    if assistent_da; then
+    # If the program knows the assistant, IT asks about the autostart, in the
+    # same row as about the relay service. Two questions from one source
+    # instead of from two.
+    if has_assistant; then
         say ""
-        say "Autostart und Einrichtung macht gleich der Assistent."
+        say "The assistant takes care of autostart and setup in a moment."
         return 0
     fi
 
-    # „Nur auf Nachfrage" heisst: ein Mensch sagt ja.
+    # "Only on request" means: a human says yes.
     #
-    # Dieses Skript laeuft ueber `curl | sh` — die Standardeingabe ist dann die
-    # Leitung MIT DEM SKRIPT DARIN, nicht die Tastatur. Ein `read` wuerde das
-    # Skript anfressen. Gefragt wird deshalb ueber /dev/tty.
+    # This script runs through `curl | sh`, so standard input is the pipe
+    # WITH THE SCRIPT IN IT, not the keyboard. A `read` would eat into the
+    # script. So the question goes through /dev/tty.
     #
-    # Gibt es kein Terminal (Cron, Bereitstellung, Container), wird NICHT
-    # gefragt und NICHT eingerichtet: Autostart ist etwas, das jemand wollen
-    # muss.
+    # Without a terminal (cron, provisioning, container) nothing is asked and
+    # nothing set up: autostart is something someone has to want.
     if ! (exec 3< /dev/tty) 2>/dev/null; then
         say ""
-        say "Kein Terminal zum Fragen — Autostart nicht eingerichtet."
-        say "Spaeter von Hand:  $TRAY_NAME --autostart"
+        say "No terminal to ask, autostart not set up."
+        say "Later by hand:  $TRAY_NAME --autostart"
         return 0
     fi
 
-    printf 'Tray beim Anmelden automatisch starten? [j/N] ' > /dev/tty
-    antwort=""
-    read -r antwort < /dev/tty || antwort=""
+    printf 'Start the tray automatically at login? [y/N] ' > /dev/tty
+    answer=""
+    read -r answer < /dev/tty || answer=""
 
-    case "$antwort" in
+    case "$answer" in
         j|J|ja|Ja|JA|y|Y|yes|Yes)
-            # Wo der Autostart landet, sagt das Programm selbst — unter
-            # Linux ~/.config/autostart, unter macOS ein LaunchAgent. Diese
-            # Zeile wuerde sonst auf einem Mac etwas Falsches behaupten.
+            # Where the autostart goes, the program says itself: on Linux
+            # ~/.config/autostart, on macOS a LaunchAgent. This line would
+            # otherwise claim something wrong on a Mac.
             if "$INSTALL_DIR/$TRAY_NAME" --autostart; then
                 :
             else
-                say "Autostart liess sich nicht einrichten."
+                say "Could not set up the autostart."
             fi
             ;;
         *)
-            say "Kein Autostart. Spaeter:  $TRAY_NAME --autostart"
+            say "No autostart. Later:  $TRAY_NAME --autostart"
             ;;
     esac
 
-    say "Jetzt starten:  $TRAY_NAME &"
+    say "Start it now:  $TRAY_NAME &"
 }
 
-# ---------------------------------------------------------------- Leitung ----
+# ----------------------------------------------------------------- relay ----
 
-# Die Leitung beim Anmelden halten — EINMAL fragen, dann nie wieder.
+# Keep the relay up at login: ask ONCE, then never again.
 #
-# Bisher brauchte es nach jeder Anmeldung `ai-brain-harness leitung an`, bevor
-# ein Channel-Agent den Rechner erreichen konnte. Das ist ein zweiter Schalter
-# neben dem Haken in AI Brain, und zwar einer an anderer Stelle, von anderer
-# Person, zu anderer Zeit. Der Dienst nimmt ihn weg: Er schaltet die Leitung
-# selbst an, solange ein Channel diesen Rechner freigegeben hat.
+# Without the service, every login needed `ai-brain-harness leitung an`
+# before a channel agent could reach the machine. That is a second switch
+# next to the checkbox in AI Brain, in another place, by another person, at
+# another time. The service removes it: it switches the relay on itself as
+# long as a channel has granted access to this machine.
 #
-# Gefragt wird trotzdem, und aus demselben Grund wie beim Tray: Was auf dem
-# einen Rechner ungefragt startet, hat auf dem anderen auch nichts zu suchen.
-# Eine Frage WAEHREND der Installation ist kein Schritt DANACH — das Ziel
-# „Harness installieren = alles laeuft" bleibt damit erreicht.
+# It is still asked, for the same reason as the tray: what starts unasked on
+# one machine has no business on another. A question DURING the installation
+# is no step AFTER it, so "install the harness = everything runs" still
+# holds.
 #
-# Ohne Terminal (Cron, Bereitstellung, Container) wird nicht gefragt und nicht
-# eingerichtet. Ein Dienst, der eine Leitung zu einem fremden Rechner oeffnet,
-# ist das Letzte, was man ungefragt aufsetzt.
-leitung_anbieten() {
-    # Kennt das Programm den Assistenten, fragt er — zusammen mit dem Tray
-    # und im selben Durchlauf, in dem er auch verbindet und abgleicht.
-    assistent_da && return 0
+# Without a terminal (cron, provisioning, container) nothing is asked and
+# nothing set up. A service that opens a line to another machine is the last
+# thing to set up unasked.
+#
+# This only runs for a version without the assistant, so it keeps the German
+# command names such a version knows.
+offer_relay() {
+    # If the program knows the assistant, it asks, together with the tray
+    # and in the same run in which it also connects and syncs.
+    has_assistant && return 0
 
     say ""
-    say "Live-Leitung: Damit ein Channel-Agent (z. B. dein Avatar) die Fenster"
-    say "dieses Rechners sehen kann, muss die Leitung zu AI Brain stehen."
-    say "Der Dienst haelt sie — aber nur, solange ein Channel diesen Rechner in"
-    say "AI Brain freigegeben hat. Ohne Freigabe bleibt sie aus, und"
-    say "'$BIN_NAME leitung aus' schaltet sie jederzeit ab."
+    say "Live relay: for a channel agent (e.g. your avatar) to see the windows"
+    say "of this machine, the relay to AI Brain has to be up."
+    say "The service keeps it up, but only while a channel has granted this"
+    say "machine access in AI Brain. Without that it stays off, and"
+    say "'$BIN_NAME leitung aus' switches it off at any time."
 
     if ! (exec 3< /dev/tty) 2>/dev/null; then
         say ""
-        say "Kein Terminal zum Fragen — Dienst nicht eingerichtet."
-        say "Spaeter von Hand:  $BIN_NAME leitung autostart"
+        say "No terminal to ask, service not set up."
+        say "Later by hand:  $BIN_NAME leitung autostart"
         return 0
     fi
 
-    printf 'Leitungsdienst beim Anmelden starten? [j/N] ' > /dev/tty
-    antwort=""
-    read -r antwort < /dev/tty || antwort=""
+    printf 'Start the relay service at login? [y/N] ' > /dev/tty
+    answer=""
+    read -r answer < /dev/tty || answer=""
 
-    case "$antwort" in
+    case "$answer" in
         j|J|ja|Ja|JA|y|Y|yes|Yes)
-            # Wo der Autostart landet, sagt das Programm selbst — unter Linux
-            # ~/.config/autostart, unter macOS ein LaunchAgent, unter Windows
-            # der Run-Key.
+            # Where the autostart goes, the program says itself: on Linux
+            # ~/.config/autostart, on macOS a LaunchAgent, on Windows the
+            # Run key.
             if "$INSTALL_DIR/$BIN_NAME" leitung autostart; then
                 :
             else
-                say "Dienst liess sich nicht einrichten."
+                say "Could not set up the service."
             fi
             ;;
         *)
-            say "Kein Dienst. Spaeter:  $BIN_NAME leitung autostart"
+            say "No service. Later:  $BIN_NAME leitung autostart"
             ;;
     esac
 }
 
 # ------------------------------------------------------------------ PATH ----
 
-# Trägt die PATH-Zeile in eine Shell-Konfiguration ein — aber nur, wenn sie
-# nicht schon drinsteht. Der Marker macht das Wiedererkennen unabhängig davon,
-# wie die Zeile formatiert wurde.
+# Adds the PATH line to a shell config, but only if it is not there yet. The
+# marker makes it recognisable however the line was formatted.
 ensure_path_in() {
     rc="$1"
 
     [ -e "$rc" ] || return 0
 
-    if grep -Fq "$MARKER" "$rc" 2>/dev/null; then
-        say "  $rc — Eintrag besteht bereits"
+    if grep -Fq "$MARKER" "$rc" 2>/dev/null || grep -Fq "$OLD_MARKER" "$rc" 2>/dev/null; then
+        say "  $rc: entry already there"
         return 0
     fi
 
-    # Auch schon vorhandene, von Hand gesetzte Einträge respektieren, statt
-    # eine zweite Zeile danebenzulegen.
+    # Respect entries set by hand as well, instead of adding a second line
+    # next to them.
     if grep -q '\.local/bin' "$rc" 2>/dev/null; then
-        say "  $rc — enthält bereits einen Eintrag für ~/.local/bin, unverändert gelassen"
+        say "  $rc: already has an entry for ~/.local/bin, left unchanged"
         return 0
     fi
 
@@ -516,7 +508,7 @@ ensure_path_in() {
         printf '%s\n' 'esac'
     } >> "$rc"
 
-    say "  $rc — Eintrag ergänzt"
+    say "  $rc: entry added"
     changed_rc=1
 }
 
@@ -525,113 +517,115 @@ setup_path() {
 
     case ":${PATH}:" in
         *":${INSTALL_DIR}:"*)
-            say "PATH enthält ${INSTALL_DIR} bereits."
+            say "PATH already contains ${INSTALL_DIR}."
             return 0
             ;;
     esac
 
-    say "Trage ${INSTALL_DIR} in die Shell-Konfiguration ein:"
+    say "Adding ${INSTALL_DIR} to the shell config:"
 
     ensure_path_in "$HOME/.zshrc"
     ensure_path_in "$HOME/.bashrc"
 
-    # Manche Anmeldungen lesen nur .bash_profile bzw. .profile. Nur anfassen,
-    # wenn es die Datei schon gibt — sonst legen wir Nutzern Dateien an, die
-    # ihre Anmeldung plötzlich anders ablaufen lassen.
+    # Some logins read only .bash_profile or .profile. Touch them only if the
+    # file already exists, or we create files for users that suddenly change
+    # how their login runs.
     ensure_path_in "$HOME/.bash_profile"
     ensure_path_in "$HOME/.profile"
 
     if [ "$changed_rc" -eq 0 ]; then
         warn ""
-        warn "Keine Shell-Konfiguration gefunden, die ich ergänzen konnte."
-        warn "Füge diese Zeile selbst hinzu:"
+        warn "Found no shell config I could add to."
+        warn "Add this line yourself:"
         warn "  export PATH=\"\$HOME/.local/bin:\$PATH\""
     fi
 }
 
-# ------------------------------------------------------------------ Lauf ----
+# ------------------------------------------------------------------- run ----
 
-say "AI Brain Harness — Installation"
+say "AI Brain Harness — installation"
 say ""
 
-quelltext=""
+source_dir=""
 
 if ! download_release; then
-    say "Kein passendes Release gefunden — baue aus dem Quelltext."
+    say "No matching release found, building from source."
     build_from_source
 fi
 
-# Der Uebergangsname. Ein Symlink genuegt: Das Programm entscheidet an seinem
-# ersten Argument, nicht an argv[0].
-ln -sf "$INSTALL_DIR/$BIN_NAME" "$INSTALL_DIR/$ALT_NAME"
+# The old name. A symlink is enough: the program decides by its first
+# argument, not by argv[0].
+ln -sf "$INSTALL_DIR/$BIN_NAME" "$INSTALL_DIR/$OLD_NAME"
 
-tray_anbieten
+offer_tray
 
-leitung_anbieten
+offer_relay
 
 say ""
 setup_path
 
 say ""
-say "Installiert: $INSTALL_DIR/$BIN_NAME"
+say "Installed: $INSTALL_DIR/$BIN_NAME"
 say ""
 
-# ------------------------------------------------------------- Assistent ----
+# ------------------------------------------------------------- assistant ----
 
-# Kennt das Programm `einrichten`, macht es von hier an alles selbst: verbinden
-# (bzw. ueberspringen, wenn schon verbunden), abgleichen, MCP eintragen,
-# Leitung und Tray anbieten — und am Ende eine Zusammenfassung, die MISST.
+# If the program knows `setup`, from here on it does everything itself:
+# connect (or skip that when already connected), sync, register MCP, offer
+# the relay and the tray, and at the end a summary that MEASURES.
 #
-# ## Warum < /dev/tty und nicht einfach aufrufen
+# ## Why < /dev/tty and not a plain call
 #
-# Dieses Skript laeuft ueber `curl | sh`. Die Standardeingabe ist dann die
-# Leitung MIT DEM SKRIPT DARIN, nicht die Tastatur. Der Assistent nimmt bei
-# fehlendem Terminal „ja" an — das ist dort richtig, wo jemand ihn selbst
-# aufruft (eine Bereitstellung soll nicht haengen), und hier faellt es in die
-# falsche Richtung: Es waere ungefragt eingerichtet, obwohl ein Mensch
-# daneben sitzt.
+# This script runs through `curl | sh`. Standard input is then the pipe WITH
+# THE SCRIPT IN IT, not the keyboard. Without a terminal the assistant
+# assumes "yes"; that is right where someone calls it themselves
+# (provisioning must not hang), and here it falls the wrong way: it would set
+# things up unasked although a human sits next to it.
 #
-# Mit `< /dev/tty` bekommt er die Tastatur und fragt. Gibt es kein Terminal,
-# wird er GAR NICHT gestartet: Dann wuerde er auf eine Bestaetigung im Browser
-# warten, die niemand geben kann, bis der Geraetecode verfaellt.
-if assistent_da; then
+# With `< /dev/tty` it gets the keyboard and asks. Without a terminal it is
+# NOT started at all: it would wait for a confirmation in the browser that
+# nobody can give, until the device code expires.
+#
+# It is called by its German name `einrichten`, which every version with an
+# assistant knows; `setup` came later.
+if has_assistant; then
     say ""
 
     if (exec 3< /dev/tty) 2>/dev/null; then
         "$INSTALL_DIR/$BIN_NAME" einrichten < /dev/tty || \
-            say "Die Einrichtung ist nicht durchgelaufen — oben steht, wo."
+            say "The setup did not run through, see above for where."
     else
-        say "Kein Terminal — die Einrichtung wurde nicht gestartet."
-        say "Spaeter in einer Shell:  $BIN_NAME einrichten"
+        say "No terminal, the setup was not started."
+        say "Later in a shell:  $BIN_NAME setup"
     fi
 
     exit 0
 fi
 
-# Von hier an der Weg fuer eine Fassung ohne Assistenten.
+# From here on the way for a version without the assistant.
 #
-# Dieses Skript ist auch der Update-Weg. Wer schon verbunden ist, braucht KEIN
-# `connect` — das legte einen zweiten Geraetezugang an: derselbe Rechner zweimal
-# unter „Meine Geraete", der neue mit der Grundausstattung statt der gepflegten
-# Auswahl, und die Zeiterfassung auf zwei Namen verteilt. Der Austausch des
-# Programms laesst die Verbindung unberuehrt.
+# This script is the update path too. A machine that is connected already
+# needs NO `connect`: that would create a second device access, the same
+# machine twice under "My devices", the new one with the default selection
+# instead of the curated one, and time tracking split across two names.
+# Replacing the program leaves the connection alone.
 #
-# BEIDE Ablagen pruefen: Ein Rechner mit der Fassung vor der Umbenennung hat die
-# Verbindung noch unter dem alten Namen — das Programm holt sie beim ersten Lauf
-# herueber, dieses Skript laeuft davor.
-conf_basis="${XDG_CONFIG_HOME:-$HOME/.config}"
+# Check BOTH places: a machine with the version from before the rename still
+# has the connection under the old name. The program moves it over on its
+# first run, and this script runs before that.
+conf_base="${XDG_CONFIG_HOME:-$HOME/.config}"
 
-if [ -f "$conf_basis/ai-brain-cli/connection.json" ] || [ -f "$conf_basis/ai-brain-companion/connection.json" ]; then
-    say "Dieser Rechner ist bereits verbunden — kein 'connect' noetig."
+if [ -f "$conf_base/ai-brain-cli/connection.json" ] || [ -f "$conf_base/ai-brain-companion/connection.json" ]; then
+    say "This machine is already connected, no 'connect' needed."
     say ""
-    say "Öffne eine neue Shell (oder:  . ~/.zshrc  bzw.  . ~/.bashrc), dann:"
+    say "Open a new shell (or:  . ~/.zshrc  or  . ~/.bashrc), then:"
     say ""
     say "  $BIN_NAME status"
     say "  $BIN_NAME sync --apply"
     say ""
 else
-    say "Öffne eine neue Shell (oder:  . ~/.zshrc  bzw.  . ~/.bashrc), dann:"
+    say "Open a new shell (or:  . ~/.zshrc  or  . ~/.bashrc), then:"
     say ""
-    say "  $BIN_NAME connect deine-brain-domain.de"
+    say "  $BIN_NAME connect your-brain-domain.example"
     say ""
 fi

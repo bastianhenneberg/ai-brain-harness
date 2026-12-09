@@ -29,7 +29,7 @@ create-device-job-tool
 
 **The latest snapshot across all groups, not per group.**
 `restic snapshots --latest 1` returns one entry per path combination, and
-the path list of a backup changes over the years. On 15.10.2026 this
+the path list of a backup changes over the years. When it was built, this
 repository held seven groups — the oldest 204 days old, because its paths
 (`.clawdbot`, `.openclaw`) have not been backed up for a long time. A check per
 group would have raised **six false alarms**. After three false alarms nobody

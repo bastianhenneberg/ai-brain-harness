@@ -1,16 +1,14 @@
-//! Was der Tray tut — unabhängig davon, in welcher Leiste er hängt.
+//! What the tray does, independent of the bar it sits in.
 //!
-//! Die Leisten sind drei (`StatusNotifierItem`, `NSStatusItem`, `Shell_NotifyIcon`),
-//! die Bedienung ist eine. Alles, was mehr als Zeichnen ist, steht deshalb
-//! hier: welcher Harness-Aufruf zu welchem Menüpunkt gehört und wie ein Fehler
-//! aus dem Hintergrund zurückkommt.
+//! There are three bars (`StatusNotifierItem`, `NSStatusItem`,
+//! `Shell_NotifyIcon`) and one set of controls. Everything beyond drawing is
+//! therefore here: which harness call belongs to which menu item, and how an
+//! error from the background comes back.
 //!
-//! Der Klick auf das Symbol selbst steht seit v0.6.1 **auch** hier, denn er
-//! hat wieder eine Regel: Er schaltet die Live-Leitung, und zwar nach
-//! derselben Entscheidung wie das Häkchen im Menü (`schritt`). Bis v0.6.0
-//! öffnete er nur ein Menü und brauchte dafür keine — nachzulesen an
-//! `MENU_ON_ACTIVATE` in `linux.rs`, wo auch steht, welche Leiste welchen
-//! Klick überhaupt zu uns durchlässt.
+//! The click on the icon itself is here **too**, because it has a rule: it
+//! switches the live relay, by the same decision as the checkbox in the menu
+//! (`step`). `MENU_ON_ACTIVATE` in `linux.rs` records which bar lets which
+//! click through to us at all.
 
 use std::sync::mpsc;
 use std::sync::Mutex;
@@ -18,76 +16,70 @@ use std::sync::Mutex;
 use crate::ansicht::{ansicht, Ansicht, Wissen};
 use crate::harness;
 
-/// So oft wird der Zustand gelesen.
+/// How often the state is read.
 pub const TAKT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Die Dauern im Menü. 8 h ist die Obergrenze des Harness.
+/// The durations in the menu. 8 h is the harness's maximum.
 pub const DAUERN: [(&str, &str); 3] = [("30 min", "30m"), ("2 h", "2h"), ("8 h", "8h")];
 
-/// Was ein Klick einschaltet, wenn die Leitung aus ist — dieselbe Vorgabe
-/// wie `leitung an` ohne `--dauer`.
-///
-/// Der Name kam von v0.4.2, wo der Linksklick schaltete, und stand von v0.5.0
-/// bis v0.6.0 nur noch für das Häkchen im Menü. Seit v0.6.1 schaltet
-/// der Linksklick wieder, und der Name ist wieder wörtlich wahr. In der
-/// Vorgeschichte ist er ohnehin so zitiert.
-pub const KLICK_DAUER: &str = "30m";
+/// What a click turns on when the relay is off: the same default as
+/// `leitung an` without `--dauer`.
+const CLICK_DURATION: &str = "30m";
 
-/// Was ein Klick auf die Leitung auslöst.
+/// What a click on the relay triggers.
 ///
-/// Die Aufzählung gibt es, damit die Entscheidung prüfbar ist, ohne dass ein
-/// Harness läuft: `schritt` entscheidet, `Kern::umschalten` führt aus.
+/// The enum exists so the decision can be tested without a running harness:
+/// `step` decides, `Kern::umschalten` carries it out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Schritt {
-    /// `leitung an --dauer <dauer>`
-    An(&'static str),
+enum Step {
+    /// `leitung an --dauer <duration>`
+    On(&'static str),
     /// `leitung aus`
-    Aus,
+    Off,
 }
 
-/// Die Entscheidung hinter Linksklick und Häkchen — ohne Nebenwirkung.
+/// The decision behind left click and checkbox, without side effects.
 ///
-/// Eine Stelle für beide: Seit v0.6.1 schaltet der Linksklick wieder,
-/// und das Häkchen im Menü tut dasselbe. Zwei Stellen wären zwei
-/// Gelegenheiten, verschieden zu entscheiden.
+/// One place for both: the left click switches, and the checkbox in the menu
+/// does the same. Two places would be two chances to decide differently.
 ///
-/// `None` heisst: nicht schalten. Das gilt für `Wissen::Unbekannt` — ein
-/// Klick, der mangels Antwort das Gegenteil des Gewollten tut, wäre der
-/// nächste Ärger.
-pub fn schritt(wissen: &Wissen) -> Option<Schritt> {
+/// `None` means: do not switch. That holds for `Wissen::Unbekannt`: a click
+/// that does the opposite of what was wanted for lack of an answer would be
+/// the next complaint.
+fn step(wissen: &Wissen) -> Option<Step> {
     match wissen {
         Wissen::Unbekannt => None,
-        Wissen::Da(s) if s.an => Some(Schritt::Aus),
-        // `Wissen::Da` mit ausgeschalteter Leitung — und `Wissen::Fehler`.
-        // Letzteres ist das Verhalten, das das Häkchen seit v0.5.0 hat, und
-        // es ist hier NICHT stillschweigend geändert worden: Dass ein
-        // unlesbarer Harness-Status wie „aus" behandelt wird, ist eine eigene
-        // Entscheidung und gehört nicht in einen Umbau am Klick.
-        _ => Some(Schritt::An(KLICK_DAUER)),
+        Wissen::Da(s) if s.an => Some(Step::Off),
+        // `Wissen::Da` with the relay off, and `Wissen::Fehler`. Treating an
+        // unreadable harness status like "off" is the checkbox's existing
+        // behaviour and was deliberately not changed together with the click;
+        // it is a decision of its own.
+        _ => Some(Step::On(CLICK_DURATION)),
     }
 }
 
-/// Der Fehler der letzten Aktion, vom Hintergrund-Faden an die Abfrage.
-static FEHLER: Mutex<Option<String>> = Mutex::new(None);
+/// The last action's error, handed from the background thread to the poll.
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
-/// Was der Haupt-Faden vom Menü hört.
+/// What the main thread hears from the menu.
 pub enum Signal {
-    /// Eine Aktion ist durch — sofort nachlesen, statt den Takt abzuwarten.
+    /// An action is done: read again right away instead of waiting for the
+    /// next tick.
     Wecken,
-    /// „Tray beenden" wurde geklickt.
+    /// "Quit tray" was clicked.
     Ende,
-    /// Im eigenen Menüfenster wurde ein Punkt gewählt.
+    /// An item was chosen in our own menu window.
     ///
-    /// Das Fenster ist ein eigener Prozess; er schreibt die Aktion auf
-    /// `stdout` und endet. Ein Faden im Tray wartet darauf und schickt sie
-    /// hierher — **nicht** in den D-Bus-Faden, denn dort hält niemand mehr
-    /// den `Kern`, wenn der Klick kommt.
+    /// The window is a separate process; it writes the action to `stdout`
+    /// and exits. A thread in the tray waits for it and sends it here, **not**
+    /// to the D-Bus thread, because nobody holds the `Kern` there any more
+    /// when the click arrives.
     Gewaehlt(crate::menue::Aktion),
 }
 
 pub struct Kern {
     pub wissen: Wissen,
-    /// Was die letzte Aktion meldete, falls sie scheiterte.
+    /// What the last action reported, if it failed.
     pub letzter_fehler: Option<String>,
     signal: mpsc::Sender<Signal>,
 }
@@ -102,26 +94,26 @@ impl Kern {
     }
 
     pub fn ansicht(&self) -> Ansicht {
-        ansicht(&self.wissen, jetzt())
+        ansicht(&self.wissen, now())
     }
 
-    /// Läuft die Leitung gerade?
+    /// Is the relay running right now?
     pub fn an(&self) -> bool {
         matches!(&self.wissen, Wissen::Da(s) if s.an)
     }
 
-    /// Haben wir überhaupt eine Antwort?
+    /// Do we have an answer at all?
     pub fn weiss_etwas(&self) -> bool {
         !matches!(self.wissen, Wissen::Unbekannt)
     }
 
-    /// Der Störfall: Der Schalter steht auf aus, ein Prozess läuft trotzdem.
+    /// The fault case: the switch is off, but a process is still running.
     ///
-    /// Das Häkchen deckt diesen Fall NICHT ab — es wäre leer, und ein Klick
-    /// darauf würde einschalten statt aufzuräumen. `leitung aus` ist dafür
-    /// das Werkzeug: Der Harness verträgt den Aufruf im Leerlauf, lässt die
-    /// Leitung selbst auflegen und beendet den Prozess erst, wenn er nach
-    /// acht Sekunden nicht reagiert.
+    /// The checkbox does NOT cover this case: it would be empty, and clicking
+    /// it would switch on instead of cleaning up. `leitung aus` is the tool
+    /// for it: the harness accepts the call while idle, lets the relay hang
+    /// up by itself and only kills the process if it does not react within
+    /// eight seconds.
     pub fn aufraeumen_noetig(&self) -> bool {
         matches!(&self.wissen, Wissen::Da(s) if !s.an && s.prozess.is_some())
     }
@@ -133,66 +125,46 @@ impl Kern {
         }
     }
 
-    pub fn einschalten(&mut self, dauer: &str) {
-        self.ausfuehren(&["leitung", "an", "--dauer", dauer]);
+    pub fn einschalten(&mut self, duration: &str) {
+        self.run(&["leitung", "an", "--dauer", duration]);
     }
 
     pub fn ausschalten(&mut self) {
-        self.ausfuehren(&["leitung", "aus"]);
+        self.run(&["leitung", "aus"]);
     }
 
-    /// Das Häkchen „Live-Leitung" im Menü.
+    /// The "Live relay" checkbox in the menu, and the left click on the icon.
     ///
-    /// ## Wo das herkommt, und wohin es gewandert ist (Stand 27.10.2026)
+    /// Checking it means `leitung an` and lifts a veto, unchecking it means
+    /// `leitung aus` and sets one.
     ///
-    /// Zuerst hatte der Tray nur ein Menü und keine Behandlung von
-    /// `Activate`. In waybar — und in den meisten Leisten — öffnet der
-    /// Rechtsklick das Menü, der Linksklick löst `Activate` aus. Ohne
-    /// Behandlung tat ein Linksklick also **nichts**, und von aussen sah das
-    /// aus wie ein Tray, der sich nicht schalten und nicht beenden lässt.
-    /// Gemeldet wurde genau das.
+    /// The left click calls exactly this method. In most bars the right click
+    /// opens the menu and the left click sends `Activate`; on Omarchy the left
+    /// click is the only click that reaches us at all (measured, see
+    /// `MENU_ON_ACTIVATE` in `linux.rs`). An unhandled `Activate` looks like a
+    /// tray that can neither be switched nor quit.
     ///
-    /// Darauf schaltete der Linksklick die Leitung. Das löste den toten Klick
-    /// und schuf den nächsten Punkt: Das Menü liess sich nicht mehr
-    /// schliessen, weil wir es selbst öffneten statt es der Leiste zu
-    /// überlassen — und ein Symbolklick, der etwas schaltet, ist in keiner
-    /// anderen Leiste so.
-    ///
-    /// Seit v0.5.0 hängt es als **Häkchen** im Menü: Haken rein heisst
-    /// `leitung an` und hebt ein Veto auf, Haken raus heisst `leitung aus`
-    /// und setzt es. Das bleibt so — nur der Weg INS Menü hat mehrfach
-    /// gewechselt: v0.5.1 auf den Rechtsklick, v0.5.3 zurück auf beide
-    /// Klicks, und v0.5.4 bis v0.6.0 zeigte der Linksklick unter Wayland
-    /// unser **eigenes** Menüfenster, damit ein zweiter Klick es schliesst.
-    ///
-    /// **Seit v0.6.1 schaltet der Linksklick wieder selbst** — und
-    /// ruft dazu genau diese Methode. Nicht, weil die Begründung von v0.5.0
-    /// falsch geworden wäre, sondern weil sich das eigene Fenster und „ein
-    /// Menü" nicht beides haben liessen: Auf Omarchy ist der Linksklick der
-    /// einzige Klick, der bei uns ankommt. Gemessen steht das an
-    /// `MENU_ON_ACTIVATE` in `linux.rs`.
-    ///
-    /// Wissen wir nichts, wird NICHT geschaltet — die Entscheidung dazu
-    /// steht in `schritt`, damit Klick und Häkchen sie teilen.
+    /// Without an answer nothing is switched; the decision is in `step` so
+    /// click and checkbox share it.
     pub fn umschalten(&mut self) {
-        match schritt(&self.wissen) {
-            Some(Schritt::Aus) => self.ausschalten(),
-            Some(Schritt::An(dauer)) => self.einschalten(dauer),
+        match step(&self.wissen) {
+            Some(Step::Off) => self.ausschalten(),
+            Some(Step::On(duration)) => self.einschalten(duration),
             None => {}
         }
     }
 
-    pub fn protokoll_oeffnen(&self) {
-        if let Some(pfad) = self.protokoll() {
-            harness::oeffnen(&pfad);
+    fn open_log(&self) {
+        if let Some(path) = self.protokoll() {
+            harness::oeffnen(&path);
         }
     }
 
-    /// Die Adresse der Instanz, mit der dieser Rechner verbunden ist.
+    /// The address of the instance this machine is connected to.
     ///
-    /// `None` heisst: nicht verbunden — oder ein Harness, der das Feld noch
-    /// nicht mitschickt (ältere Fassung). Beides ist derselbe Fall fuer uns: Wir
-    /// wissen die Adresse nicht und erfinden keine.
+    /// `None` means: not connected, or a harness that does not send the field
+    /// yet (older version). Both are the same case for us: we do not know the
+    /// address and do not make one up.
     pub fn instanz_adresse(&self) -> Option<String> {
         match &self.wissen {
             Wissen::Da(s) => s.verbindung.clone().flatten().and_then(|v| v.basis),
@@ -200,26 +172,17 @@ impl Kern {
         }
     }
 
-    /// Der Menuepunkt „AI Brain oeffnen".
+    /// The menu item "Open AI Brain".
     ///
-    /// ## Vom Linksklick zum Menuepunkt
+    /// It is a visible menu item and not a click on the icon: the left click
+    /// switches the relay. Why each click does what it does is recorded in
+    /// one place, at `MENU_ON_ACTIVATE` in `linux.rs`.
     ///
-    /// Diesen Weg gibt es seit v0.5.1, und dort hing er am **Linksklick**:
-    /// Rechtsklick oeffnete das Menue, Linksklick die Anwendung — wie bei den
-    /// anderen Symbolen in der Leiste. Ab v0.5.3 oeffnete der Linksklick
-    /// wieder das Menue („der sollte doch einfach nur das Tray-Menue
-    /// aufmachen"), seit v0.6.1 schaltet er die Leitung — und
-    /// damit ist hier durchgehend nur noch der sichtbare Punkt im Menue
-    /// uebrig.
-    ///
-    /// Die sechs Fassungen des Symbolklicks und ihre Gruende stehen an einer
-    /// Stelle: an `MENU_ON_ACTIVATE` in `linux.rs`.
-    ///
-    /// Ohne bekannte Adresse passiert nichts, und der Punkt ist ausgegraut —
-    /// eine erfundene URL waere schlimmer als ein Klick, der nichts tut.
-    pub fn brain_oeffnen(&self) {
-        if let Some(adresse) = self.instanz_adresse() {
-            harness::oeffnen(&adresse);
+    /// Without a known address nothing happens and the item is greyed out: a
+    /// made-up URL would be worse than a click that does nothing.
+    fn open_brain(&self) {
+        if let Some(address) = self.instanz_adresse() {
+            harness::oeffnen(&address);
         }
     }
 
@@ -227,45 +190,42 @@ impl Kern {
         let _ = self.signal.send(Signal::Ende);
     }
 
-    /// Eine Aktion aus dem Menü ausführen — egal, welches Menü sie geschickt
-    /// hat.
+    /// Carry out an action from the menu, whichever menu sent it.
     ///
-    /// Von v0.5.4 bis v0.6.0 gab es auf einem Linux-Rechner **zwei** Menüs
-    /// für dieselben Punkte: unser Fenster am Linksklick und das der Leiste
-    /// am Rechtsklick. Genau das hat v0.6.1 beendet — in der Vorgabe ist es wieder eins, unter
-    /// `AI_BRAIN_TRAY_MENUE=eigen` sind es weiter zwei. Eine zweite Stelle,
-    /// die entscheidet, was „AI Brain öffnen" bedeutet, wäre die Stelle, an
-    /// der sie auseinanderlaufen.
-    pub fn tun(&mut self, aktion: &crate::menue::Aktion) {
+    /// Under `AI_BRAIN_TRAY_MENUE=eigen` there are two menus for the same
+    /// items: our window on the left click and the bar's on the right click.
+    /// A second place deciding what "Open AI Brain" means would be the place
+    /// where they drift apart.
+    pub fn tun(&mut self, action: &crate::menue::Aktion) {
         use crate::menue::Aktion;
 
-        match aktion {
+        match action {
             Aktion::Umschalten => self.umschalten(),
-            Aktion::An(dauer) => self.einschalten(dauer),
+            Aktion::An(duration) => self.einschalten(duration),
             Aktion::Aus => self.ausschalten(),
-            Aktion::Brain => self.brain_oeffnen(),
-            Aktion::Protokoll => self.protokoll_oeffnen(),
+            Aktion::Brain => self.open_brain(),
+            Aktion::Protokoll => self.open_log(),
             Aktion::Beenden => self.beenden(),
         }
     }
 
-    /// Ein zweites Ende des Signalwegs — für den Faden, der auf das
-    /// Menüfenster wartet.
+    /// A second end of the signal channel, for the thread that waits for the
+    /// menu window.
     pub fn signalweg(&self) -> mpsc::Sender<Signal> {
         self.signal.clone()
     }
 
-    /// Ruft den Harness im Hintergrund — `leitung aus` wartet bis zu 8 s auf
-    /// das Auflegen, und so lange darf das Menü nicht hängen.
-    fn ausfuehren(&mut self, args: &[&str]) {
+    /// Calls the harness in the background: `leitung aus` waits up to 8 s for
+    /// the hang-up, and the menu must not hang that long.
+    fn run(&mut self, args: &[&str]) {
         self.letzter_fehler = None;
 
         let args: Vec<String> = args.iter().map(std::string::ToString::to_string).collect();
         let signal = self.signal.clone();
 
         std::thread::spawn(move || {
-            if let Err(grund) = harness::rufen(&args) {
-                FEHLER.lock().map(|mut f| *f = Some(grund)).ok();
+            if let Err(reason) = harness::rufen(&args) {
+                LAST_ERROR.lock().map(|mut f| *f = Some(reason)).ok();
             }
 
             let _ = signal.send(Signal::Wecken);
@@ -273,26 +233,26 @@ impl Kern {
     }
 }
 
-/// Den Fehler der letzten Aktion abholen (und dabei wegnehmen).
+/// Fetch the last action's error (and take it away).
 pub fn fehler_abholen() -> Option<String> {
-    FEHLER.lock().ok().and_then(|mut f| f.take())
+    LAST_ERROR.lock().ok().and_then(|mut f| f.take())
 }
 
-/// Einen Fehler von aussen in dieselbe Ablage legen.
+/// Put an error from outside into the same slot.
 ///
-/// Gebraucht vom Linksklick, wenn das eigene Menüfenster nicht aufgeht:
-/// Der Klick läuft im D-Bus-Faden, wo niemand `&mut Kern` hält, und
-/// ein Klick, der stillschweigend nichts tut, ist genau die Beschwerde, mit
-/// der alles angefangen hat. So steht der Grund beim nächsten Takt im
-/// Menü — in dem der Leiste, das in diesem Fall noch geht.
-pub fn fehler_melden(grund: String) {
-    FEHLER.lock().map(|mut f| *f = Some(grund)).ok();
+/// Used by the left click when our own menu window does not open: the click
+/// runs in the D-Bus thread, where nobody holds `&mut Kern`, and a click that
+/// silently does nothing is exactly the complaint this started with. This way
+/// the reason shows in the menu at the next tick, in the bar's menu, which
+/// still works in that case.
+pub fn fehler_melden(reason: String) {
+    LAST_ERROR.lock().map(|mut f| *f = Some(reason)).ok();
 }
 
-pub fn jetzt() -> i64 {
+fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]
@@ -307,28 +267,27 @@ mod tests {
         (k, rx)
     }
 
-    /// Woher „AI Brain oeffnen" seine Adresse nimmt — und wann nicht.
+    /// Where "Open AI Brain" takes its address from, and when not.
     ///
-    /// Die drei Schichten aus `ansicht.rs` gelten hier genauso: „weiss ich nicht"
-    /// ist nicht „nicht verbunden", und beides ist nicht „Adresse da". Ein
-    /// Punkt, der aus Unwissen irgendeine URL oeffnet, waere schlimmer als
-    /// einer, der ausgegraut ist.
+    /// The three layers from `ansicht.rs` apply here too: "I don't know" is
+    /// not "not connected", and neither is "address known". An item that
+    /// opens some URL out of ignorance would be worse than a greyed-out one.
     #[test]
-    fn die_adresse_fuer_ai_brain_wird_nicht_erfunden() {
+    fn the_ai_brain_address_is_not_made_up() {
         use crate::ansicht::Verbindung;
 
-        // Harness zu alt: Feld fehlt ganz.
+        // Harness too old: the field is missing.
         let (k, _rx) = kern(Wissen::Da(Status::default()));
         assert_eq!(k.instanz_adresse(), None);
 
-        // Harness kennt das Feld und sagt: kein Zugang hinterlegt.
+        // The harness knows the field and says: no credentials stored.
         let (k, _rx) = kern(Wissen::Da(Status {
             verbindung: Some(None),
             ..Status::default()
         }));
         assert_eq!(k.instanz_adresse(), None);
 
-        // Verbunden, aber ohne `basis` (älterer Harness).
+        // Connected, but without `basis` (older harness).
         let (k, _rx) = kern(Wissen::Da(Status {
             verbindung: Some(Some(Verbindung {
                 instanz: "AI Brain".into(),
@@ -339,7 +298,7 @@ mod tests {
         }));
         assert_eq!(k.instanz_adresse(), None);
 
-        // Und der Normalfall.
+        // And the normal case.
         let (k, _rx) = kern(Wissen::Da(Status {
             verbindung: Some(Some(Verbindung {
                 instanz: "AI Brain".into(),
@@ -353,24 +312,24 @@ mod tests {
             Some("https://brain.example.com")
         );
 
-        // Ohne Antwort gar nichts — der Klick bleibt still.
+        // Without an answer nothing at all: the click stays silent.
         let (k, _rx) = kern(Wissen::Unbekannt);
         assert_eq!(k.instanz_adresse(), None);
     }
 
     #[test]
-    fn ohne_antwort_wird_nicht_geschaltet() {
+    fn without_an_answer_nothing_is_switched() {
         let (mut k, _rx) = kern(Wissen::Unbekannt);
         k.umschalten();
 
-        // Kein Aufruf, also auch kein Fehler und kein Wecken — geprüft über
-        // den Zustand, den `ausfuehren` als Erstes anfasst.
+        // No call, so no error and no wake-up either; checked through the
+        // state that `run` touches first.
         assert!(k.letzter_fehler.is_none());
         assert!(!k.weiss_etwas());
     }
 
     #[test]
-    fn an_erkennt_den_schalter() {
+    fn an_recognises_the_switch() {
         let (k, _rx) = kern(Wissen::Da(Status {
             an: true,
             ..Default::default()
@@ -381,92 +340,91 @@ mod tests {
     }
 
     #[test]
-    fn beenden_schickt_das_ende() {
+    fn quitting_sends_the_end() {
         let (k, rx) = kern(Wissen::Unbekannt);
         k.beenden();
 
         assert!(matches!(rx.try_recv(), Ok(Signal::Ende)));
     }
 
-    // ## Die Klick-Logik, vier Proben
+    // ## The click logic, four probes
     //
-    // Seit v0.6.1 ist der Linksklick auf das Symbol der Hauptweg zum
-    // Schalten — und er ist am laufenden Rechner nur von Hand prüfbar, weil
-    // dazu jemand auf ein Symbol in einer Leiste klicken muss. Deshalb liegt
-    // die Entscheidung als reine Funktion daneben und wird hier geprüft, in
-    // allen vier Zuständen, die `Wissen` kennt.
+    // The left click on the icon is the main way to switch, and on a running
+    // machine it can only be checked by hand, because someone has to click an
+    // icon in a bar. So the decision is a pure function next to it and is
+    // tested here, in all four states `Wissen` knows.
 
-    /// Ohne Antwort schaltet der Klick nicht.
+    /// Without an answer the click does not switch.
     ///
-    /// Das ist der Fall direkt nach dem Start, bevor die erste Abfrage durch
-    /// ist. Ein Klick, der dann einschaltet, weil er „aus" vermutet, schaltet
-    /// im Zweifel das Gegenteil des Gewollten.
+    /// That is the case right after start, before the first poll is through.
+    /// A click that switches on because it assumes "off" may do the opposite
+    /// of what was wanted.
     #[test]
-    fn ohne_antwort_entscheidet_der_klick_nichts() {
-        assert_eq!(schritt(&Wissen::Unbekannt), None);
+    fn without_an_answer_the_click_decides_nothing() {
+        assert_eq!(step(&Wissen::Unbekannt), None);
     }
 
-    /// Leitung aus → an, und zwar für 30 Minuten.
+    /// Relay off → on, for 30 minutes.
     #[test]
-    fn aus_wird_an_fuer_dreissig_minuten() {
+    fn off_becomes_on_for_thirty_minutes() {
         let wissen = Wissen::Da(Status {
             an: false,
             ..Status::default()
         });
 
-        assert_eq!(schritt(&wissen), Some(Schritt::An("30m")));
+        assert_eq!(step(&wissen), Some(Step::On("30m")));
     }
 
-    /// Leitung an → aus.
+    /// Relay on → off.
     #[test]
-    fn an_wird_aus() {
+    fn on_becomes_off() {
         let wissen = Wissen::Da(Status {
             an: true,
             ..Status::default()
         });
 
-        assert_eq!(schritt(&wissen), Some(Schritt::Aus));
+        assert_eq!(step(&wissen), Some(Step::Off));
     }
 
-    /// Ein unlesbarer Status gilt wie „aus" — festgehalten, nicht gewollt.
+    /// An unreadable status counts as "off": recorded, not intended.
     ///
-    /// `Wissen::Fehler` heisst: Der Harness hat nicht oder unlesbar
-    /// geantwortet. Wir wissen also gerade NICHT, ob die Leitung läuft, und
-    /// trotzdem schaltet der Klick ein. Das ist das Verhalten, das das
-    /// Häkchen seit v0.5.0 hat (`weiss_etwas()` ist für `Fehler` wahr), und
-    /// es bleibt in v0.6.1 unverändert: Ein Umbau am Klick ist nicht der
-    /// Ort, an dem man eine zweite Entscheidung nebenbei mitändert.
+    /// `Wissen::Fehler` means the harness did not answer or answered
+    /// unreadably. So we do NOT know whether the relay runs, and still the
+    /// click switches on. That is the checkbox's existing behaviour
+    /// (`weiss_etwas()` is true for `Fehler`), kept unchanged: a rework of the
+    /// click is not the place to change a second decision on the side.
     ///
-    /// Diese Probe steht hier, damit die Stelle benannt ist und nicht
-    /// jemandem später als Zufall begegnet. Gemeldet als Bug.
+    /// This probe is here so the spot is named and nobody runs into it later
+    /// as an accident. Reported as a bug.
     #[test]
-    fn ein_unlesbarer_status_gilt_wie_aus() {
-        let wissen = Wissen::Fehler("Harness stumm".into());
+    fn an_unreadable_status_counts_as_off() {
+        let wissen = Wissen::Fehler("Harness silent".into());
 
-        assert_eq!(schritt(&wissen), Some(Schritt::An("30m")));
+        assert_eq!(step(&wissen), Some(Step::On("30m")));
 
-        // Und das ist derselbe Zustand, in dem das Häkchen anklickbar ist —
-        // die beiden entscheiden nachweislich gleich.
-        let (k, _rx) = kern(Wissen::Fehler("Harness stumm".into()));
+        // And it is the same state in which the checkbox is clickable: the
+        // two provably decide alike.
+        let (k, _rx) = kern(Wissen::Fehler("Harness silent".into()));
         assert!(k.weiss_etwas());
         assert!(!k.an());
     }
 
-    /// Der Störfall schaltet ein, nicht auf — dafür ist „aufräumen" da.
+    /// The fault case switches on, it does not clean up; that is what the
+    /// clean-up item is for.
     ///
-    /// Schalter aus, Prozess läuft weiter: Der Klick auf das Symbol schaltet
-    /// hier ein, genau wie das Häkchen. Aufgeräumt wird über den eigenen
-    /// Punkt im Menü (`aufraeumen_noetig`), nicht über den Symbolklick — es
-    /// gibt nur einen Klick, und der kann nicht beides bedeuten.
+    /// Switch off, process still running: the click on the icon switches on
+    /// here, just like the checkbox. Clean-up goes through its own menu item
+    /// (`aufraeumen_noetig`), not through the icon click: there is only one
+    /// click, and it cannot mean both.
     #[test]
-    fn im_stoerfall_schaltet_der_klick_ein_und_raeumt_nicht_auf() {
+    fn in_the_fault_case_the_click_switches_on_and_does_not_clean_up() {
         let wissen = Wissen::Da(Status {
             an: false,
             prozess: Some(4711),
             ..Status::default()
         });
 
-        assert_eq!(schritt(&wissen), Some(Schritt::An("30m")));
+        assert_eq!(step(&wissen), Some(Step::On("30m")));
 
         let (k, _rx) = kern(Wissen::Da(Status {
             an: false,

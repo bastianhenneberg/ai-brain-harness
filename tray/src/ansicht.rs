@@ -1,52 +1,51 @@
-//! Was der Tray anzeigt — rein, ohne D-Bus, ohne Fenster, ohne Uhr.
+//! What the tray shows — pure, without D-Bus, windows or a clock.
 //!
-//! Hier steht die ganze Entscheidung „was sieht der Mensch". Sie ist deshalb
-//! von der Leiste getrennt: Unter macOS und Windows ist die Leiste eine
-//! andere, die Anzeige soll aber dieselbe sein — und ein Modul ohne
-//! Plattformbezug ist das einzige, das sich auf jedem Rechner testen lässt.
+//! The whole "what does the user see" decision lives here. It is kept apart
+//! from the bar because macOS and Windows have a different bar but should
+//! show the same thing — and a module without platform code is the only one
+//! that can be tested on every machine.
 
 use serde::{Deserialize, Deserializer};
 
-/// Was `ai-brain-harness leitung status --json` liefert.
+/// What `ai-brain-harness leitung status --json` returns.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct Status {
     pub an: bool,
     pub bis: Option<i64>,
-    /// Warum sie an oder aus ist: `von Hand`, `automatisch`, `abgeschaltet`
-    /// oder `aus`. `None` heisst: Der Harness ist älter als das Feld.
+    /// Why the relay is on or off: `von Hand`, `automatisch`, `abgeschaltet`
+    /// or `aus`. `None` means the harness predates the field.
     ///
-    /// Gebraucht wird es, weil eine automatische Leitung KEIN `bis` hat. Ohne
-    /// dieses Wort stünde in der Leiste „aus" neben einer Leitung, die steht —
-    /// und das ist genau die Verwechslung, die schon einmal ein Fehler war.
+    /// Needed because an automatic relay has NO `bis`. Without this word the
+    /// bar would say "off" next to a relay that is up — the very mix-up that
+    /// was a bug once already.
     #[serde(default)]
     pub grund: Option<String>,
     pub prozess: Option<u32>,
     pub lage: Option<Lage>,
     pub protokoll: Option<String>,
-    /// Zwei Schichten mit Absicht:
+    /// Two layers on purpose:
     ///
-    /// * `None` — das Feld fehlt, der Harness ist älter als diese Auskunft.
-    /// * `Some(None)` — der Harness kennt es und sagt: kein Zugang hinterlegt.
-    /// * `Some(Some(_))` — verbunden, mit Instanz und Gerätenamen.
+    /// * `None` — the field is missing, the harness predates it.
+    /// * `Some(None)` — the harness knows the field and says: no access stored.
+    /// * `Some(Some(_))` — connected, with instance and device name.
     ///
-    /// Ein einfaches `Option` könnte „weiss ich nicht" nicht von „nein"
-    /// unterscheiden, und genau diese Verwechslung war die Beschwerde: Der
-    /// Tray sah aus wie „nicht verbunden", während er nur nichts wusste.
+    /// A plain `Option` could not tell "don't know" from "no", and that
+    /// mix-up was the complaint: the tray looked "not connected" while it
+    /// simply knew nothing.
     ///
-    /// `deserialize_with` ist nötig, nicht Zierde: Ein blosses
-    /// `Option<Option<_>>` macht serde aus einem ausdrücklichen `null`
-    /// dasselbe wie aus einem fehlenden Feld — genau die Unterscheidung, um
-    /// die es hier geht, fällt also weg. Mit dem Umweg über ein einfaches
-    /// `Option`, das in ein `Some` gewickelt wird, bleibt sie erhalten.
-    #[serde(default, deserialize_with = "doppel_option")]
+    /// `deserialize_with` is required, not decoration: for a bare
+    /// `Option<Option<_>>` serde turns an explicit `null` into the same value
+    /// as a missing field, which drops exactly the distinction that matters
+    /// here. Going through a plain `Option` wrapped in `Some` keeps it.
+    #[serde(default, deserialize_with = "double_option")]
     pub verbindung: Option<Option<Verbindung>>,
 }
 
-fn doppel_option<'de, D>(gibt: D) -> Result<Option<Option<Verbindung>>, D::Error>
+fn double_option<'de, D>(deserializer: D) -> Result<Option<Option<Verbindung>>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Option::deserialize(gibt).map(Some)
+    Option::deserialize(deserializer).map(Some)
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -62,52 +61,51 @@ pub struct Lage {
     pub stand: String,
     pub grund: Option<String>,
     pub pane: Option<String>,
-    /// Welche Channels diesen Rechner freigegeben haben.
+    /// Which channels have granted this machine.
     ///
-    /// Leer heisst „keine Auskunft": ein älterer Harness, oder eine von Hand
-    /// eingeschaltete Leitung, die keine braucht.
+    /// Empty means "no information": an older harness, or a relay switched
+    /// on by hand, which needs no grant.
     #[serde(default)]
     pub freigaben: Vec<String>,
 }
 
-/// Was der Tray gerade weiss.
+/// What the tray knows right now.
 ///
-/// `Da` ist deutlich grösser als die anderen Varianten, und clippy schlägt
-/// deshalb eine `Box` vor. Hier nicht: Von diesem Wert gibt es **genau einen**,
-/// er liegt in der Tray-Zustandsstruktur und wird alle zwei Sekunden ersetzt.
-/// Der Lint zielt auf viele Instanzen — eine Sammlung, eine Warteschlange, ein
-/// Rückgabewert in einer Schleife. Eine Indirektion, die ein paar Dutzend
-/// Bytes auf dem Stack spart und dafür einen `Box` in jeden Mustervergleich
-/// schreibt, macht den Code schlechter lesbar und sonst nichts.
+/// `Da` is much larger than the other variants, so clippy suggests a `Box`.
+/// Not here: there is **exactly one** of these values, it sits in the tray
+/// state and is replaced every two seconds. The lint targets many instances —
+/// a collection, a queue, a return value in a loop. An indirection that saves
+/// a few dozen bytes of stack and puts a `Box` into every match only makes
+/// the code harder to read.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum Wissen {
-    /// Noch nicht gefragt.
+    /// Not asked yet.
     Unbekannt,
     Da(Status),
-    /// Der Harness antwortete nicht oder unlesbar.
+    /// The harness did not answer, or answered unreadably.
     Fehler(String),
 }
 
-/// Die Farbe des Symbols. Sie sagt etwas über die VERBINDUNG; dass die
-/// Leitung läuft, sagt die Füllung.
+/// The colour of the icon. It tells about the CONNECTION; that the relay is
+/// running is shown by the fill.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Farbe {
-    /// Kein Zugang hinterlegt, oder wir wissen es nicht.
+    /// No access stored, or we don't know.
     Grau,
-    /// Verbunden, Leitung aus — der Ruhezustand, und kein Fehler.
+    /// Connected, relay off — the resting state, and not an error.
     Blau,
-    /// Leitung läuft und überträgt.
+    /// The relay is running and transmitting.
     Gruen,
-    /// Unterwegs: verbindet, oder noch keine Antwort.
+    /// In between: connecting, or no answer yet.
     Gelb,
-    /// Etwas stimmt nicht.
+    /// Something is wrong.
     Rot,
 }
 
 impl Farbe {
-    /// RGB, wie gezeichnet wird. Kräftige Töne: Das Symbol ist 22 Pixel groß
-    /// und steht neben fremden Symbolen in fremden Themes.
+    /// RGB as drawn. Strong tones: the icon is 22 pixels and sits next to
+    /// other icons in other themes.
     pub fn rgb(self) -> (u8, u8, u8) {
         match self {
             Farbe::Grau => (0x8a, 0x8f, 0x98),
@@ -119,35 +117,35 @@ impl Farbe {
     }
 }
 
-/// Wie die Live-Leitung in der Anzeige heisst — mit dem, was sie bedeutet.
-const LEITUNG_WAS: &str = "Live relay (AI Brain sees your panes)";
+/// What the live relay is called in the display — with what it means.
+const RELAY_LABEL: &str = "Live relay (AI Brain sees your panes)";
 
-/// Die ganze Anzeige in einem Stück.
+/// The whole display in one piece.
 ///
-/// **Zwei Zeilen, nicht eine.** „aus" allein hat wie „nicht verbunden"
-/// ausgesehen, obwohl der Rechner an seiner Instanz hing. Verbindung und
-/// Leitung sind zwei Zustände und stehen deshalb getrennt da.
+/// **Two lines, not one.** "off" alone looked like "not connected" although
+/// the machine was attached to its instance. Connection and relay are two
+/// states and are shown apart.
 #[derive(Debug, PartialEq)]
 pub struct Ansicht {
-    /// Zeile 1: der Zugang zur Instanz.
+    /// Line 1: access to the instance.
     pub verbindung: String,
-    /// Zeile 2: die Live-Leitung.
+    /// Line 2: the live relay.
     pub leitung: String,
-    /// Zeile 3, wenn es etwas zu sagen gibt: wie es der Leitung geht.
+    /// Line 3, when there is something to say: how the relay is doing.
     pub lage: Option<String>,
-    /// Woher der Zugang kommt (Rechnername der Instanz) — für den Tooltip,
-    /// nicht für die erste Zeile: Dort stünde er im Weg.
+    /// Where the access comes from (host name of the instance) — for the
+    /// tooltip, not for the first line, where it would be in the way.
     pub quelle: Option<String>,
     pub farbe: Farbe,
-    /// Gefülltes Symbol heisst: die Leitung ist an.
+    /// A filled icon means the relay is on.
     pub gefuellt: bool,
 }
 
 impl Ansicht {
-    /// Eine Zeile für Tooltip und Fenstertitel.
+    /// One line for tooltip and window title.
     ///
-    /// Unter Linux hat die Leiste ein mehrzeiliges Tooltip-Feld, unter macOS
-    /// und Windows nur eine Zeile — gebraucht wird das hier also dort.
+    /// On Linux the bar has a multi-line tooltip, on macOS and Windows only
+    /// one line — that is where this is needed.
     #[allow(dead_code)]
     pub fn kurz(&self) -> String {
         match &self.lage {
@@ -162,18 +160,18 @@ pub fn ansicht(wissen: &Wissen, jetzt: i64) -> Ansicht {
         Wissen::Unbekannt => {
             return Ansicht {
                 verbindung: "Connection: reading …".into(),
-                leitung: format!("{LEITUNG_WAS}: …"),
+                leitung: format!("{RELAY_LABEL}: …"),
                 lage: None,
                 quelle: None,
                 farbe: Farbe::Gelb,
                 gefuellt: false,
             }
         }
-        Wissen::Fehler(grund) => {
+        Wissen::Fehler(reason) => {
             return Ansicht {
                 verbindung: "Harness does not answer".into(),
-                leitung: format!("{LEITUNG_WAS}: unknown"),
-                lage: Some(grund.clone()),
+                leitung: format!("{RELAY_LABEL}: unknown"),
+                lage: Some(reason.clone()),
                 quelle: None,
                 farbe: Farbe::Rot,
                 gefuellt: false,
@@ -182,115 +180,114 @@ pub fn ansicht(wissen: &Wissen, jetzt: i64) -> Ansicht {
         Wissen::Da(s) => s,
     };
 
-    // ## „AI Brain", nicht der Instanzname
+    // ## "AI Brain", not the instance name
     //
-    // Der Instanzname kommt aus `APP_NAME` und lautet auf einer Instanz, an
-    // der das niemand gesetzt hat, „Laravel". „Mit Laravel verbunden" sagt
-    // dem Menschen in der Leiste nichts und sieht nach einem Fehler aus. Der Produktname ist hier
-    // zuverlässiger als ein Feld, das jede Instanz selbst füllt; woher der
-    // Zugang kommt, steht im Tooltip.
-    let (verbindung, verbunden, quelle) = match &status.verbindung {
+    // The instance name comes from `APP_NAME`, and on an instance where
+    // nobody set it, it reads "Laravel". "Connected to Laravel" tells the
+    // user nothing and looks like an error. The product name is more
+    // reliable than a field every instance fills itself; where the access
+    // comes from is in the tooltip.
+    let (connection, connected, source) = match &status.verbindung {
         Some(Some(v)) => (
             format!("Connected to AI Brain (device {})", v.geraet),
             true,
-            v.basis.as_deref().map(rechnername),
+            v.basis.as_deref().map(host_name),
         ),
         Some(None) => ("Not connected to AI Brain".into(), false, None),
-        // Der Harness ist älter als dieses Feld. Nicht „nicht verbunden"
-        // behaupten — das wäre dieselbe Verwechslung noch einmal, nur
-        // andersherum.
+        // The harness predates this field. Don't claim "not connected" —
+        // that would be the same mix-up again, the other way round.
         None => ("Connection: unknown (harness too old)".into(), false, None),
     };
 
-    let an_bis = status.bis.filter(|_| status.an);
+    let on_until = status.bis.filter(|_| status.an);
 
-    // ## Warum der Zusatz in Klammern dasteht (Stand 27.10.2026)
+    // ## Why the explanation in brackets is there
     //
-    // „Live-Leitung: aus" allein versteht nur, wer weiss, was die Leitung
-    // tut. Gemeldet am 27.10.2026: Die Zeile sagt nicht, worueber sie
-    // spricht — und ein Schalter, dessen Wirkung man nicht kennt, wird
-    // entweder nie oder versehentlich benutzt.
+    // "Live relay: off" alone is only clear to someone who knows what the
+    // relay does. A switch whose effect is unknown gets used either never
+    // or by accident.
     //
-    // Der Zusatz ist laenger als schoen. Das ist der Preis: Die Zeile steht
-    // in einem Menue, das man selten oeffnet, und dort ist Verstaendlichkeit
-    // mehr wert als Kuerze.
+    // The addition is longer than pretty. That is the price: the line sits
+    // in a menu that is rarely opened, and there clarity is worth more than
+    // brevity.
     //
-    // ## Und warum `bis` allein nicht mehr reicht (Stand 27.10.2026)
+    // ## And why `bis` alone is not enough
     //
-    // Eine AUTOMATISCHE Leitung hat keine Restzeit — sie hat eine Bedingung.
-    // `status.bis` ist dann `null`, und bis hierher hiess das „aus". Damit
-    // haette in der Leiste „aus" gestanden, waehrend AI Brain mitlas: die
-    // frühere Verwechslung noch einmal, nur gefaehrlicher. Also entscheidet
-    // `status.an`, und `grund` sagt, warum.
-    let leitung = match (status.an, an_bis, status.grund.as_deref()) {
-        (true, Some(bis), _) => format!("{LEITUNG_WAS}: on, {} left", restzeit(bis - jetzt)),
-        // „Automatisch" allein beantwortet nur die halbe Frage. Die ganze
-        // lautet *wer sieht da mit?* — und wer mehrere Channels hat, liest
-        // „ein Channel" und weiss es nicht. Deshalb stehen die Namen dabei,
-        // sobald der Harness sie liefert.
-        (true, None, _) => match freigaben(status) {
-            Some(wer) => format!("{LEITUNG_WAS}: on — automatic, granted by {wer}"),
+    // An AUTOMATIC relay has no remaining time — it has a condition.
+    // `status.bis` is then `null`, which used to mean "off". The bar would
+    // have said "off" while AI Brain was reading along: the old mix-up
+    // again, only more dangerous. So `status.an` decides, and `grund` says
+    // why.
+    let relay = match (status.an, on_until, status.grund.as_deref()) {
+        (true, Some(until), _) => {
+            format!("{RELAY_LABEL}: on, {} left", restzeit(until - jetzt))
+        }
+        // "Automatic" alone answers only half the question. The whole one is
+        // *who is watching?* — and someone with several channels reads "a
+        // channel" and still doesn't know. So the names are shown as soon as
+        // the harness provides them.
+        (true, None, _) => match grants(status) {
+            Some(who) => format!("{RELAY_LABEL}: on — automatic, granted by {who}"),
             None => {
-                format!("{LEITUNG_WAS}: on — automatic, while a channel has granted this machine")
+                format!("{RELAY_LABEL}: on — automatic, while a channel has granted this machine")
             }
         },
-        // Abgeschaltet ist etwas anderes als „niemand hat eingeschaltet": Es
-        // ist eine Entscheidung, und sie gilt bis zum naechsten Einschalten.
-        // Wer das nicht liest, wartet darauf, dass die Leitung von selbst
-        // wiederkommt.
+        // Switched off is something else than "nobody switched it on": it is
+        // a decision, and it holds until the next switch-on. Whoever misses
+        // that waits for the relay to come back by itself.
         (false, _, Some("abgeschaltet")) => {
-            format!("{LEITUNG_WAS}: off — switched off until you turn it on again")
+            format!("{RELAY_LABEL}: off — switched off until you turn it on again")
         }
-        (false, ..) => format!("{LEITUNG_WAS}: off"),
+        (false, ..) => format!("{RELAY_LABEL}: off"),
     };
 
-    let (lage, stoerung, laeuft) = lage_text(status, status.an);
+    let (state, fault, transmitting) = state_text(status, status.an);
 
-    let farbe = if stoerung {
+    let colour = if fault {
         Farbe::Rot
-    } else if !verbunden {
+    } else if !connected {
         Farbe::Grau
-    } else if laeuft {
+    } else if transmitting {
         Farbe::Gruen
     } else if status.an {
-        // An, aber noch nicht übertragend.
+        // On, but not transmitting yet.
         Farbe::Gelb
     } else {
         Farbe::Blau
     };
 
     Ansicht {
-        verbindung,
-        leitung,
-        lage,
-        quelle,
-        farbe,
+        verbindung: connection,
+        leitung: relay,
+        lage: state,
+        quelle: source,
+        farbe: colour,
         gefuellt: status.an,
     }
 }
 
-/// Wer diesen Rechner freigegeben hat, als Aufzählung — oder `None`.
+/// Who has granted this machine, as a list — or `None`.
 ///
-/// `None` heisst „keine Auskunft", nicht „keiner": Ein älterer Harness
-/// liefert das Feld nicht, und dann soll die Zeile ihren alten Satz behalten
-/// statt eine leere Freigabe zu behaupten.
-fn freigaben(status: &Status) -> Option<String> {
-    let liste = &status.lage.as_ref()?.freigaben;
+/// `None` means "no information", not "nobody": an older harness does not
+/// send the field, and then the line should keep its old sentence instead of
+/// claiming an empty grant.
+fn grants(status: &Status) -> Option<String> {
+    let list = &status.lage.as_ref()?.freigaben;
 
-    if liste.is_empty() {
+    if list.is_empty() {
         return None;
     }
 
-    Some(liste.join(", "))
+    Some(list.join(", "))
 }
 
-/// Die dritte Zeile — und ob sie eine Störung meldet.
+/// The third line — and whether it reports a fault.
 ///
-/// Rückgabe: (Text, Störung, überträgt gerade).
-fn lage_text(status: &Status, an: bool) -> (Option<String>, bool, bool) {
-    if !an {
-        // Ist die Leitung aus, sagt eine alte Lage nichts mehr. Ausser sie
-        // erklärt, warum aufgelegt wurde — das will man noch lesen.
+/// Returns (text, fault, transmitting right now).
+fn state_text(status: &Status, on: bool) -> (Option<String>, bool, bool) {
+    if !on {
+        // With the relay off an old state says nothing any more — unless it
+        // explains why it hung up, which is still worth reading.
         return match &status.lage {
             Some(l) if l.stand == "aufgelegt" => (
                 Some(format!(
@@ -338,27 +335,31 @@ fn lage_text(status: &Status, an: bool) -> (Option<String>, bool, bool) {
     }
 }
 
-/// Aus `https://brain.example.com/pfad` wird `brain.example.com`.
+/// `https://brain.example.com/path` becomes `brain.example.com`.
 ///
-/// Das Schema trägt keine Auskunft, und ein Pfad hat in einer Leiste keinen
-/// Platz. Fällt nichts ab, bleibt die Adresse, wie sie ist — lieber zu viel
-/// zeigen als nichts.
-fn rechnername(basis: &str) -> String {
-    let ohne_schema = basis.split_once("://").map_or(basis, |(_, rest)| rest);
+/// The scheme carries no information, and a path has no room in a bar. If
+/// nothing is left, the address stays as it is — better to show too much
+/// than nothing.
+fn host_name(base: &str) -> String {
+    let without_scheme = base.split_once("://").map_or(base, |(_, rest)| rest);
 
-    let host = ohne_schema.split('/').next().unwrap_or(ohne_schema).trim();
+    let host = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .trim();
 
     if host.is_empty() {
-        basis.trim().to_string()
+        base.trim().to_string()
     } else {
         host.to_string()
     }
 }
 
-pub fn restzeit(sekunden: i64) -> String {
-    let minuten = (sekunden.max(0) + 59) / 60;
+pub fn restzeit(seconds: i64) -> String {
+    let minutes = (seconds.max(0) + 59) / 60;
 
-    match (minuten / 60, minuten % 60) {
+    match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} min"),
         (h, 0) => format!("{h} h"),
         (h, m) => format!("{h} h {m} min"),
@@ -369,15 +370,17 @@ pub fn restzeit(sekunden: i64) -> String {
 mod tests {
     use super::*;
 
-    fn da(json: &str) -> Wissen {
+    fn known(json: &str) -> Wissen {
         Wissen::Da(serde_json::from_str(json).unwrap())
     }
 
     #[test]
-    fn verbunden_mit_leitung_aus_ist_kein_fehler() {
+    fn connected_with_relay_off_is_no_error() {
         let a = ansicht(
-            &da(r#"{"an":false,"bis":null,"prozess":null,"lage":null,
-                    "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#),
+            &known(
+                r#"{"an":false,"bis":null,"prozess":null,"lage":null,
+                    "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#,
+            ),
             0,
         );
 
@@ -388,18 +391,18 @@ mod tests {
         assert!(!a.gefuellt);
     }
 
-    // ── Die automatische Leitung ───────────────────────────────────
+    // ── The automatic relay ───────────────────────────────────────
 
     #[test]
-    fn eine_automatische_leitung_steht_nicht_als_aus_da() {
-        // Der Fall, an dem die alte Zeile zerbrochen wäre: `an` ja, `bis`
-        // null. Früher entschied `bis`, und die Leiste hätte „aus"
-        // gezeigt, während AI Brain mitliest.
+    fn an_automatic_relay_does_not_show_as_off() {
+        // The case the old line would have broken on: `an` true, `bis`
+        // null. When `bis` decided, the bar would have said "off" while
+        // AI Brain was reading along.
         let a = ansicht(
-            &da(
+            &known(
                 r#"{"an":true,"bis":null,"grund":"automatisch","prozess":4242,
                     "lage":{"stand":"verbunden","seit":0,"pane":"avatar-imkr/1"},
-                    "verbindung":{"instanz":"AI Brain","geraet":"Mein Laptop","basis":"https://x"}}"#,
+                    "verbindung":{"instanz":"AI Brain","geraet":"My laptop","basis":"https://x"}}"#,
             ),
             0,
         );
@@ -408,19 +411,19 @@ mod tests {
         assert!(a.leitung.contains("granted"), "{}", a.leitung);
         assert!(!a.leitung.contains("off"), "{}", a.leitung);
         assert_eq!(a.farbe, Farbe::Gruen);
-        assert!(a.gefuellt, "eine stehende Leitung ist gefüllt");
+        assert!(a.gefuellt, "a running relay is filled");
         assert_eq!(a.lage.as_deref(), Some("Connected, showing avatar-imkr/1"));
     }
 
     #[test]
-    fn eine_automatische_leitung_nennt_den_channel() {
-        // Die Frage, die ein Mensch an eine von selbst angegangene Leitung
-        // stellt, ist nicht „warum", sondern „wer sieht mit".
+    fn an_automatic_relay_names_the_channel() {
+        // The question a person asks about a relay that came on by itself is
+        // not "why" but "who is watching".
         let a = ansicht(
-            &da(
+            &known(
                 r#"{"an":true,"bis":null,"grund":"automatisch","prozess":4242,
                     "lage":{"stand":"verbunden","seit":0,"freigaben":["avatar-1"]},
-                    "verbindung":{"instanz":"AI Brain","geraet":"Mein Laptop","basis":"https://x"}}"#,
+                    "verbindung":{"instanz":"AI Brain","geraet":"My laptop","basis":"https://x"}}"#,
             ),
             0,
         );
@@ -433,9 +436,9 @@ mod tests {
     }
 
     #[test]
-    fn mehrere_channels_stehen_alle_da() {
+    fn several_channels_are_all_listed() {
         let a = ansicht(
-            &da(
+            &known(
                 r#"{"an":true,"bis":null,"grund":"automatisch","prozess":4242,
                     "lage":{"stand":"verbunden","seit":0,"freigaben":["avatar-1","werkstatt"]},
                     "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#,
@@ -451,11 +454,11 @@ mod tests {
     }
 
     #[test]
-    fn ohne_namen_bleibt_der_alte_satz_stehen() {
-        // Ein älterer Harness liefert das Feld nicht. Dann soll die Zeile
-        // nicht „Freigabe " mit nichts dahinter behaupten.
+    fn without_names_the_old_sentence_stays() {
+        // An older harness does not send the field. Then the line must not
+        // claim "granted by " with nothing after it.
         let a = ansicht(
-            &da(
+            &known(
                 r#"{"an":true,"bis":null,"grund":"automatisch","prozess":4242,
                     "lage":{"stand":"verbunden","seit":0},
                     "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#,
@@ -468,9 +471,9 @@ mod tests {
     }
 
     #[test]
-    fn eine_automatische_leitung_vor_der_verbindung_ist_gelb_und_gefuellt() {
+    fn an_automatic_relay_before_connecting_is_yellow_and_filled() {
         let a = ansicht(
-            &da(
+            &known(
                 r#"{"an":true,"bis":null,"grund":"automatisch","prozess":4242,
                     "lage":{"stand":"verbindet","seit":0},
                     "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#,
@@ -483,11 +486,11 @@ mod tests {
     }
 
     #[test]
-    fn abgeschaltet_sagt_dass_es_so_bleibt() {
-        // „aus" allein liest sich wie „kommt gleich wieder". Bei einem Veto
-        // kommt sie nicht wieder, und das ist der Punkt.
+    fn switched_off_says_it_stays_off() {
+        // "off" alone reads like "back in a moment". After a veto it does not
+        // come back, and that is the point.
         let a = ansicht(
-            &da(
+            &known(
                 r#"{"an":false,"bis":null,"grund":"abgeschaltet","prozess":4242,
                     "lage":{"stand":"abgeschaltet","seit":0,"grund":"von Hand ausgeschaltet"},
                     "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#,
@@ -502,20 +505,22 @@ mod tests {
             a.leitung
         );
         assert!(!a.gefuellt);
-        // Keine Störung: Abgeschaltet ist eine Entscheidung, kein Defekt.
+        // No fault: switched off is a decision, not a defect.
         assert_eq!(a.farbe, Farbe::Blau);
     }
 
     #[test]
-    fn ein_wartender_dienst_ist_kein_fehler() {
-        // Der Normalfall auf einem Rechner ohne Freigabe: Der Dienst lebt, die
-        // Leitung steht nicht. Ein rotes Symbol hier würde jeden Rechner ohne
-        // Haken als gestört zeigen.
+    fn a_waiting_service_is_no_error() {
+        // The normal case on a machine without a grant: the service is alive,
+        // the relay is not up. A red icon here would show every machine
+        // without the tick as broken.
         let a = ansicht(
-            &da(r#"{"an":false,"bis":null,"grund":"aus","prozess":4242,
+            &known(
+                r#"{"an":false,"bis":null,"grund":"aus","prozess":4242,
                     "lage":{"stand":"wartet","seit":0,
-                            "grund":"kein Channel hat diesen Rechner freigegeben"},
-                    "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#),
+                            "grund":"no channel has granted this machine"},
+                    "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#,
+            ),
             0,
         );
 
@@ -525,12 +530,14 @@ mod tests {
     }
 
     #[test]
-    fn ein_harness_ohne_grund_zeigt_weiter_das_richtige() {
-        // Ein älterer Harness kennt `grund` nicht. Dann gibt es nur `an` und
-        // `bis`, und genau so stand es früher da.
+    fn a_harness_without_grund_still_shows_the_right_thing() {
+        // An older harness does not know `grund`. Then there is only `an` and
+        // `bis`, and the line must read as it did before.
         let a = ansicht(
-            &da(r#"{"an":true,"bis":1800,"prozess":4242,"lage":null,
-                    "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#),
+            &known(
+                r#"{"an":true,"bis":1800,"prozess":4242,"lage":null,
+                    "verbindung":{"instanz":"AI Brain","geraet":"laptop","basis":"https://x"}}"#,
+            ),
             0,
         );
 
@@ -539,9 +546,9 @@ mod tests {
     }
 
     #[test]
-    fn ohne_zugang_grau() {
+    fn no_access_is_grey() {
         let a = ansicht(
-            &da(r#"{"an":false,"bis":null,"prozess":null,"lage":null,"verbindung":null}"#),
+            &known(r#"{"an":false,"bis":null,"prozess":null,"lage":null,"verbindung":null}"#),
             0,
         );
 
@@ -550,9 +557,9 @@ mod tests {
     }
 
     #[test]
-    fn fehlendes_feld_ist_nicht_dasselbe_wie_kein_zugang() {
+    fn missing_field_is_not_the_same_as_no_access() {
         let a = ansicht(
-            &da(r#"{"an":false,"bis":null,"prozess":null,"lage":null}"#),
+            &known(r#"{"an":false,"bis":null,"prozess":null,"lage":null}"#),
             0,
         );
 
@@ -560,11 +567,13 @@ mod tests {
     }
 
     #[test]
-    fn laufende_leitung_ist_gruen_und_gefuellt() {
+    fn running_relay_is_green_and_filled() {
         let a = ansicht(
-            &da(r#"{"an":true,"bis":7200,"prozess":7,
+            &known(
+                r#"{"an":true,"bis":7200,"prozess":7,
                     "lage":{"stand":"verbunden","seit":0,"pane":"bau/2"},
-                    "verbindung":{"instanz":"AI Brain","geraet":"laptop"}}"#),
+                    "verbindung":{"instanz":"AI Brain","geraet":"laptop"}}"#,
+            ),
             0,
         );
 
@@ -578,73 +587,78 @@ mod tests {
     }
 
     #[test]
-    fn aufgelegt_zeigt_den_grund_auch_ohne_prozess() {
+    fn hung_up_shows_the_reason_even_without_a_process() {
         let a = ansicht(
-            &da(r#"{"an":true,"bis":600,"prozess":null,
-                    "lage":{"stand":"aufgelegt","seit":0,"grund":"AI Brain verweigert (403)."},
-                    "verbindung":{"instanz":"AI Brain","geraet":"laptop"}}"#),
+            &known(
+                r#"{"an":true,"bis":600,"prozess":null,
+                    "lage":{"stand":"aufgelegt","seit":0,"grund":"AI Brain refused (403)."},
+                    "verbindung":{"instanz":"AI Brain","geraet":"laptop"}}"#,
+            ),
             0,
         );
 
-        assert_eq!(
-            a.lage.as_deref(),
-            Some("Hung up: AI Brain verweigert (403).")
-        );
+        assert_eq!(a.lage.as_deref(), Some("Hung up: AI Brain refused (403)."));
         assert_eq!(a.farbe, Farbe::Rot);
     }
 
     #[test]
-    fn an_ohne_prozess_ist_ein_fehler() {
+    fn on_without_process_is_an_error() {
         let a = ansicht(
-            &da(r#"{"an":true,"bis":600,"prozess":null,"lage":null,
-                    "verbindung":{"instanz":"AI Brain","geraet":"laptop"}}"#),
-            0,
-        );
-
-        assert_eq!(a.farbe, Farbe::Rot);
-    }
-
-    /// Eine Störung bleibt rot, auch wenn gar kein Zugang hinterlegt ist: Der
-    /// Fehler ist die dringendere Auskunft.
-    #[test]
-    fn stoerung_schlaegt_grau() {
-        let a = ansicht(
-            &da(r#"{"an":true,"bis":600,"prozess":null,"lage":null,"verbindung":null}"#),
+            &known(
+                r#"{"an":true,"bis":600,"prozess":null,"lage":null,
+                    "verbindung":{"instanz":"AI Brain","geraet":"laptop"}}"#,
+            ),
             0,
         );
 
         assert_eq!(a.farbe, Farbe::Rot);
     }
 
+    /// A fault stays red even when no access is stored: the error is the more
+    /// urgent news.
     #[test]
-    fn bei_ausgeschalteter_leitung_bleibt_der_grund_lesbar() {
+    fn fault_beats_grey() {
         let a = ansicht(
-            &da(r#"{"an":false,"bis":null,"prozess":null,
-                    "lage":{"stand":"aufgelegt","seit":0,"grund":"Schalter gefallen."},
-                    "verbindung":{"instanz":"AI Brain","geraet":"laptop"}}"#),
+            &known(r#"{"an":true,"bis":600,"prozess":null,"lage":null,"verbindung":null}"#),
             0,
         );
 
-        assert_eq!(a.lage.as_deref(), Some("Last hung up: Schalter gefallen."));
+        assert_eq!(a.farbe, Farbe::Rot);
+    }
+
+    #[test]
+    fn with_relay_off_the_reason_stays_readable() {
+        let a = ansicht(
+            &known(
+                r#"{"an":false,"bis":null,"prozess":null,
+                    "lage":{"stand":"aufgelegt","seit":0,"grund":"Switch tripped."},
+                    "verbindung":{"instanz":"AI Brain","geraet":"laptop"}}"#,
+            ),
+            0,
+        );
+
+        assert_eq!(a.lage.as_deref(), Some("Last hung up: Switch tripped."));
         assert_eq!(a.farbe, Farbe::Blau);
     }
 
     #[test]
-    fn harness_stumm_ist_rot() {
-        let a = ansicht(&Wissen::Fehler("nicht startbar".into()), 0);
+    fn silent_harness_is_red() {
+        let a = ansicht(&Wissen::Fehler("cannot start".into()), 0);
 
         assert_eq!(a.verbindung, "Harness does not answer");
         assert_eq!(a.farbe, Farbe::Rot);
     }
 
-    /// Der Instanzname wird NICHT angezeigt — er heisst auf echten Instanzen
-    /// „Laravel", und das stand vorher in der ersten Zeile.
+    /// The instance name is NOT shown — on real instances it reads "Laravel",
+    /// which once stood in the first line.
     #[test]
-    fn der_instanzname_steht_nicht_in_der_zeile() {
+    fn the_instance_name_is_not_in_the_line() {
         let a = ansicht(
-            &da(r#"{"an":false,"bis":null,"prozess":null,"lage":null,
+            &known(
+                r#"{"an":false,"bis":null,"prozess":null,"lage":null,
                     "verbindung":{"instanz":"Laravel","geraet":"laptop",
-                                  "basis":"https://brain.example.com/"}}"#),
+                                  "basis":"https://brain.example.com/"}}"#,
+            ),
             0,
         );
 
@@ -653,39 +667,39 @@ mod tests {
     }
 
     #[test]
-    fn rechnername_kuerzt_die_adresse() {
+    fn host_name_shortens_the_address() {
         assert_eq!(
-            rechnername("https://brain.example.com/x"),
+            host_name("https://brain.example.com/x"),
             "brain.example.com"
         );
-        assert_eq!(rechnername("brain.example.com"), "brain.example.com");
-        assert_eq!(rechnername("https://"), "https://");
+        assert_eq!(host_name("brain.example.com"), "brain.example.com");
+        assert_eq!(host_name("https://"), "https://");
     }
 
-    /// Der Zusatz muss in JEDEM Zustand dastehen, auch im Fehlerfall — sonst
-    /// erklaert sich die Zeile genau dann nicht, wenn man sie liest.
+    /// The explanation must be there in EVERY state, errors included —
+    /// otherwise the line fails to explain itself exactly when it is read.
     #[test]
-    fn die_leitung_erklaert_sich_in_jedem_zustand() {
-        let faelle = [
+    fn the_relay_explains_itself_in_every_state() {
+        let cases = [
             ansicht(&Wissen::Unbekannt, 0),
-            ansicht(&Wissen::Fehler("stumm".into()), 0),
+            ansicht(&Wissen::Fehler("silent".into()), 0),
             ansicht(
-                &da(r#"{"an":false,"bis":null,"prozess":null,"lage":null,"verbindung":null}"#),
+                &known(r#"{"an":false,"bis":null,"prozess":null,"lage":null,"verbindung":null}"#),
                 0,
             ),
         ];
 
-        for a in faelle {
+        for a in cases {
             assert!(
                 a.leitung.contains("AI Brain sees your panes"),
-                "ohne Erklaerung: {}",
+                "without explanation: {}",
                 a.leitung
             );
         }
     }
 
     #[test]
-    fn restzeit_rundet_auf() {
+    fn restzeit_rounds_up() {
         assert_eq!(restzeit(1), "1 min");
         assert_eq!(restzeit(60 * 90), "1 h 30 min");
         assert_eq!(restzeit(8 * 3600), "8 h");

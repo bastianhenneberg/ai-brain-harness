@@ -1,222 +1,211 @@
-//! Die Schrift fürs Menüfenster: finden, laden, Buchstaben rastern.
+//! The font for the menu window: find it, load it, rasterize glyphs.
 //!
-//! ## Warum `fc-match` und keine Font-Kiste
+//! ## Why `fc-match` and not a font crate
 //!
-//! Gesucht ist **die Schrift der Leiste**, nicht irgendeine. Omarchy bindet
-//! die Leiste an `monospace` und löst den Namen mit genau diesem Aufruf auf
-//! (`Commons/Style.qml`: `fc-match -f "%{family[0]}" monospace`). Wer
-//! dieselbe Frage anders stellt, bekommt eine andere Antwort — und ein Menü
-//! in einer anderen Schrift als die Leiste darüber sieht aus wie ein
-//! Fremdprogramm.
+//! We want **the bar's font**, not just any font. Omarchy binds the bar to
+//! `monospace` and resolves the name with exactly this call
+//! (`Commons/Style.qml`: `fc-match -f "%{family[0]}" monospace`). Asking the
+//! same question another way gets another answer — and a menu in a different
+//! font than the bar above it looks like a foreign program.
 //!
-//! `fc-match` liefert mit `%{file}` gleich den Pfad. Eine Kiste, die alle
-//! Schriftverzeichnisse selbst einliest, bräuchte dafür einige Dutzend
-//! Millisekunden bei jedem Öffnen des Menüs — und `fontconfig` liegt auf
-//! jedem Rechner mit Oberfläche.
+//! With `%{file}`, `fc-match` returns the path directly. A crate that scans
+//! all font directories itself would need a few dozen milliseconds every time
+//! the menu opens — and `fontconfig` is on every machine with a desktop.
 //!
-//! **Ohne `fc-match` geht es trotzdem**: Dann wird eine kurze Liste bekannter
-//! Pfade abgeklopft. Findet sich gar keine Schrift, meldet das Fenster das —
-//! ein Menü aus leeren Kästchen wäre schlimmer als eine Zeile im Protokoll.
+//! **It still works without `fc-match`**: then a short list of well-known
+//! paths is tried. If no font is found at all, the window reports it — a menu
+//! of empty boxes would be worse than a line in the log.
 //!
-//! ## Was hier NICHT passiert
+//! ## What does NOT happen here
 //!
-//! Keine Textformung (kein harfbuzz), keine Ligaturen, kein
-//! Zweirichtungssatz. Die Beschriftungen sind deutsche Menütexte in einer
-//! Festbreitenschrift; dort ist die Breite eines Wortes die Summe der
-//! Buchstabenbreiten. Wer das aufbohrt, soll es tun, wenn eine Beschriftung
-//! es braucht — nicht vorher.
+//! No text shaping (no harfbuzz), no ligatures, no bidirectional text. The
+//! labels are short menu texts in a monospace font; there the width of a
+//! word is the sum of its glyph advances. Extend this when a label needs it,
+//! not before.
 
 use std::collections::HashMap;
 
-/// Ein gerastertes Zeichen.
-struct Zeichen {
-    breite: usize,
-    hoehe: usize,
-    /// Deckung je Pixel, 0 bis 255.
-    deckung: Vec<u8>,
-    /// Verschiebung vom Schreibpunkt, in Pixeln.
-    links: i32,
-    oben: i32,
-    vorschub: f32,
+/// A rasterized glyph.
+struct Glyph {
+    width: usize,
+    height: usize,
+    /// Coverage per pixel, 0 to 255.
+    coverage: Vec<u8>,
+    /// Offset from the pen position, in pixels.
+    left: i32,
+    top: i32,
+    advance: f32,
 }
 
 pub struct Schrift {
     font: fontdue::Font,
-    /// Schriftgrad in **Geräte**-Pixeln, nicht logischen.
-    grad: f32,
-    /// Gerasterte Zeichen, nach Zeichen. Ein Menü wiederholt seine
-    /// Buchstaben reichlich; jedes einmal zu rastern ist der ganze Trick.
-    rasterung: HashMap<char, Zeichen>,
-    /// Von der Grundlinie bis zur Oberkante der Grossbuchstaben.
-    oberkante: f32,
-    /// Von der Grundlinie nach unten (als positives Mass).
-    unterkante: f32,
+    /// Font size in **device** pixels, not logical ones.
+    size: f32,
+    /// Rasterized glyphs, by character. A menu repeats its letters a lot;
+    /// rasterizing each one once is the whole trick.
+    cache: HashMap<char, Glyph>,
+    /// From the baseline up to the top of the capitals.
+    ascent: f32,
+    /// From the baseline down (as a positive value).
+    descent: f32,
 }
 
 impl Schrift {
-    /// Lädt die Schrift der Leiste in der Grösse `grad` (Gerätepixel).
-    pub fn laden(grad: f32) -> Result<Self, String> {
-        let pfad = finden().ok_or("No font found (fontconfig?).")?;
+    /// Loads the bar's font at `size` (device pixels).
+    pub fn laden(size: f32) -> Result<Self, String> {
+        let path = find_font().ok_or("No font found (fontconfig?).")?;
 
-        let roh = std::fs::read(&pfad)
-            .map_err(|e| format!("Font {} not readable: {e}", pfad.display()))?;
+        let bytes = std::fs::read(&path)
+            .map_err(|e| format!("Font {} not readable: {e}", path.display()))?;
 
-        let font = fontdue::Font::from_bytes(roh, fontdue::FontSettings::default())
-            .map_err(|e| format!("Font {} unparsable: {e}", pfad.display()))?;
+        let font = fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default())
+            .map_err(|e| format!("Font {} unparsable: {e}", path.display()))?;
 
-        let masse = font.horizontal_line_metrics(grad).ok_or_else(|| {
+        let metrics = font.horizontal_line_metrics(size).ok_or_else(|| {
             format!(
                 "Font {} has no horizontal metrics — is it a \
                  vertical font?",
-                pfad.display()
+                path.display()
             )
         })?;
 
         Ok(Self {
             font,
-            grad,
-            rasterung: HashMap::new(),
-            oberkante: masse.ascent,
-            // `descent` zaehlt nach unten negativ.
-            unterkante: -masse.descent,
+            size,
+            cache: HashMap::new(),
+            ascent: metrics.ascent,
+            // `descent` is negative downwards.
+            descent: -metrics.descent,
         })
     }
 
-    /// Die Grundlinie fuer eine Zeile, die bei `oben` beginnt und
-    /// `zeilenhoehe` hoch ist — senkrecht mittig.
+    /// The baseline for a row that starts at `top` and is `row_height`
+    /// high — vertically centred.
     ///
-    /// Gerechnet aus den Massen der Schrift und nicht mit einem Faktor auf
-    /// den Schriftgrad: Wie viel ueber und unter der Grundlinie liegt, ist
-    /// von Schrift zu Schrift verschieden, und ein Faktor, der bei
-    /// `JetBrainsMono` passt, setzt `DejaVu` einen Hauch zu hoch. Hier stand bis
-    /// zum 28.10.2026 `grad * 0.80`.
-    pub fn grundlinie(&self, oben: f32, zeilenhoehe: f32) -> f32 {
-        let hoehe = self.oberkante + self.unterkante;
+    /// Computed from the font's metrics, not as a factor on the font size:
+    /// how much lies above and below the baseline differs from font to font,
+    /// and a factor that fits `JetBrainsMono` sets `DejaVu` slightly too high.
+    pub fn baseline(&self, top: f32, row_height: f32) -> f32 {
+        let height = self.ascent + self.descent;
 
-        oben + (zeilenhoehe - hoehe) / 2.0 + self.oberkante
+        top + (row_height - height) / 2.0 + self.ascent
     }
 
-    fn zeichen(&mut self, c: char) -> &Zeichen {
-        self.rasterung.entry(c).or_insert_with(|| {
-            let (masse, deckung) = self.font.rasterize(c, self.grad);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "a glyph bitmap is a few dozen pixels high"
+    )]
+    fn glyph(&mut self, c: char) -> &Glyph {
+        self.cache.entry(c).or_insert_with(|| {
+            let (metrics, coverage) = self.font.rasterize(c, self.size);
 
-            Zeichen {
-                breite: masse.width,
-                hoehe: masse.height,
-                deckung,
-                links: masse.xmin,
-                // `ymin` zählt von der Grundlinie nach oben. Für das Malen
-                // brauchen wir den Abstand der Oberkante des Kastens von der
-                // Grundlinie, nach unten positiv.
-                oben: -(masse.height as i32 + masse.ymin),
-                vorschub: masse.advance_width,
+            Glyph {
+                width: metrics.width,
+                height: metrics.height,
+                coverage,
+                left: metrics.xmin,
+                // `ymin` counts upwards from the baseline. For drawing we
+                // need the distance of the box's top edge from the baseline,
+                // positive downwards.
+                top: -(metrics.height as i32 + metrics.ymin),
+                advance: metrics.advance_width,
             }
         })
     }
 
-    /// Wie breit wird dieser Text in Gerätepixeln?
-    pub fn breite(&mut self, text: &str) -> f32 {
-        text.chars().map(|c| self.zeichen(c).vorschub).sum()
+    /// How wide is this text, in device pixels?
+    pub fn width(&mut self, text: &str) -> f32 {
+        text.chars().map(|c| self.glyph(c).advance).sum()
     }
 
-    /// Hat diese Schrift das Zeichen — oder käme ein leeres Kästchen heraus?
+    /// Does this font have the glyph — or would an empty box come out?
     ///
-    /// ## Wozu diese Frage überhaupt gestellt wird
+    /// ## Why the question is asked at all
     ///
-    /// Omarchys Tray-Menü setzt das Häkchen als Zeichen: `""` aus dem
-    /// Nerd-Font-Bereich. Auf einer Omarchy-Installation steht dort
-    /// „`JetBrainsMono` Nerd Font", die es hat — und dann ist das **genau** das
-    /// Häkchen, das in jedem anderen Menü der Leiste steht.
+    /// Omarchy's tray menu sets the check mark as a glyph: `""` from the
+    /// Nerd Font range. On an Omarchy install the font is
+    /// "`JetBrainsMono` Nerd Font", which has it — and then it is **exactly**
+    /// the check mark every other menu of the bar shows.
     ///
-    /// Auf einem Rechner ohne Nerd Font ist derselbe Codepunkt nicht belegt.
-    /// `fontdue` rastert dann das Ersatzzeichen, und das ist bei den meisten
-    /// Schriften ein **leeres Kästchen** — neben „Live-Leitung" liest sich
-    /// das wie ein nicht gesetztes Häkchen. Genau falsch, und still falsch.
+    /// On a machine without a Nerd Font the same code point is unassigned.
+    /// `fontdue` then rasterizes the replacement glyph, which in most fonts
+    /// is an **empty box** — next to "Live relay" that reads like an unset
+    /// check mark. Exactly wrong, and silently wrong.
     ///
-    /// Deshalb wird gefragt, statt gehofft: Hat die Schrift das Zeichen,
-    /// kommt Omarchys Häkchen; hat sie es nicht, zeichnet `malen::haken` zwei
-    /// Striche. `lookup_glyph_index` gibt für ein unbelegtes Zeichen 0 zurück
-    /// — das ist in jeder TrueType-Schrift das `.notdef`-Zeichen, also
-    /// zugleich der Index, den man NICHT haben will.
-    pub fn hat_zeichen(&self, c: char) -> bool {
+    /// So we ask instead of hoping: if the font has the glyph, Omarchy's check
+    /// mark is used; if not, `malen::draw_check` draws two strokes.
+    /// `lookup_glyph_index` returns 0 for an unassigned character — in every
+    /// TrueType font that is the `.notdef` glyph, so also the index you do
+    /// NOT want.
+    pub fn has_glyph(&self, c: char) -> bool {
         self.font.lookup_glyph_index(c) != 0
     }
 
-    /// Schreibt `text` mit der Grundlinie bei `grundlinie`, linke Kante bei
-    /// `x`, und ruft für jedes Pixel `setzen(x, y, deckung)`.
+    /// Writes `text` with its baseline at `baseline` and left edge at `x`,
+    /// calling `put(x, y, coverage)` for every pixel.
     ///
-    /// Der Rückruf statt eines Puffers: Das Malen kennt den Puffer, die
-    /// Schrift nur Buchstaben. So lässt sich dieselbe Zeile in einen
-    /// Fensterpuffer schreiben und in einer Probe zählen.
-    pub fn schreiben<F: FnMut(i32, i32, u8)>(
+    /// A callback rather than a buffer: the drawing code knows the buffer,
+    /// the font only knows glyphs. That way the same row can be written into
+    /// a window buffer or counted in a test.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::cast_possible_wrap,
+        reason = "pixel positions within one output and glyph bitmaps of a few dozen \
+                  pixels, far below 2^23"
+    )]
+    pub fn draw_text<F: FnMut(i32, i32, u8)>(
         &mut self,
         text: &str,
         x: f32,
-        grundlinie: f32,
-        mut setzen: F,
+        baseline: f32,
+        mut put: F,
     ) {
-        let mut stift = x;
+        let mut pen = x;
 
         for c in text.chars() {
-            // Der Eintrag wird hier kurz ausgelesen und kopiert, weil
-            // `setzen` nebenher auf den Puffer schreibt und `self` dabei
-            // nicht geliehen bleiben soll.
-            let (breite, hoehe, links, oben, vorschub) = {
-                let z = self.zeichen(c);
-                (z.breite, z.hoehe, z.links, z.oben, z.vorschub)
+            // Read and copy the entry briefly, because `put` writes to the
+            // buffer meanwhile and `self` should not stay borrowed.
+            let (width, height, left, top, advance) = {
+                let g = self.glyph(c);
+                (g.width, g.height, g.left, g.top, g.advance)
             };
 
-            if breite > 0 && hoehe > 0 {
-                let x0 = (stift + links as f32).round() as i32;
-                let y0 = (grundlinie + oben as f32).round() as i32;
+            if width > 0 && height > 0 {
+                let x0 = (pen + left as f32).round() as i32;
+                let y0 = (baseline + top as f32).round() as i32;
 
-                // Noch einmal holen: Zwischen den beiden Blöcken hat niemand
-                // die Rasterung angefasst, aber der Entleiher weiss das nicht.
-                let deckung = &self.rasterung[&c].deckung;
+                // Fetch again: nobody touched the cache between the two
+                // blocks, but the borrow checker does not know that.
+                let coverage = &self.cache[&c].coverage;
 
-                for zy in 0..hoehe {
-                    for zx in 0..breite {
-                        let d = deckung[zy * breite + zx];
+                for gy in 0..height {
+                    for gx in 0..width {
+                        let d = coverage[gy * width + gx];
 
                         if d > 0 {
-                            setzen(x0 + zx as i32, y0 + zy as i32, d);
+                            put(x0 + gx as i32, y0 + gy as i32, d);
                         }
                     }
                 }
             }
 
-            stift += vorschub;
+            pen += advance;
         }
     }
 }
 
-/// Der Pfad zur Schrift der Leiste.
+/// The path to the bar's font.
 ///
-/// `OMARCHY_MENU_FONT` zuerst: Omarchy bietet diese Variable für Leute an,
-/// die im Menü eine andere Familie wollen als in der Leiste
-/// (`Commons/Style.qml`). Wer sie gesetzt hat, meint sie.
-fn finden() -> Option<std::path::PathBuf> {
-    let mut muster: Vec<String> = Vec::new();
-
-    if let Ok(eigen) = std::env::var("OMARCHY_MENU_FONT") {
-        if !eigen.trim().is_empty() {
-            muster.push(eigen);
-        }
-    }
-
-    muster.push("monospace".to_string());
-    muster.push("sans-serif".to_string());
-
-    for m in &muster {
-        if let Some(pfad) = fc_match(m) {
-            return Some(pfad);
-        }
-    }
-
-    // Ohne fontconfig: eine Handvoll Pfade, die es auf den meisten
-    // Linux-Rechnern gibt. Keine Suche über den ganzen Baum — ein Menü, das
-    // beim Öffnen Verzeichnisse durchläuft, öffnet zu langsam.
-    const BEKANNT: [&str; 8] = [
+/// `OMARCHY_MENU_FONT` first: Omarchy offers this variable for people who
+/// want a different family in menus than in the bar (`Commons/Style.qml`).
+/// Whoever set it means it.
+fn find_font() -> Option<std::path::PathBuf> {
+    // Without fontconfig: a handful of paths that exist on most Linux
+    // machines. No search over the whole tree — a menu that walks directories
+    // when it opens opens too slowly.
+    const KNOWN_PATHS: [&str; 8] = [
         "/usr/share/fonts/TTF/JetBrainsMonoNerdFont-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
@@ -227,120 +216,136 @@ fn finden() -> Option<std::path::PathBuf> {
         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
     ];
 
-    BEKANNT
+    let mut patterns: Vec<String> = Vec::new();
+
+    if let Ok(own) = std::env::var("OMARCHY_MENU_FONT") {
+        if !own.trim().is_empty() {
+            patterns.push(own);
+        }
+    }
+
+    patterns.push("monospace".to_string());
+    patterns.push("sans-serif".to_string());
+
+    for p in &patterns {
+        if let Some(path) = fc_match(p) {
+            return Some(path);
+        }
+    }
+
+    KNOWN_PATHS
         .iter()
         .map(std::path::PathBuf::from)
         .find(|p| p.is_file())
 }
 
-fn fc_match(muster: &str) -> Option<std::path::PathBuf> {
-    let ausgabe = std::process::Command::new("fc-match")
-        .args(["-f", "%{file}", muster])
+fn fc_match(pattern: &str) -> Option<std::path::PathBuf> {
+    let output = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", pattern])
         .output()
         .ok()?;
 
-    if !ausgabe.status.success() {
+    if !output.status.success() {
         return None;
     }
 
-    let pfad = String::from_utf8_lossy(&ausgabe.stdout).trim().to_string();
+    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
 
-    if pfad.is_empty() {
+    if path.is_empty() {
         return None;
     }
 
-    let pfad = std::path::PathBuf::from(pfad);
+    let path = std::path::PathBuf::from(path);
 
-    pfad.is_file().then_some(pfad)
+    path.is_file().then_some(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Auf einem Laufzeitsystem ohne eine einzige Schrift läuft diese Probe
-    /// nicht — sie sagt dann nichts, statt rot zu werden. Genau das ist der
-    /// Zustand auf einem CI-Läufer ohne Oberfläche.
-    fn schrift() -> Option<Schrift> {
+    /// On a system without a single font these tests do not run — they say
+    /// nothing instead of failing. That is the state of a headless CI runner.
+    fn font() -> Option<Schrift> {
         Schrift::laden(16.0).ok()
     }
 
     #[test]
-    fn eine_breitere_zeile_ist_breiter() {
-        let Some(mut s) = schrift() else {
+    fn a_longer_line_is_wider() {
+        let Some(mut s) = font() else {
             return;
         };
 
-        let kurz = s.breite("AI Brain");
-        let lang = s.breite("Open AI Brain");
+        let short = s.width("AI Brain");
+        let long = s.width("Open AI Brain");
 
-        assert!(lang > kurz, "{lang} muss grösser sein als {kurz}");
-        assert!(kurz > 0.0);
-        assert_eq!(s.breite(""), 0.0);
+        assert!(long > short, "{long} must be greater than {short}");
+        assert!(short > 0.0);
+        assert_eq!(s.width(""), 0.0);
     }
 
-    /// Die deutschen Umlaute und das Auslassungszeichen kommen in jeder
-    /// Beschriftung vor. Eine Schrift, die sie nicht hat, zeichnet leere
-    /// Kästchen — das soll auffallen.
+    /// Umlauts and the ellipsis show up in labels. A font that lacks them
+    /// draws empty boxes — that should stand out.
     #[test]
-    fn umlaute_und_auslassung_werden_gezeichnet() {
-        let Some(mut s) = schrift() else {
+    fn umlauts_and_ellipsis_are_drawn() {
+        let Some(mut s) = font() else {
             return;
         };
 
         for c in ['ö', 'ä', 'ü', '…', 'L'] {
-            let mut pixel = 0usize;
-            s.schreiben(&c.to_string(), 0.0, 20.0, |_, _, d| {
+            let mut pixels = 0usize;
+            s.draw_text(&c.to_string(), 0.0, 20.0, |_, _, d| {
                 if d > 0 {
-                    pixel += 1;
+                    pixels += 1;
                 }
             });
 
-            assert!(pixel > 0, "{c} wurde nicht gezeichnet");
+            assert!(pixels > 0, "{c} was not drawn");
         }
     }
 
-    /// Die Grundlinie sitzt mittig in ihrer Zeile — mit Luft oben und unten.
+    /// The baseline sits centred in its row — with room above and below.
     #[test]
-    fn die_grundlinie_sitzt_mittig() {
-        let Some(s) = schrift() else {
+    fn the_baseline_is_centred() {
+        let Some(s) = font() else {
             return;
         };
 
-        let g = s.grundlinie(100.0, 40.0);
+        let b = s.baseline(100.0, 40.0);
 
-        assert!(g > 100.0 + s.oberkante - 1.0, "zu hoch: {g}");
-        assert!(g < 140.0, "unter der Zeile: {g}");
-        // Die Luft oben und unten ist gleich gross.
-        let oben = g - s.oberkante - 100.0;
-        let unten = 140.0 - (g + s.unterkante);
-        assert!((oben - unten).abs() < 0.01, "oben {oben}, unten {unten}");
+        assert!(b > 100.0 + s.ascent - 1.0, "too high: {b}");
+        assert!(b < 140.0, "below the row: {b}");
+        // The room above and below is the same.
+        let above = b - s.ascent - 100.0;
+        let below = 140.0 - (b + s.descent);
+        assert!((above - below).abs() < 0.01, "above {above}, below {below}");
     }
 
-    /// Der Text landet dort, wo er hingehört: rechts vom Schreibpunkt und
-    /// über der Grundlinie.
+    /// The text lands where it belongs: right of the pen position and above
+    /// the baseline.
     #[test]
-    fn der_text_steht_am_schreibpunkt() {
-        let Some(mut s) = schrift() else {
+    fn the_text_starts_at_the_pen_position() {
+        let Some(mut s) = font() else {
             return;
         };
 
         let (mut min_x, mut max_y) = (i32::MAX, i32::MIN);
 
-        // Ein Wort OHNE Unterlängen: `g`, `p` oder `j` hängen unter die
-        // Grundlinie, und zwar zu Recht — mit „Leitung" prüfte diese Zeile
-        // eine falsche Erwartung statt des Codes.
-        s.schreiben("AI Brain", 40.0, 100.0, |x, y, _| {
+        // A word WITHOUT descenders: `g`, `p` or `j` rightly hang below the
+        // baseline, and with such a word this check would test a wrong
+        // expectation instead of the code.
+        s.draw_text("AI Brain", 40.0, 100.0, |x, y, _| {
             min_x = min_x.min(x);
             max_y = max_y.max(y);
         });
 
-        assert!(min_x >= 38, "linke Kante bei {min_x}, erwartet ab 40");
-        assert!(max_y <= 101, "Unterkante bei {max_y}, Grundlinie war 100");
+        assert!(min_x >= 38, "left edge at {min_x}, expected from 40");
+        assert!(max_y <= 101, "bottom edge at {max_y}, baseline was 100");
 
-        // Und mit Unterlänge geht es tiefer — sonst wäre oben nichts bewiesen.
-        let mut tiefer = i32::MIN;
-        s.schreiben("g", 40.0, 100.0, |_, y, _| tiefer = tiefer.max(y));
-        assert!(tiefer > 101, "g reicht nur bis {tiefer}");
+        // And with a descender it goes lower — otherwise the above proves
+        // nothing.
+        let mut lowest = i32::MIN;
+        s.draw_text("g", 40.0, 100.0, |_, y, _| lowest = lowest.max(y));
+        assert!(lowest > 101, "g only reaches {lowest}");
     }
 }

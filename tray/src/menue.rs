@@ -1,62 +1,51 @@
-//! Das Menü als Liste von Einträgen — einmal beschrieben, dreimal gezeichnet.
+//! The menu as a list of entries: described once, drawn three times.
 //!
-//! ## Warum das Modell hier liegt (Stand 28.10.2026)
+//! ## Why the model lives here
 //!
-//! Bis v0.5.3 baute jede Leiste ihr Menü selbst: `linux.rs` als
-//! `ksni::MenuItem`, `fremd.rs` als `muda`-Punkte. Zwei Listen über dieselbe
-//! Sache, Zeile für Zeile gleich — und sie **sind** auseinandergelaufen, als
-//! „Leitung aufräumen" dazukam.
+//! When each bar built its own menu (`linux.rs` as `ksni::MenuItem`,
+//! `fremd.rs` as `muda` items), there were two lists of the same thing, line
+//! for line, and they **did** drift apart when "Clean up relay" was added.
 //!
-//! Mit dem eigenen Menüfenster unter Wayland wären es **drei** geworden, und
-//! zwei davon auf demselben Rechner: Linksklick zeigt unser Fenster,
-//! Rechtsklick weiter das Menü der Leiste. Zwei Menüs, die verschiedene Dinge
-//! anbieten, sind schlimmer als ein unbequemes. Deshalb beschreibt dieses
-//! Modul das Menü einmal, und die drei Anbindungen zeichnen nur noch.
+//! Our own menu window under Wayland makes it three, two of them on the same
+//! machine when `AI_BRAIN_TRAY_MENUE=eigen` is set: the left click shows our
+//! window, the right click still the bar's menu. Two menus offering different
+//! things are worse than one awkward one. So this module describes the menu
+//! once, and the three bindings only draw it.
 //!
-//! **Nachtrag v0.6.1:** Zwei Menüs auf demselben Rechner waren auch *gleich*
-//! bestückt zu viel — *„Das macht ja keinen Sinn."* In der Vorgabe gibt es jetzt wieder eines, am Rechtsklick, und der
-//! Linksklick schaltet. Dieses Modul ändert sich dadurch nicht: Unser Fenster
-//! gibt es weiter (`AI_BRAIN_TRAY_MENUE=eigen`), und zwei Zeichner über eine
-//! Liste bleiben richtig, auch wenn nur einer gleichzeitig zu sehen ist.
+//! ## Why it is serde
 //!
-//! Siehe auch das Wiki: *Zwei Tabellen über dieselbe Sache laufen auseinander
-//! — und niemand sieht es.*
-//!
-//! ## Warum serde drauf liegt
-//!
-//! Das eigene Menüfenster ist ein **eigener Prozess** (`ai-brain-tray
-//! --menue`). Der Tray schickt ihm die Einträge als JSON auf `stdin` und liest
-//! die gewählte Aktion als JSON von `stdout`. Beides ist dieselbe Liste wie im
-//! Hauptprozess — kein zweites Format, keine Zuordnung, die driften kann.
+//! Our own menu window is a **separate process** (`ai-brain-tray --menue`).
+//! The tray sends it the entries as JSON on `stdin` and reads the chosen
+//! action as JSON from `stdout`. Both are the same list as in the main
+//! process: no second format, no mapping that can drift.
 
 use serde::{Deserialize, Serialize};
 
 use crate::kern::{Kern, DAUERN};
 
-/// Was ein Menüpunkt auslöst.
+/// What a menu item triggers.
 ///
-/// Die Aktion steht am Eintrag, nicht in einer Tabelle daneben: Eine
-/// Zuordnung „Kennung → Aktion" muss beim Neubauen des Menüs mit erneuert
-/// werden, und eine alte Kennung zeigt sonst auf einen Punkt, den es nicht
-/// mehr gibt. Genau das hat `fremd.rs` bis v0.5.3 von Hand gemacht.
+/// The action sits on the entry, not in a table next to it: an "id → action"
+/// mapping has to be renewed whenever the menu is rebuilt, or an old id points
+/// to an item that no longer exists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Aktion {
-    /// Das Häkchen „Live-Leitung": an, wenn aus — aus, wenn an.
+    /// The "Live relay" checkbox: on when off, off when on.
     Umschalten,
-    /// „… ab jetzt 30 min" und Geschwister. Die Dauer, wie der Harness sie
-    /// versteht (`30m`, `2h`, `8h`).
+    /// "… from now for 30 min" and siblings. The duration as the harness
+    /// understands it (`30m`, `2h`, `8h`).
     An(String),
-    /// Der Störfall: Schalter aus, Prozess läuft.
+    /// The fault case: switch off, process running.
     Aus,
     Brain,
     Protokoll,
     Beenden,
 }
 
-/// Eine Zeile im Menü.
+/// One line in the menu.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Eintrag {
-    /// Nur Text, nie anklickbar — Verbindung, Leitung, Lage, Fehler.
+    /// Text only, never clickable: connection, relay, situation, error.
     Zeile(String),
     Trenner,
     Haken {
@@ -73,11 +62,11 @@ pub enum Eintrag {
 }
 
 impl Eintrag {
-    /// Die Aktion hinter dem Eintrag — `None` für Text und Trenner.
+    /// The action behind the entry; `None` for text and separators.
     ///
-    /// Ein Punkt, der ausgegraut ist, gibt **nichts** zurück: Sonst müsste
-    /// jede der drei Anbindungen sich selbst daran erinnern, `aktiv` zu
-    /// prüfen, und die eine, die es vergisst, schaltet aus Unwissen.
+    /// A greyed-out item returns **nothing**: otherwise each of the three
+    /// bindings would have to remember to check `aktiv`, and the one that
+    /// forgets switches out of ignorance.
     pub fn aktion(&self) -> Option<&Aktion> {
         match self {
             Eintrag::Haken { aktion, aktiv, .. } | Eintrag::Punkt { aktion, aktiv, .. }
@@ -89,7 +78,7 @@ impl Eintrag {
         }
     }
 
-    /// Die Beschriftung — für das Zeichnen und für die Breite des Fensters.
+    /// The label, for drawing and for the window width.
     pub fn text(&self) -> Option<&str> {
         match self {
             Eintrag::Zeile(t) => Some(t),
@@ -98,105 +87,101 @@ impl Eintrag {
         }
     }
 
-    /// Kann man darauf klicken?
+    /// Can it be clicked?
     pub fn klickbar(&self) -> bool {
         self.aktion().is_some()
     }
 }
 
-/// Das Menü, wie es jetzt aussehen soll.
+/// The menu as it should look now.
 ///
-/// Die Reihenfolge und die Bedingungen sind die aus v0.5.3, unverändert — nur
-/// stehen sie jetzt einmal da statt zweimal:
-///
-/// 1. Verbindung, Leitung, Lage, Fehler als Text
-/// 2. Häkchen „Live-Leitung", dann die Dauern
-/// 3. „Leitung aufräumen" **nur im Störfall** (Schalter aus, Prozess läuft)
-/// 4. AI Brain öffnen, Protokoll öffnen, Tray beenden
+/// 1. Connection, relay, situation, error as text
+/// 2. "Live relay" checkbox, then the durations
+/// 3. "Clean up relay" **only in the fault case** (switch off, process runs)
+/// 4. Open AI Brain, open log, quit tray
 pub fn bauen(kern: &Kern) -> Vec<Eintrag> {
     let a = kern.ansicht();
-    let mut eintraege = Vec::new();
+    let mut entries = Vec::new();
 
-    // Zwei Zeilen, nicht eine: Verbindung und Leitung sind zwei Zustände.
-    // Die dritte kommt dazu, wenn es etwas zu sagen gibt.
+    // Two lines, not one: connection and relay are two states. The third is
+    // added when there is something to say.
     for text in [Some(a.verbindung), Some(a.leitung), a.lage]
         .into_iter()
         .flatten()
     {
-        eintraege.push(Eintrag::Zeile(text));
+        entries.push(Eintrag::Zeile(text));
     }
 
-    if let Some(fehler) = &kern.letzter_fehler {
-        eintraege.push(Eintrag::Zeile(format!("Error: {fehler}")));
+    if let Some(error) = &kern.letzter_fehler {
+        entries.push(Eintrag::Zeile(format!("Error: {error}")));
     }
 
-    eintraege.push(Eintrag::Trenner);
+    entries.push(Eintrag::Trenner);
 
-    // ## Ein Häkchen, kein Knopf (Stand 27.10.2026)
+    // ## A checkbox, not a button
     //
-    // Ein Knopf „Live einschalten" sagt nicht, ob sie gerade an ist — man
-    // muss die Zeilen oben lesen, um es zu wissen. Ein Häkchen trägt den
-    // Zustand und die Handlung in einem, und es ist das, was ein Menü in
-    // jedem anderen Programm dafür anbietet.
+    // A "Turn on live" button does not say whether it is on right now; you
+    // have to read the lines above to know. A checkbox carries state and
+    // action in one, and it is what a menu in any other program offers.
     //
-    // Ohne Antwort nicht schalten: Ein Klick, der mangels Wissen das
-    // Gegenteil des Gewollten tut, wäre der nächste Ärger.
-    eintraege.push(Eintrag::Haken {
+    // No switching without an answer: a click that does the opposite of what
+    // was wanted for lack of knowledge would be the next complaint.
+    entries.push(Eintrag::Haken {
         text: "Live relay".into(),
         gesetzt: kern.an(),
         aktiv: kern.weiss_etwas(),
         aktion: Aktion::Umschalten,
     });
 
-    for (beschriftung, dauer) in DAUERN {
-        eintraege.push(Eintrag::Punkt {
-            text: format!("… from now for {beschriftung}"),
+    for (label, duration) in DAUERN {
+        entries.push(Eintrag::Punkt {
+            text: format!("… from now for {label}"),
             aktiv: true,
-            aktion: Aktion::An(dauer.to_string()),
+            aktion: Aktion::An(duration.to_string()),
         });
     }
 
-    // ## „Aufräumen" erscheint nur, wenn es etwas aufzuräumen gibt
+    // ## "Clean up" only appears when there is something to clean up
     //
-    // Bis zum 27.10.2026 stand hier ein dauerhaftes „Live ausschalten" mit
-    // `enabled: an`. Das war im Störfall falsch — Schalter aus, Prozess läuft
-    // weiter, und genau der Punkt, der aufräumt, war ausgegraut.
+    // A permanent "Turn off live" item enabled only while on would be wrong
+    // in the fault case: switch off, process still running, and exactly the
+    // item that cleans up would be greyed out.
     //
-    // Jetzt trägt das Häkchen den Normalfall, und dieser Punkt bleibt für den
-    // Fall, den das Häkchen NICHT abdeckt: Steht der Schalter auf aus,
-    // während ein Prozess weiterläuft, ist das Häkchen leer — ein Klick
-    // darauf würde einschalten, nicht aufräumen.
+    // The checkbox carries the normal case, and this item stays for the case
+    // the checkbox does NOT cover: with the switch off while a process keeps
+    // running the checkbox is empty, and clicking it would switch on, not
+    // clean up.
     if kern.aufraeumen_noetig() {
-        eintraege.push(Eintrag::Punkt {
+        entries.push(Eintrag::Punkt {
             text: "Clean up relay (process runs without switch)".into(),
             aktiv: true,
             aktion: Aktion::Aus,
         });
     }
 
-    eintraege.push(Eintrag::Trenner);
+    entries.push(Eintrag::Trenner);
 
-    // Ohne bekannte Adresse ist der Punkt ausgegraut und sagt damit, woran es
-    // liegt; eine erfundene URL wäre schlimmer als ein Klick, der nichts tut.
-    eintraege.push(Eintrag::Punkt {
+    // Without a known address the item is greyed out and so says what is
+    // missing; a made-up URL would be worse than a click that does nothing.
+    entries.push(Eintrag::Punkt {
         text: "Open AI Brain".into(),
         aktiv: kern.instanz_adresse().is_some(),
         aktion: Aktion::Brain,
     });
 
-    eintraege.push(Eintrag::Punkt {
+    entries.push(Eintrag::Punkt {
         text: "Open log".into(),
         aktiv: kern.protokoll().is_some(),
         aktion: Aktion::Protokoll,
     });
 
-    eintraege.push(Eintrag::Punkt {
+    entries.push(Eintrag::Punkt {
         text: "Quit tray".into(),
         aktiv: true,
         aktion: Aktion::Beenden,
     });
 
-    eintraege
+    entries
 }
 
 #[cfg(test)]
@@ -205,10 +190,10 @@ mod tests {
     use crate::ansicht::{Status, Wissen};
     use std::sync::mpsc;
 
-    /// Der Empfänger kommt mit zurück und muss am Leben bleiben: Ein
-    /// `Kern`, dessen Gegenstück abgeräumt ist, scheitert bei jedem `send`.
-    /// Die Proben hier schalten nichts, aber eine Probe, die am Aufräumen
-    /// scheitert, sagt etwas über sich und nicht über den Code.
+    /// The receiver is returned too and has to stay alive: a `Kern` whose
+    /// other end is dropped fails on every `send`. These probes switch
+    /// nothing, but a probe failing on teardown says something about itself
+    /// and not about the code.
     fn kern(wissen: Wissen) -> (Kern, mpsc::Receiver<crate::kern::Signal>) {
         let (tx, rx) = mpsc::channel();
         let mut k = Kern::neu(tx);
@@ -216,65 +201,64 @@ mod tests {
         (k, rx)
     }
 
-    /// Ohne Antwort ist das Häkchen ausgegraut — und damit ohne Aktion.
+    /// Without an answer the checkbox is greyed out, and so has no action.
     ///
-    /// Das ist der Punkt, an dem das geteilte Modell etwas gutmacht: Die
-    /// Prüfung „nicht schalten, wenn wir nichts wissen" lag bis v0.5.3 in
-    /// jeder Anbindung einzeln (`enabled: self.kern.weiss_etwas()`).
+    /// This is where the shared model pays off: the check "do not switch when
+    /// we know nothing" lives here once instead of in every binding.
     #[test]
-    fn ohne_antwort_ist_das_haekchen_ohne_aktion() {
+    fn without_an_answer_the_checkbox_has_no_action() {
         let (k, _rx) = kern(Wissen::Unbekannt);
-        let eintraege = bauen(&k);
+        let entries = bauen(&k);
 
-        let haken = eintraege
+        let checkbox = entries
             .iter()
             .find(|e| matches!(e, Eintrag::Haken { .. }))
-            .expect("Häkchen fehlt");
+            .expect("checkbox missing");
 
-        assert_eq!(haken.aktion(), None);
-        assert!(!haken.klickbar());
+        assert_eq!(checkbox.aktion(), None);
+        assert!(!checkbox.klickbar());
     }
 
     #[test]
-    fn mit_antwort_schaltet_das_haekchen() {
+    fn with_an_answer_the_checkbox_switches() {
         let (k, _rx) = kern(Wissen::Da(Status {
             an: true,
             ..Status::default()
         }));
-        let eintraege = bauen(&k);
+        let entries = bauen(&k);
 
-        let haken = eintraege
+        let checkbox = entries
             .iter()
             .find(|e| matches!(e, Eintrag::Haken { .. }))
-            .expect("Häkchen fehlt");
+            .expect("checkbox missing");
 
-        assert_eq!(haken.aktion(), Some(&Aktion::Umschalten));
-        assert!(matches!(haken, Eintrag::Haken { gesetzt: true, .. }));
+        assert_eq!(checkbox.aktion(), Some(&Aktion::Umschalten));
+        assert!(matches!(checkbox, Eintrag::Haken { gesetzt: true, .. }));
     }
 
-    /// „Aufräumen" ist der Störfall und darf sonst nicht herumstehen.
+    /// "Clean up" is the fault case and must not be there otherwise.
     #[test]
-    fn aufraeumen_nur_im_stoerfall() {
+    fn clean_up_only_in_the_fault_case() {
         let (k, _rx) = kern(Wissen::Da(Status::default()));
-        let ohne = bauen(&k);
-        assert!(!ohne.iter().any(|e| e.aktion() == Some(&Aktion::Aus)));
+        let without = bauen(&k);
+        assert!(!without.iter().any(|e| e.aktion() == Some(&Aktion::Aus)));
 
         let (k, _rx2) = kern(Wissen::Da(Status {
             an: false,
             prozess: Some(4711),
             ..Status::default()
         }));
-        let mit = bauen(&k);
-        assert!(mit.iter().any(|e| e.aktion() == Some(&Aktion::Aus)));
+        let with = bauen(&k);
+        assert!(with.iter().any(|e| e.aktion() == Some(&Aktion::Aus)));
     }
 
-    /// Die Dauern aus `DAUERN` kommen vollständig und in derselben Reihenfolge.
+    /// The durations from `DAUERN` all appear, in the same order.
     #[test]
-    fn jede_dauer_hat_ihren_punkt() {
+    fn every_duration_has_its_item() {
         let (k, _rx) = kern(Wissen::Da(Status::default()));
-        let eintraege = bauen(&k);
+        let entries = bauen(&k);
 
-        let dauern: Vec<&str> = eintraege
+        let durations: Vec<&str> = entries
             .iter()
             .filter_map(|e| match e.aktion() {
                 Some(Aktion::An(d)) => Some(d.as_str()),
@@ -282,35 +266,35 @@ mod tests {
             })
             .collect();
 
-        assert_eq!(dauern, DAUERN.map(|(_, d)| d).to_vec());
+        assert_eq!(durations, DAUERN.map(|(_, d)| d).to_vec());
     }
 
-    /// Ohne Adresse bleibt „AI Brain öffnen" ausgegraut — kein erfundenes Ziel.
+    /// Without an address "Open AI Brain" stays greyed out: no made-up target.
     #[test]
-    fn ohne_adresse_kein_brain_klick() {
+    fn without_an_address_no_brain_click() {
         let (k, _rx) = kern(Wissen::Da(Status::default()));
-        let eintraege = bauen(&k);
+        let entries = bauen(&k);
 
-        let punkt = eintraege
+        let item = entries
             .iter()
             .find(|e| e.text() == Some("Open AI Brain"))
-            .expect("Punkt fehlt");
+            .expect("item missing");
 
-        assert_eq!(punkt.aktion(), None);
+        assert_eq!(item.aktion(), None);
     }
 
-    /// Dasselbe Modell, dieselben Punkte — über JSON hin und zurück.
+    /// Same model, same items, through JSON and back.
     ///
-    /// Das Menüfenster ist ein eigener Prozess; diese Probe hält fest, dass
-    /// der Weg dorthin nichts verliert.
+    /// The menu window is a separate process; this probe makes sure nothing
+    /// gets lost on the way there.
     #[test]
-    fn das_modell_uebersteht_den_weg_durch_json() {
+    fn the_model_survives_the_trip_through_json() {
         let (k, _rx) = kern(Wissen::Da(Status::default()));
-        let eintraege = bauen(&k);
+        let entries = bauen(&k);
 
-        let text = serde_json::to_string(&eintraege).expect("schreiben");
-        let zurueck: Vec<Eintrag> = serde_json::from_str(&text).expect("lesen");
+        let text = serde_json::to_string(&entries).expect("write");
+        let back: Vec<Eintrag> = serde_json::from_str(&text).expect("read");
 
-        assert_eq!(eintraege, zurueck);
+        assert_eq!(entries, back);
     }
 }

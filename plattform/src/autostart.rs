@@ -1,78 +1,76 @@
-//! Beim Anmelden starten — je Plattform anders, überall nur auf Nachfrage.
+//! Start at login: different on every platform, everywhere only on request.
 //!
-//! **Nur auf Nachfrage** heisst: Das Installationsskript fragt einen Menschen,
-//! und erst seine Antwort ruft hier herein. Keine Plattform bekommt eine
-//! Ausnahme; was auf dem einen Rechner ungefragt startet, hat auf dem anderen
-//! auch nichts zu suchen.
+//! **Only on request** means: the install script asks a person, and only
+//! their answer calls in here. No platform gets an exception; what starts
+//! unasked on one machine has no business starting on another either.
 //!
-//! | Plattform | Wo |
+//! | Platform | Where |
 //! |---|---|
-//! | Linux | `~/.config/autostart/<datei>.desktop` (XDG) |
+//! | Linux | `~/.config/autostart/<file>.desktop` (XDG) |
 //! | macOS | `~/Library/LaunchAgents/<label>.plist` |
-//! | Windows | Run-Key unter `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+//! | Windows | Run key under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 //!
-//! Unter Windows **kein** Autostart-Ordner: Dort müsste eine Verknüpfung
-//! (`.lnk`) liegen, und die schreibt man nicht ohne COM. Eine `.cmd` an
-//! derselben Stelle würde bei jeder Anmeldung ein Konsolenfenster
-//! aufblitzen lassen. Der Run-Key kostet keine Abhängigkeit, braucht keine
-//! Administratorrechte (HKCU) und zeigt kein Fenster.
+//! On Windows **no** startup folder: it would need a shortcut (`.lnk`), which
+//! cannot be written without COM. A `.cmd` in the same place would flash a
+//! console window at every login. The Run key costs no dependency, needs no
+//! admin rights (HKCU) and shows no window.
 //!
-//! Warum das nicht im Tray steht, sondern hier: siehe den Kopf des Crates.
+//! Why this lives here and not in the tray: see the crate root.
 //!
-//! Die Textbausteine stehen absichtlich plattformunabhängig hier: So lassen
-//! sie sich auf jedem Rechner testen, auch wenn der Pfad daneben nur unter
-//! einem Betriebssystem gilt.
+//! The text templates are platform-independent on purpose, so they can be
+//! tested on every machine even though the path next to them only applies
+//! to one operating system.
 
 #[cfg(not(windows))]
 use std::path::PathBuf;
 
-/// Was beim Anmelden starten soll.
+/// What should start at login.
 ///
-/// Ein Wert statt dreier Konstanten, weil es jetzt zwei Programme gibt und
-/// die Angaben zusammengehören: Ein Label ohne den passenden Dateinamen legt
-/// unter macOS und Linux zwei verschiedene Einträge an, und `aus()` findet
-/// dann nur einen davon.
+/// One value instead of three constants, because there are two programs and
+/// the fields belong together: a label without the matching file name
+/// creates two different entries on macOS and Linux, and `aus()` then only
+/// finds one of them.
 #[derive(Clone, Copy, Debug)]
 pub struct Eintrag<'a> {
-    /// Umgekehrte Domain, für das macOS-plist und `launchctl`.
+    /// Reverse domain, for the macOS plist and `launchctl`.
     pub label: &'a str,
-    /// Dateiname ohne Endung, für die XDG-`.desktop`-Datei.
+    /// File name without extension, for the XDG `.desktop` file.
     pub datei: &'a str,
-    /// Was in der Leiste bzw. im Autostart-Verzeichnis steht.
+    /// What shows in the panel or the autostart directory.
     pub name: &'a str,
     pub kommentar: &'a str,
-    /// Name des Werts im Windows-Run-Key.
+    /// Name of the value in the Windows Run key.
     pub run_wert: &'a str,
-    /// Argumente hinter dem Programm, z. B. `["leitung", "dienst"]`.
+    /// Arguments after the program, e.g. `["leitung", "dienst"]`.
     pub args: &'a [&'a str],
 }
 
 impl Eintrag<'_> {
-    /// Programm und Argumente als eine Befehlszeile.
+    /// Program and arguments as one command line.
     ///
-    /// **Der Pfad in Anführungszeichen, sobald Argumente folgen.** Er enthält
-    /// regelmässig Leerzeichen (`C:\Users\Vorname Nachname\…`,
-    /// `/Users/Vor Name/…`), und ohne sie liest die Gegenseite den ersten
-    /// Teil als Programm und den Rest als Argumente.
+    /// **The path in quotes as soon as arguments follow.** It regularly
+    /// contains spaces (`C:\Users\First Last\…`, `/Users/First Last/…`), and
+    /// without quotes the other side reads the first part as the program and
+    /// the rest as arguments.
     ///
-    /// Ohne Argumente bleibt er nackt: Genau so stand er bis zum 27.10.2026
-    /// in der `.desktop`-Datei des Trays, und eine Datei, die sich nach einem
-    /// Update anders liest, lädt zu der Frage ein, ob sie noch gilt.
-    fn zeile(&self, programm: &str) -> String {
+    /// Without arguments it stays bare: that is how existing tray `.desktop`
+    /// files read, and a file that reads differently after an update invites
+    /// the question whether it still applies.
+    fn command_line(&self, program: &str) -> String {
         if self.args.is_empty() {
-            return programm.to_string();
+            return program.to_string();
         }
 
-        format!("\"{programm}\" {}", self.args.join(" "))
+        format!("\"{program}\" {}", self.args.join(" "))
     }
 }
 
 // ---------------------------------------------------------------------------
-// Die Textbausteine (überall übersetzt, überall testbar)
+// Text templates (compiled everywhere, testable everywhere)
 // ---------------------------------------------------------------------------
 
 #[must_use]
-pub fn desktop_eintrag(e: &Eintrag, programm: &str) -> String {
+pub fn desktop_eintrag(e: &Eintrag, program: &str) -> String {
     format!(
         "[Desktop Entry]\n\
          Type=Application\n\
@@ -83,30 +81,31 @@ pub fn desktop_eintrag(e: &Eintrag, programm: &str) -> String {
          X-GNOME-Autostart-enabled=true\n",
         e.name,
         e.kommentar,
-        e.zeile(programm),
+        e.command_line(program),
     )
 }
 
-/// Der `LaunchAgent` für macOS.
+/// The `LaunchAgent` for macOS.
 ///
-/// `RunAtLoad` ja, `KeepAlive` **nein** — und das gilt für beide Aufrufer,
-/// aus zwei verschiedenen Gründen:
+/// `RunAtLoad` yes, `KeepAlive` **no**, for both callers, for two different
+/// reasons:
 ///
-/// - Ein Tray, den `launchd` wieder startet, liesse sich über „Beenden" im
-///   Menü nicht beenden; der Menüpunkt wäre eine Lüge.
-/// - Der Leitungsdienst endet nur, wenn AI Brain ihn endgültig abweist (403:
-///   Besitz oder Recht fehlt). Ihn dann neu zu starten hiesse, im Takt von
-///   launchd gegen eine Antwort anzurennen, die sich nicht ändert. Alles,
-///   was sich von selbst erholt, erholt sich in seiner eigenen Schleife.
+/// - A tray that `launchd` restarts could not be ended via "Quit" in the
+///   menu; the menu item would be a lie.
+/// - The relay service only ends when AI Brain rejects it for good (403:
+///   ownership or permission missing). Restarting it then would mean running
+///   against an answer that does not change, at launchd's pace. Everything
+///   that recovers on its own recovers in its own loop.
 ///
-/// Beim nächsten Anmelden sind beide wieder da, und das ist das Versprechen
-/// von Autostart.
+/// At the next login both are back, and that is what autostart promises.
 #[must_use]
-pub fn plist(e: &Eintrag, programm: &str) -> String {
-    let mut argumente = format!("        <string>{programm}</string>\n");
+pub fn plist(e: &Eintrag, program: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut arguments = format!("        <string>{program}</string>\n");
 
     for arg in e.args {
-        argumente.push_str(&format!("        <string>{arg}</string>\n"));
+        let _ = writeln!(arguments, "        <string>{arg}</string>");
     }
 
     format!(
@@ -118,7 +117,7 @@ pub fn plist(e: &Eintrag, programm: &str) -> String {
     <string>{}</string>
     <key>ProgramArguments</key>
     <array>
-{argumente}    </array>
+{arguments}    </array>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
@@ -137,27 +136,27 @@ pub fn plist(e: &Eintrag, programm: &str) -> String {
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "linux")]
-fn pfad(e: &Eintrag) -> Result<PathBuf, String> {
-    let basis = std::env::var_os("XDG_CONFIG_HOME")
+fn path(e: &Eintrag) -> Result<PathBuf, String> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .ok_or("Neither XDG_CONFIG_HOME nor HOME is set.")?;
 
-    Ok(basis.join("autostart").join(format!("{}.desktop", e.datei)))
+    Ok(base.join("autostart").join(format!("{}.desktop", e.datei)))
 }
 
 #[cfg(target_os = "linux")]
 pub fn ein(e: &Eintrag) -> Result<(), String> {
-    let pfad = pfad(e)?;
-    schreiben(&pfad, &desktop_eintrag(e, &eigenes_programm()?))?;
+    let path = path(e)?;
+    write_file(&path, &desktop_eintrag(e, &own_program()?))?;
 
-    println!("Autostart set up: {}", pfad.display());
+    println!("Autostart set up: {}", path.display());
     Ok(())
 }
 
 #[cfg(target_os = "linux")]
 pub fn aus(e: &Eintrag) -> Result<(), String> {
-    entfernen(&pfad(e)?)
+    remove_file(&path(e)?)
 }
 
 // ---------------------------------------------------------------------------
@@ -165,10 +164,10 @@ pub fn aus(e: &Eintrag) -> Result<(), String> {
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "macos")]
-fn pfad(e: &Eintrag) -> Result<PathBuf, String> {
-    let heim = std::env::var_os("HOME").ok_or("HOME is not set.")?;
+fn path(e: &Eintrag) -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not set.")?;
 
-    Ok(PathBuf::from(heim)
+    Ok(PathBuf::from(home)
         .join("Library")
         .join("LaunchAgents")
         .join(format!("{}.plist", e.label)))
@@ -176,26 +175,25 @@ fn pfad(e: &Eintrag) -> Result<PathBuf, String> {
 
 #[cfg(target_os = "macos")]
 pub fn ein(e: &Eintrag) -> Result<(), String> {
-    let pfad = pfad(e)?;
-    schreiben(&pfad, &plist(e, &eigenes_programm()?))?;
+    let path = path(e)?;
+    write_file(&path, &plist(e, &own_program()?))?;
 
-    println!("Autostart set up: {}", pfad.display());
+    println!("Autostart set up: {}", path.display());
 
-    // Sofort anmelden, damit es nicht erst beim nächsten Anmelden gilt. Ein
-    // Fehlschlag ist kein Grund zum Abbruch: Die Datei liegt, und beim
-    // nächsten Anmelden liest launchd sie von selbst.
-    // SAFETY: getuid(2) hat keine Vorbedingungen und kann nicht scheitern.
+    // Load it right away so it does not only apply from the next login. A
+    // failure is no reason to abort: the file is in place, and launchd reads
+    // it on its own at the next login.
+    // SAFETY: getuid(2) has no preconditions and cannot fail.
     let uid = unsafe { libc_getuid() };
-    let ziel = format!("gui/{uid}");
+    let domain = format!("gui/{uid}");
 
-    let geladen = std::process::Command::new("launchctl")
-        .args(["bootstrap", &ziel])
-        .arg(&pfad)
+    let loaded = std::process::Command::new("launchctl")
+        .args(["bootstrap", &domain])
+        .arg(&path)
         .output()
-        .map(|a| a.status.success())
-        .unwrap_or(false);
+        .is_ok_and(|o| o.status.success());
 
-    if !geladen {
+    if !loaded {
         println!("launchctl did not load it right away — it starts at the next login.");
     }
 
@@ -204,19 +202,19 @@ pub fn ein(e: &Eintrag) -> Result<(), String> {
 
 #[cfg(target_os = "macos")]
 pub fn aus(e: &Eintrag) -> Result<(), String> {
-    let pfad = pfad(e)?;
-    // SAFETY: getuid(2) hat keine Vorbedingungen und kann nicht scheitern.
+    let path = path(e)?;
+    // SAFETY: getuid(2) has no preconditions and cannot fail.
     let uid = unsafe { libc_getuid() };
 
     let _ = std::process::Command::new("launchctl")
         .args(["bootout", &format!("gui/{uid}/{}", e.label)])
         .output();
 
-    entfernen(&pfad)
+    remove_file(&path)
 }
 
-/// Die eigene Benutzernummer. Statt einer Abhängigkeit auf `libc` nur für
-/// diese eine Zahl: `launchctl` braucht sie für `gui/<uid>`.
+/// Our own user id. Declared here instead of depending on `libc` for this
+/// one number: `launchctl` needs it for `gui/<uid>`.
 #[cfg(target_os = "macos")]
 extern "C" {
     #[link_name = "getuid"]
@@ -228,51 +226,43 @@ extern "C" {
 // ---------------------------------------------------------------------------
 
 #[cfg(windows)]
-const RUN_SCHLUESSEL: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg(windows)]
 pub fn ein(e: &Eintrag) -> Result<(), String> {
-    let programm = eigenes_programm()?;
-    let zeile = e.zeile_windows(&programm);
+    let program = own_program()?;
+    let line = e.command_line_windows(&program);
 
-    let ausgabe = std::process::Command::new("reg")
+    let output = std::process::Command::new("reg")
         .args([
-            "add",
-            RUN_SCHLUESSEL,
-            "/v",
-            e.run_wert,
-            "/t",
-            "REG_SZ",
-            "/d",
-            &zeile,
-            "/f",
+            "add", RUN_KEY, "/v", e.run_wert, "/t", "REG_SZ", "/d", &line, "/f",
         ])
         .output()
         .map_err(|e| format!("reg.exe could not be started: {e}"))?;
 
-    if !ausgabe.status.success() {
+    if !output.status.success() {
         return Err(format!(
             "Could not write the Run entry: {}",
-            String::from_utf8_lossy(&ausgabe.stderr).trim()
+            String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
 
-    println!("Autostart set up: {RUN_SCHLUESSEL}\\{}", e.run_wert);
+    println!("Autostart set up: {RUN_KEY}\\{}", e.run_wert);
     Ok(())
 }
 
 #[cfg(windows)]
 pub fn aus(e: &Eintrag) -> Result<(), String> {
-    let ausgabe = std::process::Command::new("reg")
-        .args(["delete", RUN_SCHLUESSEL, "/v", e.run_wert, "/f"])
+    let output = std::process::Command::new("reg")
+        .args(["delete", RUN_KEY, "/v", e.run_wert, "/f"])
         .output()
         .map_err(|e| format!("reg.exe could not be started: {e}"))?;
 
-    if ausgabe.status.success() {
+    if output.status.success() {
         println!("Autostart removed.");
     } else {
-        // `reg delete` scheitert auch, wenn es nichts zu löschen gibt — das
-        // ist kein Fehler, sondern der gewünschte Zustand.
+        // `reg delete` also fails when there is nothing to delete; that is
+        // not an error but the wanted state.
         println!("No autostart set up.");
     }
 
@@ -280,49 +270,49 @@ pub fn aus(e: &Eintrag) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// Gemeinsam
+// Shared
 // ---------------------------------------------------------------------------
 
 impl Eintrag<'_> {
-    /// Die Befehlszeile für den Run-Key: der Pfad IMMER in Anführungszeichen.
+    /// The command line for the Run key: the path ALWAYS in quotes.
     ///
-    /// Anders als [`Eintrag::zeile`], und zwar weil Windows hier anders liest:
-    /// Ein Pfad mit Leerzeichen wird ohne Anführungszeichen beim Anmelden nur
-    /// bis zum ersten Leerzeichen gestartet — auch ohne jedes Argument.
+    /// Unlike [`Eintrag::command_line`], because Windows reads differently
+    /// here: an unquoted path with spaces is started at login only up to the
+    /// first space, even without any argument.
     #[allow(dead_code)]
-    fn zeile_windows(&self, programm: &str) -> String {
+    fn command_line_windows(&self, program: &str) -> String {
         if self.args.is_empty() {
-            return format!("\"{programm}\"");
+            return format!("\"{program}\"");
         }
 
-        format!("\"{programm}\" {}", self.args.join(" "))
+        format!("\"{program}\" {}", self.args.join(" "))
     }
 }
 
 #[cfg(not(windows))]
-fn schreiben(pfad: &std::path::Path, inhalt: &str) -> Result<(), String> {
-    if let Some(ordner) = pfad.parent() {
-        std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} cannot be created: {e}", ordner.display()))?;
+fn write_file(path: &std::path::Path, content: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)
+            .map_err(|e| format!("{} cannot be created: {e}", dir.display()))?;
     }
 
-    std::fs::write(pfad, inhalt).map_err(|e| format!("{} cannot be written: {e}", pfad.display()))
+    std::fs::write(path, content).map_err(|e| format!("{} cannot be written: {e}", path.display()))
 }
 
 #[cfg(not(windows))]
-fn entfernen(pfad: &std::path::Path) -> Result<(), String> {
-    match std::fs::remove_file(pfad) {
-        Ok(()) => println!("Autostart removed: {}", pfad.display()),
+fn remove_file(path: &std::path::Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => println!("Autostart removed: {}", path.display()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             println!("No autostart set up.");
         }
-        Err(e) => return Err(format!("{} cannot be deleted: {e}", pfad.display())),
+        Err(e) => return Err(format!("{} cannot be deleted: {e}", path.display())),
     }
 
     Ok(())
 }
 
-fn eigenes_programm() -> Result<String, String> {
+fn own_program() -> Result<String, String> {
     std::env::current_exe()
         .map(|p| p.display().to_string())
         .map_err(|e| format!("Own path unknown: {e}"))
@@ -341,7 +331,7 @@ mod tests {
         args: &[],
     };
 
-    const DIENST: Eintrag = Eintrag {
+    const SERVICE: Eintrag = Eintrag {
         label: "de.peppermint.ai-brain-leitung",
         datei: "ai-brain-leitung",
         name: "AI Brain — Relay",
@@ -351,7 +341,7 @@ mod tests {
     };
 
     #[test]
-    fn autostart_startet_genau_dieses_programm() {
+    fn autostart_starts_exactly_this_program() {
         let e = desktop_eintrag(&TRAY, "/home/x/.local/bin/ai-brain-tray");
 
         assert!(e.contains("\nExec=/home/x/.local/bin/ai-brain-tray\n"));
@@ -359,42 +349,42 @@ mod tests {
     }
 
     #[test]
-    fn autostart_mit_argumenten_setzt_den_pfad_in_anfuehrungszeichen() {
-        // Ohne sie startet ein Pfad mit Leerzeichen nur bis zum ersten
-        // Leerzeichen — und `leitung dienst` wäre dann ein zweites Programm.
-        let e = desktop_eintrag(&DIENST, "/home/vor name/.local/bin/ai-brain-harness");
+    fn autostart_with_arguments_quotes_the_path() {
+        // Without quotes a path with spaces only starts up to the first
+        // space, and `leitung dienst` would be a second program.
+        let e = desktop_eintrag(&SERVICE, "/home/first last/.local/bin/ai-brain-harness");
 
         assert!(
-            e.contains("\nExec=\"/home/vor name/.local/bin/ai-brain-harness\" leitung dienst\n"),
+            e.contains("\nExec=\"/home/first last/.local/bin/ai-brain-harness\" leitung dienst\n"),
             "{e}"
         );
     }
 
     #[test]
-    fn ohne_argumente_bleibt_die_zeile_nackt() {
-        // Der Stand des Trays bis zum 27.10.2026. Eine Datei, die sich nach
-        // einem Update anders liest, lädt zu der Frage ein, ob sie noch gilt.
-        assert_eq!(TRAY.zeile("/x/ai-brain-tray"), "/x/ai-brain-tray");
+    fn without_arguments_the_line_stays_bare() {
+        // How existing tray entries read. A file that reads differently
+        // after an update invites the question whether it still applies.
+        assert_eq!(TRAY.command_line("/x/ai-brain-tray"), "/x/ai-brain-tray");
     }
 
     #[test]
     #[allow(non_snake_case)]
-    fn der_run_key_setzt_den_pfad_IMMER_in_anfuehrungszeichen() {
-        // Hier anders als in der .desktop-Datei, und das ist Absicht: Windows
-        // startet einen unquotierten Pfad mit Leerzeichen auch ohne Argumente
-        // nur bis zum ersten Leerzeichen.
+    fn the_run_key_ALWAYS_quotes_the_path() {
+        // Different from the .desktop file on purpose: Windows starts an
+        // unquoted path with spaces only up to the first space, even without
+        // arguments.
         assert_eq!(
-            TRAY.zeile_windows(r"C:\Users\Vor Name\ai-brain-tray.exe"),
-            r#""C:\Users\Vor Name\ai-brain-tray.exe""#
+            TRAY.command_line_windows(r"C:\Users\First Last\ai-brain-tray.exe"),
+            r#""C:\Users\First Last\ai-brain-tray.exe""#
         );
         assert_eq!(
-            DIENST.zeile_windows(r"C:\Users\Vor Name\ai-brain-harness.exe"),
-            r#""C:\Users\Vor Name\ai-brain-harness.exe" leitung dienst"#
+            SERVICE.command_line_windows(r"C:\Users\First Last\ai-brain-harness.exe"),
+            r#""C:\Users\First Last\ai-brain-harness.exe" leitung dienst"#
         );
     }
 
     #[test]
-    fn plist_nennt_programm_und_label() {
+    fn plist_names_program_and_label() {
         let p = plist(&TRAY, "/Users/x/.local/bin/ai-brain-tray");
 
         assert!(p.contains("<string>/Users/x/.local/bin/ai-brain-tray</string>"));
@@ -403,11 +393,11 @@ mod tests {
     }
 
     #[test]
-    fn plist_nennt_jedes_argument_als_eigenen_string() {
-        // `launchd` nimmt keine Befehlszeile, sondern eine Liste. Ein
-        // "leitung dienst" in EINEM <string> wäre ein Argument mit Leerzeichen
-        // darin, und der Harness läse es als unbekannten Unterbefehl.
-        let p = plist(&DIENST, "/usr/local/bin/ai-brain-harness");
+    fn plist_lists_every_argument_as_its_own_string() {
+        // `launchd` takes a list, not a command line. "leitung dienst" in
+        // ONE <string> would be one argument containing a space, and the
+        // harness would read it as an unknown subcommand.
+        let p = plist(&SERVICE, "/usr/local/bin/ai-brain-harness");
 
         assert!(p.contains("<string>/usr/local/bin/ai-brain-harness</string>"));
         assert!(p.contains("<string>leitung</string>"));
@@ -415,21 +405,20 @@ mod tests {
         assert!(!p.contains("<string>leitung dienst</string>"));
     }
 
-    /// Ein `launchd`-Agent mit KeepAlive liesse sich nicht beenden — der
-    /// Menüpunkt „Tray beenden" wäre dann wirkungslos, und der Leitungsdienst
-    /// würde gegen ein 403 anrennen, das sich nicht ändert.
+    /// A `launchd` agent with `KeepAlive` could not be ended: "Quit tray" in
+    /// the menu would do nothing, and the relay service would keep running
+    /// against a 403 that does not change.
     #[test]
-    fn plist_haelt_nichts_am_leben() {
-        for e in [TRAY, DIENST] {
+    fn plist_keeps_nothing_alive() {
+        for e in [TRAY, SERVICE] {
             assert!(plist(&e, "/x").contains("<key>KeepAlive</key>\n    <false/>"));
         }
     }
 
-    /// Das plist muss gültiges XML sein — ein kaputtes nimmt launchd
-    /// stillschweigend nicht an.
+    /// The plist has to be valid XML: launchd silently ignores a broken one.
     #[test]
-    fn plist_ist_wohlgeformt() {
-        for e in [TRAY, DIENST] {
+    fn plist_is_well_formed() {
+        for e in [TRAY, SERVICE] {
             let p = plist(&e, "/x");
 
             assert!(p.starts_with("<?xml version=\"1.0\""));
@@ -439,12 +428,12 @@ mod tests {
         }
     }
 
-    /// Zwei Einträge, zwei Label und zwei Dateinamen — sonst überschreibt der
-    /// eine den anderen, und `aus()` nimmt den falschen weg.
+    /// Two entries, two labels and two file names; otherwise one overwrites
+    /// the other, and `aus()` removes the wrong one.
     #[test]
-    fn tray_und_dienst_teilen_keinen_platz() {
-        assert_ne!(TRAY.label, DIENST.label);
-        assert_ne!(TRAY.datei, DIENST.datei);
-        assert_ne!(TRAY.run_wert, DIENST.run_wert);
+    fn tray_and_service_share_no_slot() {
+        assert_ne!(TRAY.label, SERVICE.label);
+        assert_ne!(TRAY.datei, SERVICE.datei);
+        assert_ne!(TRAY.run_wert, SERVICE.run_wert);
     }
 }

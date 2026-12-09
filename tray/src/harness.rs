@@ -1,19 +1,18 @@
-//! Den Harness finden und fragen.
+//! Find the harness and ask it.
 //!
-//! Der Tray entscheidet nichts: Höchstdauer, Ablauf und Auflegen stehen im
-//! Harness, und der Tray ruft sie auf. Damit gibt es jede Regel genau einmal.
+//! The tray decides nothing: maximum duration, expiry and hanging up live in
+//! the harness, and the tray calls them. So every rule exists exactly once.
 //!
-//! ## Warum das Suchen mehr als `PATH` ist (Stand 27.10.2026)
+//! ## Why the search is more than `PATH`
 //!
-//! Der Tray startet beim Anmelden — aus einem `.desktop`-Eintrag, einem
-//! `LaunchAgent` oder dem Windows-Run-Key. Alle drei starten ihn **ohne**
-//! die Shell des Nutzers: `~/.local/bin` steht dort oft nicht im `PATH`,
-//! obwohl es im Terminal da ist. Der Tray wäre dann in der Leiste und fände
-//! sein eigenes Programm nicht — und zu sehen wäre „Harness antwortet
-//! nicht", also ein Fehler, der nach einem kaputten Harness aussieht.
+//! The tray starts at login, from a `.desktop` entry, a `LaunchAgent` or the
+//! Windows Run key. All three start it **without** the user's shell:
+//! `~/.local/bin` is often missing from `PATH` there although the terminal has
+//! it. The tray would then sit in the bar without finding its own program, and
+//! show "harness does not answer", an error that looks like a broken harness.
 //!
-//! Deshalb wird neben dem eigenen Programm zuerst gesucht: Installiert
-//! werden beide ins selbe Verzeichnis.
+//! So the directory of our own program comes first: both are installed into
+//! the same directory.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,31 +24,31 @@ pub const BIN_NAME: &str = "ai-brain-harness.exe";
 #[cfg(not(windows))]
 pub const BIN_NAME: &str = "ai-brain-harness";
 
-/// Wo nachgesehen wird, in dieser Reihenfolge.
+/// Where to look, in this order.
 ///
-/// Rein, damit die Reihenfolge ohne Dateisystem prüfbar ist.
-pub fn kandidaten(
-    gesetzt: Option<&str>,
-    eigenes: Option<&Path>,
-    heim: Option<&Path>,
+/// Pure, so the order can be tested without a file system.
+pub fn candidates(
+    configured: Option<&str>,
+    own: Option<&Path>,
+    home: Option<&Path>,
 ) -> Vec<PathBuf> {
-    let mut wege: Vec<PathBuf> = Vec::new();
+    let mut paths: Vec<PathBuf> = Vec::new();
 
-    // Ausdrücklich gesetzt gewinnt immer — das ist der Ausweg für jeden Fall,
-    // den die Suche unten nicht trifft.
-    if let Some(p) = gesetzt.map(str::trim).filter(|p| !p.is_empty()) {
-        wege.push(PathBuf::from(p));
+    // Explicitly set always wins: the way out for every case the search below
+    // does not cover.
+    if let Some(p) = configured.map(str::trim).filter(|p| !p.is_empty()) {
+        paths.push(PathBuf::from(p));
     }
 
-    if let Some(ordner) = eigenes.and_then(Path::parent) {
-        wege.push(ordner.join(BIN_NAME));
+    if let Some(dir) = own.and_then(Path::parent) {
+        paths.push(dir.join(BIN_NAME));
     }
 
-    if let Some(h) = heim {
-        wege.push(h.join(".local").join("bin").join(BIN_NAME));
+    if let Some(h) = home {
+        paths.push(h.join(".local").join("bin").join(BIN_NAME));
 
         if cfg!(windows) {
-            wege.push(
+            paths.push(
                 h.join("AppData")
                     .join("Local")
                     .join("Programs")
@@ -59,52 +58,52 @@ pub fn kandidaten(
         }
     }
 
-    // Zuletzt der blosse Name: Den löst das Betriebssystem über den PATH auf.
-    wege.push(PathBuf::from(BIN_NAME));
+    // Last the bare name: the operating system resolves it through PATH.
+    paths.push(PathBuf::from(BIN_NAME));
 
-    wege
+    paths
 }
 
-fn gefunden() -> PathBuf {
-    let gesetzt = std::env::var("AI_BRAIN_HARNESS").ok();
-    let eigenes = std::env::current_exe().ok();
-    let heim = heimat();
+fn found() -> PathBuf {
+    let configured = std::env::var("AI_BRAIN_HARNESS").ok();
+    let own = std::env::current_exe().ok();
+    let home = home_dir();
 
-    let wege = kandidaten(gesetzt.as_deref(), eigenes.as_deref(), heim.as_deref());
+    let paths = candidates(configured.as_deref(), own.as_deref(), home.as_deref());
 
-    // Der letzte Weg ist der blosse Name und existiert als Datei nicht —
-    // deshalb wird er genommen, wenn nichts anderes passt, und nicht geprüft.
-    let letzter = wege.len() - 1;
+    // The last path is the bare name and does not exist as a file, so it is
+    // taken when nothing else fits, without checking.
+    let last = paths.len() - 1;
 
-    for (i, weg) in wege.iter().enumerate() {
-        if i == letzter || weg.is_file() {
-            return weg.clone();
+    for (i, path) in paths.iter().enumerate() {
+        if i == last || path.is_file() {
+            return path.clone();
         }
     }
 
     PathBuf::from(BIN_NAME)
 }
 
-fn heimat() -> Option<PathBuf> {
+fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
 }
 
-/// Ruft den Harness auf und gibt seine Ausgabe zurück.
+/// Calls the harness and returns its output.
 pub fn rufen(args: &[String]) -> Result<String, String> {
-    let pfad = gefunden();
+    let path = found();
 
-    let ausgabe = Command::new(&pfad)
+    let output = Command::new(&path)
         .args(args)
         .output()
-        .map_err(|e| format!("{} could not be started: {e}", pfad.display()))?;
+        .map_err(|e| format!("{} could not be started: {e}", path.display()))?;
 
-    if ausgabe.status.success() {
-        return Ok(String::from_utf8_lossy(&ausgabe.stdout).into_owned());
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
 
-    let text = String::from_utf8_lossy(&ausgabe.stderr);
+    let text = String::from_utf8_lossy(&output.stderr);
 
     Err(text
         .lines()
@@ -114,26 +113,24 @@ pub fn rufen(args: &[String]) -> Result<String, String> {
         .to_string())
 }
 
-/// Den Zustand lesen.
+/// Read the state.
 pub fn abfragen() -> Wissen {
     match rufen(&["leitung".into(), "status".into(), "--json".into()]) {
         Ok(text) => match serde_json::from_str::<Status>(text.trim()) {
             Ok(s) => Wissen::Da(s),
             Err(_) => Wissen::Fehler("Harness too old: does not know `relay status --json`".into()),
         },
-        Err(grund) => Wissen::Fehler(grund),
+        Err(reason) => Wissen::Fehler(reason),
     }
 }
 
-/// Eine Datei oder einen Ordner im Dateimanager bzw. Editor öffnen.
+/// Open a file or folder in the file manager or editor.
 ///
-/// Die Plattform-Weiche stand bis zum 27.10.2026 hier. Sie liegt jetzt in
-/// `ai-brain-plattform`, weil der Harness für die Anmeldung dieselbe
-/// braucht — und eine zweite Kopie wäre genau der Fall, gegen den es das
-/// Crate gibt. Hier bleibt, dass dem Tray ein fehlgeschlagener Aufruf nichts
-/// tut: Ein Protokoll, das sich nicht öffnet, ist ärgerlich und nicht mehr.
-pub fn oeffnen(pfad: &str) {
-    let _ = ai_brain_plattform::oeffnen::jetzt(pfad);
+/// The platform switch lives in `ai-brain-plattform`, shared with the
+/// harness. What stays here is that a failed call does not matter to the
+/// tray: a log that does not open is annoying and nothing more.
+pub fn oeffnen(path: &str) {
+    let _ = ai_brain_plattform::oeffnen::jetzt(path);
 }
 
 #[cfg(test)]
@@ -141,37 +138,37 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gesetzter_pfad_steht_vorn() {
-        let wege = kandidaten(
+    fn configured_path_comes_first() {
+        let paths = candidates(
             Some("/opt/brain/ai-brain-harness"),
             Some(Path::new("/home/x/.local/bin/ai-brain-tray")),
             Some(Path::new("/home/x")),
         );
 
-        assert_eq!(wege[0], PathBuf::from("/opt/brain/ai-brain-harness"));
+        assert_eq!(paths[0], PathBuf::from("/opt/brain/ai-brain-harness"));
     }
 
-    /// Der eigentliche Fix: Das Nachbarprogramm kommt VOR dem PATH.
+    /// The program next to our own comes BEFORE PATH.
     #[test]
-    fn neben_dem_eigenen_programm_vor_dem_pfad() {
-        let wege = kandidaten(
+    fn next_to_own_program_before_path() {
+        let paths = candidates(
             None,
             Some(Path::new("/home/x/.local/bin/ai-brain-tray")),
             Some(Path::new("/home/x")),
         );
 
-        assert_eq!(wege[0], PathBuf::from("/home/x/.local/bin").join(BIN_NAME));
-        assert_eq!(wege.last().unwrap(), &PathBuf::from(BIN_NAME));
+        assert_eq!(paths[0], PathBuf::from("/home/x/.local/bin").join(BIN_NAME));
+        assert_eq!(paths.last().unwrap(), &PathBuf::from(BIN_NAME));
     }
 
     #[test]
-    fn leerer_umgebungswert_zaehlt_nicht() {
-        let wege = kandidaten(Some("  "), None, None);
-        assert_eq!(wege, vec![PathBuf::from(BIN_NAME)]);
+    fn blank_environment_value_does_not_count() {
+        let paths = candidates(Some("  "), None, None);
+        assert_eq!(paths, vec![PathBuf::from(BIN_NAME)]);
     }
 
     #[test]
-    fn ohne_alles_bleibt_der_blosse_name() {
-        assert_eq!(kandidaten(None, None, None), vec![PathBuf::from(BIN_NAME)]);
+    fn without_anything_the_bare_name_remains() {
+        assert_eq!(candidates(None, None, None), vec![PathBuf::from(BIN_NAME)]);
     }
 }

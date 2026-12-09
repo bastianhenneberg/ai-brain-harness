@@ -98,18 +98,18 @@ impl Lage {
     /// Die eine Zeile für die Zusammenfassung von `einrichten`.
     pub fn wort(&self) -> String {
         match self {
-            Lage::LaeuftNicht => "lief nicht".into(),
-            Lage::Aktuell => "läuft bereits in dieser Fassung".into(),
+            Lage::LaeuftNicht => "was not running".into(),
+            Lage::Aktuell => "already runs this version".into(),
             Lage::Aufgefrischt { alt, neu } => {
-                format!("neu gestartet ({alt} → {neu})")
+                format!("restarted ({alt} → {neu})")
             }
             Lage::AufgefrischtBlind { alt, neu } => {
-                format!("neu gestartet ({alt} → {neu}) — OHNE Sitzungsumgebung")
+                format!("restarted ({alt} → {neu}) — WITHOUT the session environment")
             }
             Lage::LaeuftAlt { pid, grund } => {
-                format!("läuft noch in der ALTEN Fassung (Prozess {pid}): {grund}")
+                format!("still runs the OLD version (process {pid}): {grund}")
             }
-            Lage::NichtGeprueft(grund) => format!("nicht nachgesehen ({grund})"),
+            Lage::NichtGeprueft(grund) => format!("not checked ({grund})"),
         }
     }
 
@@ -122,12 +122,12 @@ impl Lage {
     pub fn rat(&self) -> Option<&'static str> {
         match self {
             Lage::LaeuftAlt { .. } => {
-                Some("Beende den Prozess und starte ihn neu, oder melde dich ab und wieder an.")
+                Some("End the process and start it again, or log out and back in.")
             }
             Lage::AufgefrischtBlind { .. } => Some(
-                "Das passiert, wenn `einrichten` über ssh läuft: Der neue Prozess findet \
-                 dann keine Bildschirmsitzung. Starte ihn aus einem Terminal AUF dem \
-                 Rechner neu — oder melde dich ab und wieder an.",
+                "This happens when `setup` runs over ssh: the new process then finds \
+                 no display session. Start it again from a terminal ON the \
+                 machine — or log out and back in.",
             ),
             _ => None,
         }
@@ -152,15 +152,15 @@ pub fn dienst_auffrischen(programm: &Path) -> Lage {
 
 fn auffrischen(programm: &Path, name: &str, args: &[&str]) -> Lage {
     if cfg!(windows) {
-        return Lage::NichtGeprueft("Windows: beim nächsten Anmelden");
+        return Lage::NichtGeprueft("Windows: at the next login");
     }
 
     let Ok(geaendert) = programm.metadata().and_then(|m| m.modified()) else {
-        return Lage::NichtGeprueft("Änderungszeit des Programms nicht lesbar");
+        return Lage::NichtGeprueft("cannot read the program's modification time");
     };
 
     let Some(nutzer) = nutzer() else {
-        return Lage::NichtGeprueft("eigener Benutzer nicht zu ermitteln");
+        return Lage::NichtGeprueft("cannot determine the own user");
     };
 
     let eigen = std::process::id();
@@ -174,7 +174,7 @@ fn auffrischen(programm: &Path, name: &str, args: &[&str]) -> Lage {
     let Some(lief_seit) = gestartet(pid) else {
         return Lage::LaeuftAlt {
             pid,
-            grund: "Startzeit nicht zu ermitteln".into(),
+            grund: "cannot determine the start time".into(),
         };
     };
 
@@ -461,9 +461,7 @@ fn starten(programm: &Path, args: &[&str], umgebung: &[(String, String)]) -> Res
         .stdout(Stdio::null())
         .stderr(Stdio::null());
 
-    let kind = befehl
-        .spawn()
-        .map_err(|e| format!("Neustart gescheitert: {e}"))?;
+    let kind = befehl.spawn().map_err(|e| format!("Restart failed: {e}"))?;
 
     let pid = kind.id();
 
@@ -544,7 +542,7 @@ mod tests {
                 pid: 33,
                 grund: "Neustart gescheitert".into(),
             },
-            Lage::NichtGeprueft("Windows: beim nächsten Anmelden"),
+            Lage::NichtGeprueft("Windows: at the next login"),
         ];
 
         for lage in &faelle {
@@ -582,7 +580,7 @@ mod tests {
             grund: "Startzeit nicht zu ermitteln".into()
         }
         .wort()
-        .contains("ALTEN"));
+        .contains("OLD"));
     }
 
     /// Ein Programm, das es nicht gibt, lässt sich nicht datieren — und dann

@@ -20,21 +20,21 @@ use crate::config;
 use crate::mcp;
 
 const HILFE: &str = "\
-ai-brain-harness devstack <befehl> [projekt]
+ai-brain-harness devstack <command> [project]
 
-  status <projekt>   Laeuft der Stack? Mit Adresse, Port und docker-ps-Gegenprobe
-  start <projekt>    Stack hochfahren (und nachsehen, dass DIESER hochkam)
-  stop <projekt>     Stack herunterfahren; die Datenbank des Stacks bleibt
-  liste              Was startbar ist und was gerade laeuft
+  status <project>   Is the stack running? With address, port and a docker ps check
+  start <project>    Start the stack (and check that THIS one came up)
+  stop <project>     Stop the stack; the stack's database stays
+  list               What can be started and what is running now
 
-Das Projekt ist der Codebase-Slug, z. B. example-project.
+The project is the codebase slug, e.g. example-project.
 
-Vor dem Stoppen in die Laufzeit sehen: Auf dem Rechner der Instanz arbeiten
-mehrere Sessions gleichzeitig. Ein Stack, der seit einer halben Stunde laeuft,
-gehoert sehr wahrscheinlich jemand anderem.
+Look at the uptime before stopping: several sessions work on the instance's
+machine at the same time. A stack that has been running for half an hour
+very likely belongs to someone else.
 
-Anmelden im Stack danach ohne Passwort (auf dem Rechner der Instanz):
-  docker exec -e HOME=/tmp devstack-<projekt>-php-1 php artisan dev:login-link
+Log in to the stack afterwards without a password (on the instance's machine):
+  docker exec -e HOME=/tmp devstack-<project>-php-1 php artisan dev:login-link
 ";
 
 /// `devstack status|start|stop|liste [projekt]`
@@ -51,7 +51,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
     let aktion = match befehl {
         "status" | "start" | "stop" => befehl,
         "liste" | "list" => "liste",
-        anders => return Err(format!("Unbekannt: devstack {anders}\n\n{HILFE}")),
+        anders => return Err(format!("Unknown: devstack {anders}\n\n{HILFE}")),
     };
 
     // Das Projekt steht als naechstes Wort da. Eine Option ist es nie, deshalb
@@ -64,7 +64,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
 
     if aktion != "liste" && projekt.is_none() {
         return Err(format!(
-            "`devstack {aktion}` braucht ein Projekt, z. B. `devstack {aktion} example-project`.\n\n{HILFE}"
+            "`devstack {aktion}` needs a project, e.g. `devstack {aktion} example-project`.\n\n{HILFE}"
         ));
     }
 
@@ -103,11 +103,8 @@ mod tests {
     fn unbekannter_befehl_nennt_die_hilfe() {
         let fehler = verwalten(&w(&["neustarten"])).unwrap_err();
 
-        assert!(
-            fehler.contains("Unbekannt: devstack neustarten"),
-            "{fehler}"
-        );
-        assert!(fehler.contains("liste"), "die Hilfe gehoert dazu: {fehler}");
+        assert!(fehler.contains("Unknown: devstack neustarten"), "{fehler}");
+        assert!(fehler.contains("list"), "die Hilfe gehoert dazu: {fehler}");
     }
 
     #[test]
@@ -116,7 +113,7 @@ mod tests {
         // geht: `start` ohne Projekt darf nicht raten.
         let fehler = verwalten(&w(&["start"])).unwrap_err();
 
-        assert!(fehler.contains("braucht ein Projekt"), "{fehler}");
+        assert!(fehler.contains("needs a project"), "{fehler}");
         assert!(fehler.contains("example-project"), "{fehler}");
     }
 
@@ -126,6 +123,6 @@ mod tests {
         // auf die falsche Frage.
         let fehler = verwalten(&w(&["status", "--json"])).unwrap_err();
 
-        assert!(fehler.contains("braucht ein Projekt"), "{fehler}");
+        assert!(fehler.contains("needs a project"), "{fehler}");
     }
 }

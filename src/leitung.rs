@@ -87,27 +87,27 @@ const FRIST_BEFEHL_VORGABE: u64 = 60;
 const FRIST_BEFEHL_HOECHST: u64 = 600;
 
 const HILFE: &str = "\
-Live-Leitung zu AI Brain: ein imkr-Pane im Browser zeigen und steuern.
+Live relay to AI Brain: show and control an imkr pane in the browser.
 
-Aufrufe:
-  ai-brain-harness leitung an [--dauer 30m]   einschalten (hoechstens 8h; s, m oder h)
-  ai-brain-harness leitung aus                ausschalten und auflegen
-  ai-brain-harness leitung status [--json]    Schalter und Verbindung zeigen
-  ai-brain-harness leitung laufen             die Leitung im Vordergrund halten
-  ai-brain-harness leitung dienst             halten und selbst an-/ausschalten
-  ai-brain-harness leitung autostart          den Dienst beim Anmelden starten
-  ai-brain-harness leitung kein-autostart     das wieder abbestellen
+Usage:
+  ai-brain-harness relay on [--duration 30m]  switch on (at most 8h; s, m or h)
+  ai-brain-harness relay off                  switch off and hang up
+  ai-brain-harness relay status [--json]      show the switch and the connection
+  ai-brain-harness relay run                  hold the relay in the foreground
+  ai-brain-harness relay service              hold it and switch on/off by itself
+  ai-brain-harness relay autostart            start the service at login
+  ai-brain-harness relay no-autostart         undo that
 
-Der Dienst schaltet die Leitung selbst an, sobald ein Channel diesen Rechner
-in AI Brain freigegeben hat — und wieder aus, sobald die Freigabe faellt.
-Ohne Freigabe bleibt sie aus.
+The service switches the relay on by itself as soon as a channel has granted
+this machine in AI Brain — and off again as soon as the grant is gone.
+Without a grant it stays off.
 
-`leitung aus` und das Haekchen im Tray-Menue haben Vorrang: Das bleibt aus, bis du
-wieder einschaltest, nicht nur bis zum naechsten Herzschlag.
+`relay off` and the checkbox in the tray menu take precedence: it stays off
+until you switch it on again, not just until the next heartbeat.
 
-Von Hand eingeschaltet gilt hoechstens 8 h; die automatische Leitung hat keine
-Frist, sondern eine Bedingung. Welches Pane gezeigt wird, bestimmt AI Brain —
-aber nur Panes auf diesem Rechner.
+Switched on by hand it lasts at most 8 h; the automatic relay has no time
+limit, but a condition. AI Brain decides which pane is shown —
+but only panes on this machine.
 ";
 
 // ---------------------------------------------------------------------------
@@ -260,7 +260,7 @@ fn schalter_aendern(f: impl FnOnce(&mut Schalter)) -> Result<Schalter, String> {
 
     if let Some(ordner) = pfad.parent() {
         std::fs::create_dir_all(ordner)
-            .map_err(|e| format!("{} ist nicht anlegbar: {e}", ordner.display()))?;
+            .map_err(|e| format!("Cannot create {}: {e}", ordner.display()))?;
     }
 
     // Alle drei Felder immer schreiben, auch die leeren: Ein älterer Harness
@@ -268,7 +268,7 @@ fn schalter_aendern(f: impl FnOnce(&mut Schalter)) -> Result<Schalter, String> {
     // sie als „unlesbar" und damit als AUS. Das ist der richtige Ausgang, aber
     // nur, wenn er die Datei überhaupt lesen kann.
     std::fs::write(&pfad, serde_json::to_string(&schalter).unwrap_or_default())
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("Cannot write {}: {e}", pfad.display()))?;
 
     Ok(schalter)
 }
@@ -285,7 +285,7 @@ fn auto_setzen(an: bool) {
     }
 
     if let Err(grund) = schalter_aendern(|s| s.auto = an) {
-        melden(&format!("Schalter nicht schreibbar: {grund}"));
+        melden(&format!("Cannot write the switch: {grund}"));
     }
 }
 
@@ -304,11 +304,11 @@ pub fn dauer_lesen(text: &str) -> Result<i64, String> {
         .ok()
         .filter(|z| *z > 0)
         .map(|z| z * faktor)
-        .ok_or_else(|| format!("„{text}“ ist keine Dauer (z. B. 30m, 2h, 90s)."))?;
+        .ok_or_else(|| format!("“{text}” is not a duration (e.g. 30m, 2h, 90s)."))?;
 
     if sekunden > HOECHSTDAUER {
         return Err(format!(
-            "Höchstens {} Stunden am Stück — danach neu einschalten.",
+            "At most {} hours at a time — switch it on again after that.",
             HOECHSTDAUER / 3600
         ));
     }
@@ -337,7 +337,7 @@ pub fn verwalten(args: &[String]) -> Result<(), String> {
             print!("{HILFE}");
             Ok(())
         }
-        Some(anders) => Err(format!("Unbekannt: leitung {anders}\n\n{HILFE}")),
+        Some(anders) => Err(format!("Unknown: relay {anders}\n\n{HILFE}")),
     }
 }
 
@@ -350,11 +350,11 @@ fn an(args: &[String]) -> Result<(), String> {
             "--dauer" => {
                 let wert = args
                     .get(i + 1)
-                    .ok_or("--dauer braucht einen Wert, z. B. 30m.")?;
+                    .ok_or("--duration needs a value, e.g. 30m.")?;
                 dauer = dauer_lesen(wert)?;
                 i += 2;
             }
-            anders => return Err(format!("Unbekannt: {anders}\n\n{HILFE}")),
+            anders => return Err(format!("Unknown: {anders}\n\n{HILFE}")),
         }
     }
 
@@ -373,7 +373,7 @@ fn an(args: &[String]) -> Result<(), String> {
 
     if let Some(pid) = laufende_pid() {
         println!(
-            "Leitung läuft schon (Prozess {pid}), jetzt an bis {} UTC.",
+            "The relay is running already (process {pid}), now on until {} UTC.",
             uhrzeit(bis)
         );
         return Ok(());
@@ -381,8 +381,8 @@ fn an(args: &[String]) -> Result<(), String> {
 
     let pid = abgekoppelt_starten()?;
 
-    println!("Leitung an bis {} UTC (Prozess {pid}).", uhrzeit(bis));
-    println!("Protokoll: {}", ablage("leitung.log")?.display());
+    println!("Relay on until {} UTC (process {pid}).", uhrzeit(bis));
+    println!("Log: {}", ablage("leitung.log")?.display());
 
     Ok(())
 }
@@ -437,7 +437,7 @@ fn aus() -> Result<(), String> {
     })?;
 
     let Some(pid) = laufende_pid() else {
-        println!("Leitung ist aus — und bleibt aus, bis du sie einschaltest.");
+        println!("The relay is off — and stays off until you switch it on.");
         return Ok(());
     };
 
@@ -447,8 +447,8 @@ fn aus() -> Result<(), String> {
     // Dienst und ohne Freigabe. Nichts zu beenden, nichts zu warten.
     if let Some(l) = &lage {
         if !lage_offen(&l.stand) {
-            println!("Leitung ist aus — und bleibt aus, bis du sie einschaltest.");
-            println!("Es stand keine Verbindung; Prozess {pid} läuft weiter.");
+            println!("The relay is off — and stays off until you switch it on.");
+            println!("There was no connection; process {pid} keeps running.");
 
             return Ok(());
         }
@@ -461,9 +461,7 @@ fn aus() -> Result<(), String> {
 
     while beginn.elapsed() < Duration::from_secs(8) {
         if !prozess_lebt(pid) {
-            println!(
-                "Leitung ist aus, Verbindung beendet — und bleibt aus, bis du sie einschaltest."
-            );
+            println!("The relay is off, connection ended — and stays off until you switch it on.");
             return Ok(());
         }
 
@@ -471,8 +469,8 @@ fn aus() -> Result<(), String> {
         // Ergebnis und nicht die Ausnahme — er nimmt ein späteres
         // `leitung an` ohne neue Anmeldung an.
         if lage.is_some() && lage_aus_datei().is_some_and(|l| !lage_offen(&l.stand)) {
-            println!("Leitung ist aus, aufgelegt — und bleibt aus, bis du sie einschaltest.");
-            println!("Prozess {pid} läuft weiter und nimmt ein späteres „an“ an.");
+            println!("The relay is off, hung up — and stays off until you switch it on.");
+            println!("Process {pid} keeps running and will accept a later “on”.");
 
             return Ok(());
         }
@@ -483,7 +481,7 @@ fn aus() -> Result<(), String> {
     signal_beenden(pid);
     let _ = std::fs::remove_file(ablage("leitung.pid")?);
 
-    println!("Leitung ist aus (Prozess {pid} reagierte nicht und wurde beendet).");
+    println!("The relay is off (process {pid} did not respond and was stopped).");
 
     Ok(())
 }
@@ -515,28 +513,28 @@ fn status() -> Result<(), String> {
     // Zuerst die Verbindung, dann die Leitung: Wer „Schalter: aus" liest,
     // soll nicht glauben, der Rechner haenge an keiner Instanz.
     match verbindung_zeigen() {
-        Some(v) => println!("Verbindung: {} ({})", v.instanz, v.geraet),
-        None => println!("Verbindung: nicht verbunden — `ai-brain-harness connect`"),
+        Some(v) => println!("Connection: {} ({})", v.instanz, v.geraet),
+        None => println!("Connection: not connected — `ai-brain-harness connect`"),
     }
 
     match stand_jetzt() {
-        Stand::VonHand(bis) => println!("Schalter : an von Hand, bis {} UTC", uhrzeit(bis)),
+        Stand::VonHand(bis) => println!("Switch    : on by hand, until {} UTC", uhrzeit(bis)),
         Stand::Automatisch => {
-            println!("Schalter : an automatisch (ein Channel hat diesen Rechner freigegeben)")
+            println!("Switch    : on automatically (a channel has granted this machine)")
         }
-        Stand::Veto => println!("Schalter : aus — abgeschaltet, bis du wieder einschaltest"),
-        Stand::Aus => println!("Schalter : aus"),
+        Stand::Veto => println!("Switch    : off — switched off until you switch it on again"),
+        Stand::Aus => println!("Switch    : off"),
     }
 
     match laufende_pid() {
-        Some(pid) => println!("Prozess  : läuft ({pid})"),
+        Some(pid) => println!("Process   : running ({pid})"),
         None if schalter_gilt() => {
-            println!("Prozess  : läuft nicht — Schalter an, aber aufgelegt; Grund im Protokoll")
+            println!("Process   : not running — switch on, but hung up; reason in the log")
         }
-        None => println!("Prozess  : läuft nicht"),
+        None => println!("Process   : not running"),
     }
 
-    println!("Protokoll: {}", ablage("leitung.log")?.display());
+    println!("Log       : {}", ablage("leitung.log")?.display());
 
     Ok(())
 }
@@ -658,7 +656,7 @@ pub fn erreichbarkeit(c: &Connection, frist: Duration) -> Erreichbar {
         // aber es wird nicht an dieser Stelle ersetzt.
         Err(ureq::Error::Status(401, _)) => {
             mcp::token_verwerfen();
-            Erreichbar::Abgemeldet("Die Instanz hat die Anmeldung abgelehnt (401).".to_string())
+            Erreichbar::Abgemeldet("The instance refused the login (401).".to_string())
         }
         Err(ureq::Error::Status(403, a)) => Erreichbar::Abgemeldet(grund(a)),
         Err(ureq::Error::Status(code, a)) => {
@@ -977,7 +975,7 @@ fn lage_aendern(f: impl FnOnce(&mut Lage)) {
 /// Befehl, `process_group(0)` aber überall unter Unix. Ctrl+C im Terminal, aus
 /// dem `leitung an` kam, trifft die Leitung damit nicht.
 fn abgekoppelt_starten() -> Result<u32, String> {
-    let programm = std::env::current_exe().map_err(|e| format!("Eigener Pfad unbekannt: {e}"))?;
+    let programm = std::env::current_exe().map_err(|e| format!("Own path unknown: {e}"))?;
     let protokoll = ablage("leitung.log")?;
 
     // Anhängen statt neu anlegen: Die letzten Zeilen vor einem Neustart sind
@@ -991,10 +989,10 @@ fn abgekoppelt_starten() -> Result<u32, String> {
         .create(true)
         .append(true)
         .open(&protokoll)
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", protokoll.display()))?;
+        .map_err(|e| format!("Cannot write {}: {e}", protokoll.display()))?;
     let fehler = datei
         .try_clone()
-        .map_err(|e| format!("Protokoll lässt sich nicht doppeln: {e}"))?;
+        .map_err(|e| format!("Cannot duplicate the log: {e}"))?;
 
     let mut befehl = Command::new(programm);
     befehl
@@ -1018,7 +1016,7 @@ fn abgekoppelt_starten() -> Result<u32, String> {
 
     let kind = befehl
         .spawn()
-        .map_err(|e| format!("Die Leitung liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("Could not start the relay: {e}"))?;
 
     Ok(kind.id())
 }
@@ -1138,8 +1136,8 @@ enum Abbruch {
 const DIENST_AUTOSTART: ai_brain_plattform::Eintrag = ai_brain_plattform::Eintrag {
     label: "de.peppermint.ai-brain-leitung",
     datei: "ai-brain-leitung",
-    name: "AI Brain — Leitung",
-    kommentar: "Haelt die Leitung zu AI Brain, solange ein Channel diesen Rechner freigegeben hat",
+    name: "AI Brain — Relay",
+    kommentar: "Keeps the relay to AI Brain open while a channel has granted this machine",
     run_wert: "ai-brain-leitung",
     args: &["leitung", "dienst"],
 };
@@ -1147,12 +1145,12 @@ const DIENST_AUTOSTART: ai_brain_plattform::Eintrag = ai_brain_plattform::Eintra
 pub fn autostart_ein() -> Result<(), String> {
     ai_brain_plattform::autostart::ein(&DIENST_AUTOSTART)?;
 
-    println!("Der Dienst startet ab dem nächsten Anmelden. Jetzt sofort starten:");
-    println!("  ai-brain-harness leitung dienst &");
+    println!("The service starts from the next login on. To start it right now:");
+    println!("  ai-brain-harness relay service &");
     println!();
-    println!("Die Leitung geht dann an, sobald ein Channel diesen Rechner freigegeben hat");
-    println!("— und aus, sobald die Freigabe fällt. `leitung aus` schaltet sie ab, und das");
-    println!("bleibt so, bis du sie wieder einschaltest.");
+    println!("The relay then goes on as soon as a channel has granted this machine");
+    println!("— and off as soon as the grant is gone. `relay off` switches it off, and it");
+    println!("stays that way until you switch it on again.");
 
     Ok(())
 }
@@ -1169,10 +1167,10 @@ fn autostart_aus() -> Result<(), String> {
 /// und bei einem Veto kommt sie nicht wieder.
 pub fn stand_wort() -> String {
     match stand_jetzt() {
-        Stand::VonHand(bis) => format!("an von Hand, bis {} UTC", uhrzeit(bis)),
-        Stand::Automatisch => "an (automatisch, ein Channel hat diesen Rechner freigegeben)".into(),
-        Stand::Veto => "aus — abgeschaltet, bis du sie einschaltest".into(),
-        Stand::Aus => "aus (kein Channel hat diesen Rechner freigegeben)".into(),
+        Stand::VonHand(bis) => format!("on by hand, until {} UTC", uhrzeit(bis)),
+        Stand::Automatisch => "on (automatically, a channel has granted this machine)".into(),
+        Stand::Veto => "off — switched off until you switch it on".into(),
+        Stand::Aus => "off (no channel has granted this machine)".into(),
     }
 }
 
@@ -1180,13 +1178,13 @@ pub fn stand_wort() -> String {
 fn merker_belegen() -> Result<Merker, String> {
     if let Some(pid) = laufende_pid().filter(|p| *p != std::process::id()) {
         return Err(format!(
-            "Eine Leitung läuft schon (Prozess {pid}). Eine je Gerät."
+            "A relay is running already (process {pid}). One per device."
         ));
     }
 
     let pfad = ablage("leitung.pid")?;
     std::fs::write(&pfad, format!("{}\n", std::process::id()))
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("Cannot write {}: {e}", pfad.display()))?;
 
     Ok(Merker(pfad))
 }
@@ -1235,14 +1233,14 @@ fn dienst() -> Result<(), String> {
     let _merker = merker_belegen()?;
     let connection = config::load()?;
 
-    melden("Dienst gestartet.");
+    melden("Service started.");
 
     loop {
         // 1 ─ Veto: nicht fragen, nicht öffnen. Ein abgeschalteter Rechner
         //     soll auch keine Auskunft mehr einholen — das wäre Last für eine
         //     Antwort, auf die er nicht reagieren darf.
         if matches!(stand_jetzt(), Stand::Veto) {
-            lage_stand("abgeschaltet", Some("von Hand ausgeschaltet"));
+            lage_stand("abgeschaltet", Some("switched off by hand"));
             warten_bis_an(FREIGABE_TAKT);
             continue;
         }
@@ -1258,9 +1256,9 @@ fn dienst() -> Result<(), String> {
 
                 if *an && !vorher {
                     melden(&format!(
-                        "Freigabe für diesen Rechner: {} — Leitung geht automatisch an.",
+                        "This machine is granted: {} — the relay goes on automatically.",
                         if channels.is_empty() {
-                            "ja".to_string()
+                            "yes".to_string()
                         } else {
                             channels.join(", ")
                         }
@@ -1277,13 +1275,13 @@ fn dienst() -> Result<(), String> {
             // einem echten Ereignis sucht.
             None => {
                 if !STUMME_INSTANZ.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                    melden("Keine Auskunft über die Freigabe — Schalter bleibt, wie er ist.");
+                    melden("No answer about the grant — the switch stays as it is.");
                 }
             }
         }
 
         if freigabe.is_some() && STUMME_INSTANZ.swap(false, std::sync::atomic::Ordering::Relaxed) {
-            melden("AI Brain antwortet wieder.");
+            melden("AI Brain answers again.");
         }
 
         // 3 ─ An? Dann halten. Sonst warten und neu fragen.
@@ -1291,9 +1289,9 @@ fn dienst() -> Result<(), String> {
             lage_stand(
                 "wartet",
                 Some(match &freigabe {
-                    Some((false, _)) => "kein Channel hat diesen Rechner freigegeben",
-                    Some((true, _)) => "Schalter steht auf aus",
-                    None => "AI Brain antwortet nicht",
+                    Some((false, _)) => "no channel has granted this machine",
+                    Some((true, _)) => "the switch is off",
+                    None => "AI Brain does not answer",
                 }),
             );
 
@@ -1311,7 +1309,7 @@ fn dienst() -> Result<(), String> {
 fn laufen() -> Result<(), String> {
     if !schalter_gilt() {
         return Err(
-            "Die Leitung ist ausgeschaltet. Einschalten: ai-brain-harness leitung an [--dauer 30m]"
+            "The relay is switched off. Switch it on: ai-brain-harness relay on [--duration 30m]"
                 .to_string(),
         );
     }
@@ -1334,13 +1332,13 @@ fn halten(connection: &Connection) -> Result<(), String> {
 
     let ergebnis = loop {
         if !schalter_gilt() {
-            melden("Schalter aus oder abgelaufen — lege auf.");
+            melden("Switch off or expired — hanging up.");
             break Ok(());
         }
 
         match sitzung(connection, &mut steuerung, &mut pause) {
             Ok(()) => {
-                melden("Schalter aus oder abgelaufen — lege auf.");
+                melden("Switch off or expired — hanging up.");
                 break Ok(());
             }
             Err(Abbruch::Endgueltig(grund)) => {
@@ -1349,7 +1347,7 @@ fn halten(connection: &Connection) -> Result<(), String> {
                 break Err(grund);
             }
             Err(Abbruch::Wieder(grund)) => {
-                melden(&format!("{grund} — neuer Versuch in {pause} s."));
+                melden(&format!("{grund} — retrying in {pause} s."));
                 lage_stand("getrennt", Some(&grund));
 
                 // In Sekundenschritten, damit ein Ausschalten auch während der
@@ -1381,7 +1379,7 @@ fn halten(connection: &Connection) -> Result<(), String> {
 fn sitzung(c: &Connection, st: &mut Steuerung, pause: &mut u64) -> Result<(), Abbruch> {
     let roh = anfrage(c, "GET", "geraete/kanal", None).map_err(HttpFehler::abbruch)?;
     let kanal: KanalInfo = serde_json::from_str(&roh)
-        .map_err(|e| Abbruch::Wieder(format!("Kanal-Auskunft unlesbar: {e}")))?;
+        .map_err(|e| Abbruch::Wieder(format!("Cannot read the channel info: {e}")))?;
 
     let mut verbindung = Verbindung::oeffnen(&pusher::url(
         &kanal.scheme,
@@ -1408,13 +1406,13 @@ fn sitzung(c: &Connection, st: &mut Steuerung, pause: &mut u64) -> Result<(), Ab
     let auth = serde_json::from_str::<serde_json::Value>(&signatur)
         .ok()
         .and_then(|v| v.get("auth").and_then(|a| a.as_str()).map(str::to_string))
-        .ok_or_else(|| Abbruch::Wieder("Signatur-Antwort ohne auth.".to_string()))?;
+        .ok_or_else(|| Abbruch::Wieder("Signature answer without auth.".to_string()))?;
 
     verbindung
         .abonnieren(&kanal.kanal_eingabe, &auth)
         .map_err(Abbruch::Wieder)?;
 
-    melden(&format!("verbunden, höre auf {}", kanal.kanal_eingabe));
+    melden(&format!("connected, listening on {}", kanal.kanal_eingabe));
     lage_stand("verbunden", None);
     *pause = 1;
 
@@ -1468,9 +1466,9 @@ fn sitzung(c: &Connection, st: &mut Steuerung, pause: &mut u64) -> Result<(), Ab
             // Nur Name und Kanal, nie die Nutzlast: ein Ereignis, das hier
             // ankommt und still verpufft, sähe sonst aus wie eines, das nie kam.
             Ok(Some(rahmen)) => melden(&format!(
-                "unerwartetes Ereignis „{}“ auf {} — ignoriert",
+                "unexpected event “{}” on {} — ignored",
                 rahmen.ereignis,
-                rahmen.kanal.as_deref().unwrap_or("(ohne Kanal)")
+                rahmen.kanal.as_deref().unwrap_or("(no channel)")
             )),
             Ok(None) => {}
             Err(grund) => return Err(Abbruch::Wieder(grund)),
@@ -1515,9 +1513,9 @@ impl HttpFehler {
     fn abbruch(self) -> Abbruch {
         match self {
             HttpFehler::Verboten(grund) => Abbruch::Endgueltig(format!(
-                "AI Brain verweigert die Leitung: {grund} — lege auf, kein neuer Versuch."
+                "AI Brain refuses the relay: {grund} — hanging up, no retry."
             )),
-            HttpFehler::Vorbei => Abbruch::Wieder("AI Brain meldet 409.".to_string()),
+            HttpFehler::Vorbei => Abbruch::Wieder("AI Brain reports 409.".to_string()),
             HttpFehler::ZuGross { grund, .. }
             | HttpFehler::Unbekannt(grund)
             | HttpFehler::Sonst(grund) => Abbruch::Wieder(grund),
@@ -1538,7 +1536,7 @@ fn grund(antwort: ureq::Response) -> String {
 /// während Brain neu startet) wird nicht ins Protokoll gekippt.
 fn grund_aus(text: &str) -> String {
     if text.trim_start().starts_with('<') {
-        return "HTML-Seite statt JSON (Proxy oder Neustart?)".to_string();
+        return "HTML page instead of JSON (proxy or restart?)".to_string();
     }
 
     serde_json::from_str::<serde_json::Value>(text)
@@ -1624,7 +1622,7 @@ fn anfrage_frist(
     }
 
     Err(HttpFehler::Sonst(format!(
-        "{pfad}: 401 auch mit frischem Token."
+        "{pfad}: 401 even with a fresh token."
     )))
 }
 
@@ -1734,12 +1732,12 @@ pub fn pane_gueltig(pane: &str) -> bool {
 /// Liest die Nutzlast eines `geraet.eingabe`.
 pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
     let wert: serde_json::Value =
-        serde_json::from_str(daten).map_err(|e| format!("Eingabe unlesbar: {e}"))?;
+        serde_json::from_str(daten).map_err(|e| format!("Cannot read the input: {e}"))?;
 
     let art = wert
         .get("art")
         .and_then(|a| a.as_str())
-        .ok_or("Eingabe ohne art.")?;
+        .ok_or("Input without art.")?;
 
     match art {
         "groesse" => return Ok(Eingabe::Groesse),
@@ -1759,7 +1757,7 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
                     .get("auftrag")
                     .filter(|a| !a.is_null())
                     .cloned()
-                    .ok_or("Sitzungen ohne auftrag — die Liste hätte keinen Empfänger.")?,
+                    .ok_or("Sessions without auftrag — the list would have no recipient.")?,
             }))
         }
         _ => {}
@@ -1768,11 +1766,11 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
     let pane = wert
         .get("pane")
         .and_then(|p| p.as_str())
-        .ok_or_else(|| format!("Eingabe „{art}“ ohne pane."))?;
+        .ok_or_else(|| format!("Input “{art}” without pane."))?;
 
     if !pane_gueltig(pane) {
         return Err(format!(
-            "Pane „{pane}“ abgelehnt: nur sitzung/nummer auf diesem Rechner."
+            "Pane “{pane}” refused: only session/number on this machine."
         ));
     }
 
@@ -1784,11 +1782,11 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
                 .get("b64")
                 .or_else(|| wert.get("tasten"))
                 .and_then(|t| t.as_str())
-                .ok_or("Tasten ohne b64.")?;
+                .ok_or("Keys without b64.")?;
 
             base64::engine::general_purpose::STANDARD
                 .decode(b64)
-                .map_err(|_| "Tasten sind kein gültiges base64.".to_string())?;
+                .map_err(|_| "Keys are not valid base64.".to_string())?;
 
             Ok(Eingabe::Tasten {
                 pane,
@@ -1809,7 +1807,7 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
                 .get("befehl")
                 .and_then(|b| b.as_str())
                 .filter(|b| !b.trim().is_empty())
-                .ok_or("Befehl ohne Text.")?
+                .ok_or("Command without text.")?
                 .to_string();
 
             let frist = innen
@@ -1823,7 +1821,7 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
                 .or_else(|| wert.get("auftrag"))
                 .filter(|a| !a.is_null())
                 .cloned()
-                .ok_or("Befehl ohne auftrag — das Ergebnis hätte keinen Empfänger.")?;
+                .ok_or("Command without auftrag — the result would have no recipient.")?;
 
             Ok(Eingabe::Befehl(Befehl {
                 pane,
@@ -1848,9 +1846,9 @@ pub fn eingabe_lesen(daten: &str) -> Result<Eingabe, String> {
                 .get("auftrag")
                 .filter(|a| !a.is_null())
                 .cloned()
-                .ok_or("Lesen ohne auftrag — das Ergebnis hätte keinen Empfänger.")?,
+                .ok_or("Read without auftrag — the result would have no recipient.")?,
         })),
-        anders => Err(format!("Unbekannte Eingabe-Art „{anders}“.")),
+        anders => Err(format!("Unknown input kind “{anders}”.")),
     }
 }
 
@@ -1887,7 +1885,7 @@ fn senden_lesen(wert: &serde_json::Value) -> Result<Senden, String> {
     let session = wert
         .get("session")
         .and_then(|s| s.as_str())
-        .ok_or("Senden ohne session.")?
+        .ok_or("Send without session.")?
         .to_string();
 
     let pane = match wert.get("pane") {
@@ -1895,22 +1893,22 @@ fn senden_lesen(wert: &serde_json::Value) -> Result<Senden, String> {
         Some(serde_json::Value::String(t)) => t.parse().ok(),
         _ => None,
     }
-    .ok_or("Senden ohne gültige pane-Nummer.")?;
+    .ok_or("Send without a valid pane number.")?;
 
     if !pane_gueltig(&format!("{session}/{pane}")) {
-        return Err(format!("Sitzung „{session}“ abgelehnt."));
+        return Err(format!("Session “{session}” refused."));
     }
 
     let host = match wert.get("host") {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(h)) => Some(h.clone()),
-        Some(_) => return Err("host ist weder null noch ein Name.".to_string()),
+        Some(_) => return Err("host is neither null nor a name.".to_string()),
     };
 
     let text = wert
         .get("text")
         .and_then(|t| t.as_str())
-        .ok_or("Senden ohne text.")?
+        .ok_or("Send without text.")?
         .to_string();
 
     let enter = wert.get("enter").and_then(|e| e.as_bool()).unwrap_or(false);
@@ -1960,7 +1958,7 @@ fn imkr_web(was: &str, eingabe: Option<&str>) -> Result<String, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("`imkr web {was}` liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("Could not start `imkr web {was}`: {e}"))?;
 
     if let (Some(text), Some(mut stdin)) = (eingabe, kind.stdin.take()) {
         let _ = stdin.write_all(text.as_bytes());
@@ -1974,7 +1972,7 @@ fn imkr_web(was: &str, eingabe: Option<&str>) -> Result<String, String> {
 
     if !ausgang.status.success() && aus.trim().is_empty() {
         return Err(format!(
-            "`imkr web {was}` scheiterte: {}",
+            "`imkr web {was}` failed: {}",
             String::from_utf8_lossy(&ausgang.stderr).trim()
         ));
     }
@@ -1991,12 +1989,12 @@ fn imkr_web(was: &str, eingabe: Option<&str>) -> Result<String, String> {
 /// unter dem imkr diesen Rechner kennt.
 pub fn zustand_filtern(roh: &str) -> Result<(String, String), String> {
     let mut wert: serde_json::Value =
-        serde_json::from_str(roh).map_err(|e| format!("imkr-Zustand unlesbar: {e}"))?;
+        serde_json::from_str(roh).map_err(|e| format!("Cannot read the imkr state: {e}"))?;
 
     let rechner = wert
         .get("machine")
         .and_then(|m| m.as_str())
-        .ok_or("imkr-Zustand ohne machine.")?
+        .ok_or("imkr state without machine.")?
         .to_string();
 
     if let Some(obj) = wert.as_object_mut() {
@@ -2047,7 +2045,7 @@ fn imkr_version() -> Option<String> {
 /// Die Seite an Brain — und merken, für welche imkr-Version sie dort liegt.
 fn seite_schieben(c: &Connection, endgueltig: &Arc<Mutex<Option<String>>>) {
     let Some(version) = imkr_version() else {
-        melden("imkr-Version unbekannt, Seite nicht geschickt.");
+        melden("imkr version unknown, page not sent.");
         return;
     };
 
@@ -2063,7 +2061,7 @@ fn seite_schieben(c: &Connection, endgueltig: &Arc<Mutex<Option<String>>>) {
 
     if rumpf.len() > GRENZE_SEITE {
         melden(&format!(
-            "FEHLER: Seite wiegt {} Bytes, nicht gesendet.",
+            "ERROR: the page weighs {} bytes, not sent.",
             rumpf.len()
         ));
         return;
@@ -2072,7 +2070,7 @@ fn seite_schieben(c: &Connection, endgueltig: &Arc<Mutex<Option<String>>>) {
     match anfrage(c, "POST", PFAD_SEITE, Some(&rumpf)) {
         Ok(_) => {
             melden(&format!(
-                "Seite für imkr {version} geschickt ({} Bytes).",
+                "Page for imkr {version} sent ({} bytes).",
                 rumpf.len()
             ));
             if let Ok(pfad) = ablage("leitung-seite.txt") {
@@ -2080,7 +2078,7 @@ fn seite_schieben(c: &Connection, endgueltig: &Arc<Mutex<Option<String>>>) {
             }
         }
         Err(HttpFehler::Verboten(grund)) => verbieten(endgueltig, &grund),
-        Err(e) => melden(&format!("Seite nicht geschickt: {e:?}")),
+        Err(e) => melden(&format!("Page not sent: {e:?}")),
     }
 }
 
@@ -2130,18 +2128,18 @@ fn herzschlag(c: &Connection, endgueltig: &Arc<Mutex<Option<String>>>, erster: b
     match anfrage(c, "POST", PFAD_HERZSCHLAG, Some(&rumpf)) {
         Ok(antwort) => {
             if erster || HERZSCHLAG_UNBEKANNT.swap(false, Ordering::Relaxed) {
-                melden("Herzschlag angenommen, weiter alle 60 s.");
+                melden("Heartbeat accepted, continuing every 60 s.");
             }
 
             freigabe_aus_schlag(&antwort);
         }
         Err(HttpFehler::Unbekannt(_)) => {
             if !HERZSCHLAG_UNBEKANNT.swap(true, Ordering::Relaxed) {
-                melden("Brain kennt den Herzschlag noch nicht (404) — schlage still weiter.");
+                melden("Brain does not know the heartbeat yet (404) — beating on quietly.");
             }
         }
         Err(HttpFehler::Verboten(grund)) => verbieten(endgueltig, &grund),
-        Err(e) => melden(&format!("Herzschlag nicht angenommen: {e:?}")),
+        Err(e) => melden(&format!("Heartbeat not accepted: {e:?}")),
     }
 }
 
@@ -2166,7 +2164,7 @@ fn freigabe_aus_schlag(antwort: &str) {
     };
 
     if !freigabe && matches!(stand_jetzt(), Stand::Automatisch) {
-        melden("Keine Freigabe mehr für diesen Rechner — lege die automatische Leitung auf.");
+        melden("This machine is no longer granted — hanging up the automatic relay.");
     }
 
     auto_setzen(freigabe);
@@ -2208,9 +2206,7 @@ pub fn channels_im_schlag(antwort: &str) -> Option<Vec<String>> {
 
 fn verbieten(endgueltig: &Arc<Mutex<Option<String>>>, grund: &str) {
     if let Ok(mut g) = endgueltig.lock() {
-        *g = Some(format!(
-            "AI Brain verweigert: {grund} — lege auf, kein neuer Versuch."
-        ));
+        *g = Some(format!("AI Brain refuses: {grund} — hanging up, no retry."));
     }
 }
 
@@ -2262,14 +2258,11 @@ impl Zuschauer {
                             match anfrage(&c, "POST", PFAD_ZUSTAND, Some(&rumpf)) {
                                 Ok(_) => {
                                     if gestoert {
-                                        melden("Zustand wieder angenommen.");
+                                        melden("State accepted again.");
                                         gestoert = false;
                                     }
                                     if zuletzt.is_none() {
-                                        melden(&format!(
-                                            "Zustand angenommen ({} Bytes).",
-                                            rumpf.len()
-                                        ));
+                                        melden(&format!("State accepted ({} bytes).", rumpf.len()));
                                     }
                                     zuletzt = Some((Instant::now(), zustand));
                                 }
@@ -2280,7 +2273,7 @@ impl Zuschauer {
                                 Err(e) => {
                                     if !gestoert {
                                         melden(&format!(
-                                            "Zustand nicht geschickt: {e:?} — melde erst die Erholung."
+                                            "State not sent: {e:?} — will report only the recovery."
                                         ));
                                     }
                                     gestoert = true;
@@ -2294,10 +2287,10 @@ impl Zuschauer {
                 std::thread::sleep(ZUSTAND_PRUEFEN);
             }
 
-            melden("Zuschauer weg — schiebe keinen Zustand mehr.");
+            melden("Viewer gone — no longer pushing the state.");
         });
 
-        melden("Zuschauer da — schiebe den Zustand.");
+        melden("Viewer present — pushing the state.");
 
         Zuschauer {
             herzschlag,
@@ -2329,7 +2322,7 @@ fn senden_melden(c: &Connection, s: &Senden) {
 
         if !host_erlaubt(s.host.as_deref(), &eigener, &c.device_name, &c.client_id) {
             return Err(format!(
-                "Fremder Rechner „{}“: diese Leitung zeigt nur „{}“.",
+                "Foreign machine “{}”: this relay only shows “{}”.",
                 s.host.as_deref().unwrap_or_default(),
                 c.device_name
             ));
@@ -2344,8 +2337,12 @@ fn senden_melden(c: &Connection, s: &Senden) {
         .to_string();
 
         let antwort = imkr_web("send", Some(&auftrag))?;
-        let wert: serde_json::Value = serde_json::from_str(antwort.trim())
-            .map_err(|_| format!("`imkr web send` antwortete unlesbar: {}", antwort.trim()))?;
+        let wert: serde_json::Value = serde_json::from_str(antwort.trim()).map_err(|_| {
+            format!(
+                "`imkr web send` gave an unreadable answer: {}",
+                antwort.trim()
+            )
+        })?;
 
         match wert.get("error").and_then(|e| e.as_str()) {
             Some(fehler) => Err(fehler.to_string()),
@@ -2364,7 +2361,7 @@ fn senden_ergebnis(
 ) {
     let Some(auftrag) = auftrag else {
         if let Err(fehler) = ergebnis {
-            melden(&format!("Senden scheiterte: {fehler}"));
+            melden(&format!("Send failed: {fehler}"));
         }
         return;
     };
@@ -2378,11 +2375,11 @@ fn senden_ergebnis(
     // Der Text steht nie im Protokoll — nur, ob es ging.
     match anfrage(c, "POST", PFAD_SENDEN, Some(&rumpf)) {
         Ok(_) => melden(&format!(
-            "Senden für Auftrag {auftrag} gemeldet ({}).",
-            if ergebnis.is_ok() { "ok" } else { "Fehler" }
+            "Send for job {auftrag} reported ({}).",
+            if ergebnis.is_ok() { "ok" } else { "error" }
         )),
         Err(e) => melden(&format!(
-            "Senden-Ergebnis für Auftrag {auftrag} nicht gemeldet: {e:?}"
+            "Send result for job {auftrag} not reported: {e:?}"
         )),
     }
 }
@@ -2562,7 +2559,7 @@ impl Steuerung {
                 }
             },
             Eingabe::Seite => {
-                melden("Seite angefordert.");
+                melden("Page requested.");
                 let c = self.c.clone();
                 let e = self.endgueltig.clone();
                 std::thread::spawn(move || seite_schieben(&c, &e));
@@ -2585,12 +2582,12 @@ impl Steuerung {
             }
             Eingabe::Ende { pane } => {
                 if self.tap.as_ref().is_some_and(|t| t.pane == pane) {
-                    self.tap_beenden("ende vom Browser");
+                    self.tap_beenden("end from the browser");
                 }
             }
             Eingabe::Befehl(befehl) => {
                 melden(&format!(
-                    "Befehl für Auftrag {} in {} (Frist {} s)",
+                    "Command for job {} in {} (timeout {} s)",
                     befehl.auftrag, befehl.pane, befehl.frist
                 ));
                 let c = self.c.clone();
@@ -2598,7 +2595,7 @@ impl Steuerung {
             }
             Eingabe::Lesen(lesen) => {
                 melden(&format!(
-                    "Lesen für Auftrag {}: {} Zeilen aus {}",
+                    "Read for job {}: {} lines from {}",
                     lesen.auftrag, lesen.zeilen, lesen.pane
                 ));
                 let c = self.c.clone();
@@ -2606,7 +2603,7 @@ impl Steuerung {
             }
             Eingabe::Sitzungen(sitzungen) => {
                 melden(&format!(
-                    "Sitzungen für Auftrag {} (Frist {} s)",
+                    "Sessions for job {} (timeout {} s)",
                     sitzungen.auftrag, sitzungen.frist
                 ));
                 let c = self.c.clone();
@@ -2619,7 +2616,7 @@ impl Steuerung {
     /// `bool` sagt, ob er gerade neu ist.
     fn tap_fuer(&mut self, pane: &str) -> Option<(&mut Tap, bool)> {
         if self.tap.as_ref().is_some_and(|t| t.pane != pane) {
-            self.tap_beenden(&format!("Wechsel zu {pane}"));
+            self.tap_beenden(&format!("switch to {pane}"));
         }
 
         let neu = self.tap.is_none();
@@ -2627,7 +2624,7 @@ impl Steuerung {
         if neu {
             match Tap::starten(&self.c, pane, self.endgueltig.clone()) {
                 Ok(tap) => {
-                    melden(&format!("zeige {pane}"));
+                    melden(&format!("showing {pane}"));
                     lage_pane(Some(pane));
                     self.tap = Some(tap);
                 }
@@ -2651,7 +2648,7 @@ impl Steuerung {
     /// Ein Pane-Wechsel kostet damit höchstens einen POST, und das ist es wert.
     fn tap_beenden(&mut self, grund: &str) {
         if let Some(tap) = self.tap.take() {
-            melden(&format!("beende {}: {grund}", tap.pane));
+            melden(&format!("ending {}: {grund}", tap.pane));
             lage_pane(None);
 
             if let Some(buendler) = tap.beenden() {
@@ -2663,7 +2660,7 @@ impl Steuerung {
     /// Ein Tap, dessen Pane endete, wird weggeräumt.
     fn aufraeumen(&mut self) {
         if self.tap.as_mut().is_some_and(|t| !t.lebt()) {
-            self.tap_beenden("Pane oder Tap endete");
+            self.tap_beenden("pane or tap ended");
         }
     }
 
@@ -2672,7 +2669,7 @@ impl Steuerung {
             z.beenden();
         }
 
-        self.tap_beenden("Leitung legt auf");
+        self.tap_beenden("relay hangs up");
     }
 }
 
@@ -2696,9 +2693,9 @@ impl Tap {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| format!("`imkr tap {pane}` liess sich nicht starten: {e}"))?;
+            .map_err(|e| format!("Could not start `imkr tap {pane}`: {e}"))?;
 
-        let ausgabe = kind.stdout.take().ok_or("imkr tap ohne Ausgabe.")?;
+        let ausgabe = kind.stdout.take().ok_or("imkr tap without output.")?;
         let eingabe = Arc::new(Mutex::new(kind.stdin.take()));
 
         // Lesen und Senden getrennt: Während ein POST läuft, liest der eine
@@ -2806,7 +2803,7 @@ fn posten(
             // wieder, und die Leitung drehte sich im Kreis.
             if block.json.len() > b.grenze {
                 melden(&format!(
-                    "FEHLER: Block mit {} Bytes nicht gesendet, bündle kleiner.",
+                    "ERROR: block of {} bytes not sent, bundling smaller.",
                     block.json.len()
                 ));
                 b.verkleinern(b.grenze as u64, block.json.len() as u64);
@@ -2820,7 +2817,7 @@ fn posten(
                 Ok(_) => b.zugestellt(&block),
                 Err(HttpFehler::Vorbei) => {
                     melden(&format!(
-                        "{pane}: Brain hat den Tap beendet (409), beginne neu mit Vollbild."
+                        "{pane}: Brain ended the tap (409), starting over with a full frame."
                     ));
                     b.neu_beginnen();
                     vollbild_anfordern();
@@ -2829,7 +2826,7 @@ fn posten(
                 Err(HttpFehler::Verboten(grund)) => {
                     if let Ok(mut g) = endgueltig.lock() {
                         *g = Some(format!(
-                            "AI Brain verweigert die Ausgabe: {grund} — lege auf, kein neuer Versuch."
+                            "AI Brain refuses the output: {grund} — hanging up, no retry."
                         ));
                     }
                     return;
@@ -2842,7 +2839,7 @@ fn posten(
                     // Bei richtiger Stückelung darf das nicht vorkommen —
                     // also ein Fehler im Protokoll. Behandelt wird es
                     // trotzdem: Block weg, kleiner bündeln, neues Vollbild.
-                    melden(&format!("FEHLER: Block abgelehnt — {grund}"));
+                    melden(&format!("ERROR: block refused — {grund}"));
 
                     if let (Some(grenze), Some(gewicht)) = (grenze, gewicht) {
                         b.verkleinern(grenze, gewicht);
@@ -2857,7 +2854,7 @@ fn posten(
                     // Ob Brain den Block noch bekam, ist unbekannt. Also nicht
                     // dieselbe seq noch einmal, sondern neu aufsetzen: was bis
                     // zum nächsten Vollbild kommt, ist ohnehin überholt.
-                    melden(&format!("{pane}: Ausgabe nicht zugestellt — {grund}"));
+                    melden(&format!("{pane}: output not delivered — {grund}"));
                     b.verloren(block.json.len() as u64);
                     vollbild_anfordern();
                     break;
@@ -3235,7 +3232,7 @@ pub fn kuerzen(bytes: &[u8], grenze: usize) -> (String, bool) {
         return (text.into_owned(), false);
     }
 
-    let vermerk = format!("[… {} Bytes gekürzt]\n", text.len());
+    let vermerk = format!("[… {} bytes cut]\n", text.len());
     let mut platz = grenze.saturating_sub(json_laenge(&vermerk));
     let mut ab = text.len();
 
@@ -3397,9 +3394,9 @@ fn sitzungen_dokument(sitzungen: &[serde_json::Value], ohne_liste: usize) -> Str
             "gekuerzt".into(),
             serde_json::json!({
                 "sitzungen_ohne_pane_liste": ohne_liste,
-                "hinweis": "Zu viele Panes für eine Antwort. Die Sitzungen stehen alle da, \
-                            bei den letzten fehlt die Pane-Liste. Die Adressen der uebrigen \
-                            gelten unveraendert.",
+                "hinweis": "Too many panes for one answer. All sessions are listed, \
+                            the last ones lack their pane list. The addresses of the others \
+                            are unchanged.",
             }),
         );
     }
@@ -3414,11 +3411,9 @@ fn sitzungen_dokument(sitzungen: &[serde_json::Value], ohne_liste: usize) -> Str
 /// Was hier nicht ausdrücklich abgeschrieben wird, verlässt den Rechner nicht.
 pub fn sitzungen_filtern(roh: &str) -> Result<String, String> {
     let wert: serde_json::Value =
-        serde_json::from_str(roh).map_err(|e| format!("imkr ls --json unlesbar: {e}"))?;
+        serde_json::from_str(roh).map_err(|e| format!("Cannot read imkr ls --json: {e}"))?;
 
-    let liste = wert
-        .as_array()
-        .ok_or("imkr ls --json lieferte keine Liste.")?;
+    let liste = wert.as_array().ok_or("imkr ls --json returned no list.")?;
 
     let mut sitzungen = Vec::new();
 
@@ -3540,10 +3535,8 @@ fn abgelehnt_melden(c: &Connection, auftrag: &serde_json::Value, grund: &str) {
         "geraete/befehl-ergebnis",
         Some(&abgelehnt_rumpf(auftrag, grund)),
     ) {
-        Ok(_) => melden(&format!("Ablehnung für Auftrag {auftrag} gemeldet.")),
-        Err(e) => melden(&format!(
-            "Ablehnung für Auftrag {auftrag} nicht gemeldet: {e:?}"
-        )),
+        Ok(_) => melden(&format!("Refusal for job {auftrag} reported.")),
+        Err(e) => melden(&format!("Refusal for job {auftrag} not reported: {e:?}")),
     }
 }
 
@@ -3570,16 +3563,14 @@ fn ergebnis_melden(
 
     match anfrage(c, "POST", "geraete/befehl-ergebnis", Some(&rumpf)) {
         Ok(_) => melden(&format!(
-            "Ergebnis für Auftrag {auftrag} gemeldet (exit {exit:?})."
+            "Result for job {auftrag} reported (exit {exit:?})."
         )),
         // Unbekannt, abgelaufen, fremd oder schon gemeldet: ein Neuversuch
         // träfe dieselbe Antwort.
         Err(HttpFehler::Unbekannt(grund)) => melden(&format!(
-            "Auftrag {auftrag} kennt Brain nicht (mehr) — verworfen: {grund}"
+            "Brain does not know job {auftrag} (any more) — dropped: {grund}"
         )),
-        Err(e) => melden(&format!(
-            "Ergebnis für Auftrag {auftrag} nicht gemeldet: {e:?}"
-        )),
+        Err(e) => melden(&format!("Result for job {auftrag} not reported: {e:?}")),
     }
 }
 
@@ -3670,7 +3661,7 @@ fn imkr_mit_frist(args: &[String], frist: Duration) -> (Option<i32>, Vec<u8>, bo
         Err(e) => {
             return (
                 None,
-                format!("imkr liess sich nicht starten: {e}").into_bytes(),
+                format!("Could not start imkr: {e}").into_bytes(),
                 false,
             )
         }
@@ -4100,7 +4091,7 @@ mod tests {
     fn html_fehlerseite_landet_nicht_im_protokoll() {
         assert_eq!(
             grund_aus("<!doctype html>\n<html><title>NetBird Service</title>"),
-            "HTML-Seite statt JSON (Proxy oder Neustart?)"
+            "HTML page instead of JSON (proxy or restart?)"
         );
         assert_eq!(grund_aus(r#"{"message":"zu gross"}"#), "zu gross");
         assert_eq!(grund_aus(&"x".repeat(1000)).len(), 300);

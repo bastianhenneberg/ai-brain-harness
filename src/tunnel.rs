@@ -230,8 +230,8 @@ fn betreiber(wunsch: &Wunsch) -> Result<(String, String), String> {
     }
 
     let von = von.ok_or_else(|| {
-        "Hier ist kein Bildschirm, und ich weiss nicht, an welchem Rechner du sitzt.\n\
-         Sag mir den Rechner: ai-brain-harness tunnel start --von <rechner>  (z. B. laptop, desktop)"
+        "There is no screen here, and I do not know which machine you sit at.\n\
+         Name the machine: ai-brain-harness tunnel start --from <machine>  (e.g. laptop, desktop)"
             .to_string()
     })?;
 
@@ -348,8 +348,7 @@ fn imkr_lesen(roh: &str) -> Option<(String, Option<String>)> {
 fn cache() -> Result<PathBuf, String> {
     let pfad = config::heimat()?.join(".cache");
 
-    std::fs::create_dir_all(&pfad)
-        .map_err(|e| format!("{} ist nicht anlegbar: {e}", pfad.display()))?;
+    std::fs::create_dir_all(&pfad).map_err(|e| format!("Cannot create {}: {e}", pfad.display()))?;
 
     Ok(pfad)
 }
@@ -500,7 +499,7 @@ fn chromium() -> Result<String, String> {
         }
     }
 
-    Err("Kein Chromium und kein Chrome gefunden.".to_string())
+    Err("No Chromium and no Chrome found.".to_string())
 }
 
 /// Ein liegengebliebenes Schloss im eigenen Profil wegnehmen.
@@ -556,11 +555,11 @@ fn abgekoppelt(programm: &str, argumente: &[String], port: u16, was: &str) -> Re
     let protokoll = merker(port, &format!("{was}.log"))?;
 
     let datei = std::fs::File::create(&protokoll)
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", protokoll.display()))?;
+        .map_err(|e| format!("Cannot write {}: {e}", protokoll.display()))?;
 
     let fehler = datei
         .try_clone()
-        .map_err(|e| format!("Protokoll laesst sich nicht doppeln: {e}"))?;
+        .map_err(|e| format!("Cannot duplicate the log: {e}"))?;
 
     let kind = Command::new("setsid")
         .arg(programm)
@@ -569,13 +568,13 @@ fn abgekoppelt(programm: &str, argumente: &[String], port: u16, was: &str) -> Re
         .stdout(Stdio::from(datei))
         .stderr(Stdio::from(fehler))
         .spawn()
-        .map_err(|e| format!("{was} liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("Could not start {was}: {e}"))?;
 
     let pid = kind.id();
 
     let pfad = merker(port, was)?;
     std::fs::write(&pfad, format!("{pid}\n"))
-        .map_err(|e| format!("{} ist nicht schreibbar: {e}", pfad.display()))?;
+        .map_err(|e| format!("Cannot write {}: {e}", pfad.display()))?;
 
     Ok(pid)
 }
@@ -604,17 +603,17 @@ fn protokoll_schwanz(port: u16, was: &str) -> String {
 /// Agent den Browser benutzt, denn mehrere Sitzungen hängen am selben.
 fn geteilt(port: u16) -> String {
     format!(
-        "Das Fenster ist geteilt — arbeite nur in einem EIGENEN Tab:\n\
-         \x20 agent-browser --cdp {port} --pin-tab tab new <url> … am Ende tab close\n\
+        "The window is shared — work only in a tab of YOUR OWN:\n\
+         \x20 agent-browser --cdp {port} --pin-tab tab new <url> … at the end tab close\n\
          \x20 Playwright: browser_tabs new/close · DevTools: new_page/select_page/close_page\n\
-         Nie close --all, nie open/navigate auf einem Tab, den du nicht selbst geoeffnet hast."
+         Never close --all, never open/navigate in a tab you did not open yourself."
     )
 }
 
 fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
     if browser_antwortet(port) && laeuft(port, "ssh") {
         return Ok(format!(
-            "Steht schon: 127.0.0.1:{port} zeigt auf einen Browser.\n{}",
+            "Already up: 127.0.0.1:{port} points to a browser.\n{}",
             geteilt(port)
         ));
     }
@@ -627,9 +626,9 @@ fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
     // eigene headless-Chromiums. Am 16.10.2026 lag auf 9333 genau so einer.
     if browser_antwortet(port) && !laeuft(port, "browser") {
         return Err(format!(
-            "Auf Port {port} antwortet schon ein Browser, der nicht von diesem Befehl stammt \
-             (eine andere Sitzung?).\n\
-             Einen anderen Port nehmen: ai-brain-harness tunnel start --port <n>"
+            "A browser already answers on port {port}, and it was not started by this command \
+             (another session?).\n\
+             Take another port: ai-brain-harness tunnel start --port <n>"
         ));
     }
 
@@ -641,8 +640,8 @@ fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
         // sich Chromium sofort.
         if !bildschirm_hier() && !sitzung_uebernehmen() {
             return Err(format!(
-                "Auf {} ist niemand grafisch angemeldet — es gibt keinen Bildschirm, \
-                 auf dem jemand zusehen koennte.",
+                "Nobody is logged in graphically on {} — there is no screen \
+                 anyone could watch.",
                 gethostname::gethostname().to_string_lossy()
             ));
         }
@@ -669,7 +668,7 @@ fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
             beenden(port, "browser");
 
             return Err(format!(
-                "Der Browser antwortet nach {WARTEN_SEKUNDEN} s nicht auf Port {port}.{grund}"
+                "The browser does not answer on port {port} after {WARTEN_SEKUNDEN} s.{grund}"
             ));
         }
     }
@@ -707,13 +706,13 @@ fn hier_starten(nach: &str, port: u16) -> Result<String, String> {
         let grund = protokoll_schwanz(port, "ssh");
 
         return Err(format!(
-            "Der Rueckwaertstunnel nach {nach} hat nicht gehalten — \
-             ist Port {port} dort belegt?{grund}"
+            "The reverse tunnel to {nach} did not hold — \
+             is port {port} taken there?{grund}"
         ));
     }
 
     Ok(format!(
-        "Browser von {} laeuft, Tunnel nach {nach}:127.0.0.1:{port} steht.",
+        "Browser of {} is running, tunnel to {nach}:127.0.0.1:{port} is up.",
         gethostname::gethostname().to_string_lossy()
     ))
 }
@@ -731,25 +730,25 @@ fn hier_zustand(port: u16) -> Result<String, String> {
     let antwortet = browser_antwortet(port);
 
     let mut text = format!(
-        "Auf {rechner}, Port {port}:\n  Browser: {}\n  Tunnel : {}\n  Port   : {}\n",
-        if browser { "laeuft" } else { "laeuft nicht" },
-        if ssh { "laeuft" } else { "laeuft nicht" },
+        "On {rechner}, port {port}:\n  Browser: {}\n  Tunnel : {}\n  Port   : {}\n",
+        if browser { "running" } else { "not running" },
+        if ssh { "running" } else { "not running" },
         if antwortet {
-            "ein Browser antwortet"
+            "a browser answers"
         } else {
-            "nichts antwortet"
+            "nothing answers"
         },
     );
 
     if antwortet && !browser {
         text.push_str(
-            "\n  Der Browser dort stammt nicht von diesem Befehl — vermutlich eine andere \
-             Sitzung oder ein Tunnel aus dem alten Skript.\n",
+            "\n  The browser there was not started by this command — probably another \
+             session or a tunnel from the old script.\n",
         );
     }
 
     if !browser && !ssh && !antwortet {
-        return Err(text + "\nHier laeuft kein Tunnel.");
+        return Err(text + "\nNo tunnel is running here.");
     }
 
     Ok(text)
@@ -798,10 +797,10 @@ fn hier_beenden(port: u16) -> Result<String, String> {
     let mut text = match (ssh, browser) {
         (false, false) => String::new(),
         _ => format!(
-            "Beendet: {}{}{}\n",
-            if ssh { "Tunnel" } else { "" },
-            if ssh && browser { " und " } else { "" },
-            if browser { "Browser" } else { "" }
+            "Stopped: {}{}{}\n",
+            if ssh { "tunnel" } else { "" },
+            if ssh && browser { " and " } else { "" },
+            if browser { "browser" } else { "" }
         ),
     };
 
@@ -821,19 +820,19 @@ fn hier_beenden(port: u16) -> Result<String, String> {
             std::thread::sleep(std::time::Duration::from_millis(600));
 
             text.push_str(&format!(
-                "Ausserdem {} Lauf/Laeufe ohne Merker beendet (altes Skript?).\n",
+                "Also stopped {} process(es) without a marker (old script?).\n",
                 fremde.len()
             ));
         }
     }
 
     if text.is_empty() {
-        return Ok("Hier lief kein Tunnel.".to_string());
+        return Ok("No tunnel was running here.".to_string());
     }
 
     if browser_antwortet(port) {
         text.push_str(&format!(
-            "Achtung: auf Port {port} antwortet weiter ein Browser — der gehoert jemand anderem.\n"
+            "Caution: a browser still answers on port {port} — it belongs to someone else.\n"
         ));
     }
 
@@ -864,21 +863,21 @@ fn fern(von: &str, befehl: &str, port: u16) -> Result<String, String> {
             &format!("ai-brain-harness tunnel {befehl} --hier --port '{port}'"),
         ])
         .output()
-        .map_err(|e| format!("ssh nach {von} liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("Could not start ssh to {von}: {e}"))?;
 
     let fehlertext = String::from_utf8_lossy(&ausgabe.stderr).trim().to_string();
     let text = String::from_utf8_lossy(&ausgabe.stdout).to_string();
 
-    if fehlertext.contains("Unbekannter Befehl") {
+    if kennt_befehl_nicht(&fehlertext) {
         return Err(format!(
-            "Auf {von} laeuft ein Harness, der 'tunnel' noch nicht kennt.\n\
-             Dort aktualisieren: curl -fsSL <instanz>/install.sh | sh"
+            "{von} runs a harness that does not know 'tunnel' yet.\n\
+             Update it there: curl -fsSL <instance>/install.sh | sh"
         ));
     }
 
     if !ausgabe.status.success() {
         return Err(format!(
-            "Auf {von} ging es nicht: {}",
+            "It failed on {von}: {}",
             if fehlertext.is_empty() {
                 text.trim()
             } else {
@@ -888,6 +887,12 @@ fn fern(von: &str, befehl: &str, port: u16) -> Result<String, String> {
     }
 
     Ok(text)
+}
+
+/// Whether the remote harness rejected the command as unknown — older
+/// harnesses say it in German, newer ones in English.
+fn kennt_befehl_nicht(fehlertext: &str) -> bool {
+    fehlertext.contains("Unbekannter Befehl") || fehlertext.contains("Unknown command")
 }
 
 fn ueber_betreiber(wunsch: &Wunsch) -> Result<String, String> {
@@ -909,37 +914,43 @@ fn ueber_betreiber(wunsch: &Wunsch) -> Result<String, String> {
             if browser_antwortet(port) {
                 let bericht = fern(&von, "status", port).unwrap_or_default();
 
-                if bericht.contains("Browser: laeuft") && bericht.contains("Tunnel : laeuft") {
+                // Older harnesses answer in German, newer ones in English.
+                let laeuft = |was: &str| {
+                    bericht.contains(&format!("{was}: laeuft\n"))
+                        || bericht.contains(&format!("{was}: running\n"))
+                };
+
+                if laeuft("Browser") && laeuft("Tunnel ") {
                     return Ok(format!(
-                        "Steht schon: 127.0.0.1:{port} zeigt auf den Browser von {von}.\n{}",
+                        "Already up: 127.0.0.1:{port} points to the browser of {von}.\n{}",
                         geteilt(port)
                     ));
                 }
 
                 return Err(format!(
-                    "Auf Port {port} antwortet schon ein Browser, aber auf {von} laeuft kein \
-                     Tunnel dieses Befehls — es ist ein fremder (altes Skript, andere Sitzung).\n\
-                     Einen anderen Port nehmen: ai-brain-harness tunnel start --port <n>"
+                    "A browser already answers on port {port}, but no tunnel of this command runs \
+                     on {von} — it is someone else's (old script, another session).\n\
+                     Take another port: ai-brain-harness tunnel start --port <n>"
                 ));
             }
 
             // **Kein Fortschrittsgeschwaetz auf stdout.** Im MCP-Modus ist
             // stdout der JSON-RPC-Kanal; eine Zwischenmeldung dort zerstoert
             // das Protokoll. Was der Mensch sehen soll, steht im Ergebnis.
-            eprintln!("Starte den Browser auf {von}, Tunnel nach {nach}:{port} …");
+            eprintln!("Starting the browser on {von}, tunnel to {nach}:{port} …");
 
             fern(&von, &format!("start --nach '{nach}'"), port)?;
 
             if !warten_bis_antwortet(port) {
                 return Err(format!(
-                    "Der Tunnel steht nicht. Auf {von} nachsehen: \
+                    "The tunnel is not up. Check on {von}: \
                      ai-brain-harness tunnel status --port {port}"
                 ));
             }
 
             Ok(format!(
-                "Bereit: der Browser von {von} ist hier unter 127.0.0.1:{port}.\n{}\n\
-                 Am Ende schliessen mit: tunnel-stop (oder ai-brain-harness tunnel stop)",
+                "Ready: the browser of {von} is here at 127.0.0.1:{port}.\n{}\n\
+                 Close it at the end with: tunnel-stop (or ai-brain-harness tunnel stop)",
                 geteilt(port)
             ))
         }
@@ -953,8 +964,8 @@ fn ueber_betreiber(wunsch: &Wunsch) -> Result<String, String> {
 
             if wunsch.tat == Tat::Zustand && !browser_antwortet(port) {
                 return Err(format!(
-                    "{ausgabe}\nHier antwortet auf Port {port} kein Browser — \
-                     der Tunnel von {von} steht nicht."
+                    "{ausgabe}\nNo browser answers on port {port} here — \
+                     the tunnel from {von} is not up."
                 ));
             }
 
@@ -968,29 +979,29 @@ fn ueber_betreiber(wunsch: &Wunsch) -> Result<String, String> {
 // ---------------------------------------------------------------------------
 
 const HILFE: &str = "\
-ai-brain-harness tunnel — den Browser deines Rechners an einen Agenten geben
+ai-brain-harness tunnel — lend your machine's browser to an agent
 
-  tunnel start    Browser auf deinem Rechner starten, hierher tunneln
-  tunnel status   Steht er?
-  tunnel stop     Wieder schliessen
+  tunnel start    Start the browser on your machine, tunnel it here
+  tunnel status   Is it up?
+  tunnel stop     Close it again
 
-Zusaetze:
-  --von <rechner>  An welchem Rechner du sitzt (sonst: imkr operator, sonst
-                   die SSH-Verbindung, ueber die du hier bist)
-  --nach <host>    Unter welchem Namen dein Rechner diesen erreicht
-                   (Vorgabe: der Hostname dieses Rechners; am Bildschirm
-                   selbst gestartet: AI_BRAIN_TUNNEL_NACH, sonst
+Options:
+  --from <machine> Which machine you sit at (otherwise: imkr operator,
+                   otherwise the SSH connection you came in over)
+  --to <host>      The name under which your machine reaches this one
+                   (default: this machine's hostname; when started at the
+                   screen itself: AI_BRAIN_TUNNEL_NACH, otherwise
                    ~/.config/ai-brain-cli/tunnel-nach)
-  --port <n>       Vorgabe 9222. Je Port ein eigener Browser und ein eigenes Profil.
-  --hier           Nicht ueber deinen Rechner gehen, sondern hier ausfuehren.
-                   Setzt der Fernaufruf selbst; von Hand nur am Bildschirm sinnvoll.
+  --port <n>       Default 9222. Each port has its own browser and profile.
+  --here           Do not go through your machine, run it here.
+                   The remote call sets it itself; by hand only useful at the screen.
 
-Wofuer: Zum Pruefen und Testen genuegt der Browser hier (agent-browser,
-headless). Dieser Befehl ist dafuer, dass DU etwas siehst — zusehen, einloggen,
-ein Captcha loesen.
+What for: for checking and testing, the browser here is enough (agent-browser,
+headless). This command is for YOU to see something — watch, log in,
+solve a captcha.
 
-Der Port gibt volle Kontrolle ueber den Browser, der ihn oeffnet. Deshalb nie
-dein Hauptprofil, sondern ein eigenes unter ~/.cache/agent-chrome.
+The port gives full control over the browser that opens it. So never
+your main profile, but one of its own under ~/.cache/agent-chrome.
 ";
 
 fn lesen(args: &[String]) -> Result<Wunsch, String> {
@@ -1029,15 +1040,15 @@ fn lesen(args: &[String]) -> Result<Wunsch, String> {
 
                 let roh = args
                     .get(i)
-                    .ok_or_else(|| "'--port' braucht eine Nummer.".to_string())?;
+                    .ok_or_else(|| "'--port' needs a number.".to_string())?;
 
                 wunsch.port = roh
                     .parse()
-                    .map_err(|_| format!("'{roh}' ist keine Portnummer."))?;
+                    .map_err(|_| format!("'{roh}' is not a port number."))?;
             }
             anders => {
                 return Err(format!(
-                    "Unbekannte Angabe '{anders}'. Siehe: ai-brain-harness tunnel --help"
+                    "Unknown option '{anders}'. See: ai-brain-harness tunnel --help"
                 ));
             }
         }
@@ -1107,10 +1118,10 @@ fn nach_aus(
         .or_else(|| umgebung.and_then(nicht_leer))
         .or_else(|| datei().and_then(nicht_leer))
         .ok_or_else(|| {
-            "Wohin soll der Tunnel? Den Rechner der Agenten nennen: \
-             ai-brain-harness tunnel start --nach <host> \
-             (oder AI_BRAIN_TUNNEL_NACH setzen, oder den Namen in \
-             ~/.config/ai-brain-cli/tunnel-nach schreiben)"
+            "Where should the tunnel go? Name the agents' machine: \
+             ai-brain-harness tunnel start --to <host> \
+             (or set AI_BRAIN_TUNNEL_NACH, or write the name into \
+             ~/.config/ai-brain-cli/tunnel-nach)"
                 .to_string()
         })
 }
@@ -1131,26 +1142,26 @@ fn nach_aus(
 pub fn werkzeuge() -> Vec<serde_json::Value> {
     let von = serde_json::json!({
         "type": "string",
-        "description": "An welchem Rechner der Mensch sitzt (z. B. laptop, desktop). \
-                        Weglassen, solange er es nicht selbst nennt — der Befehl findet ihn."
+        "description": "Which machine the human sits at (e.g. laptop, desktop). \
+                        Leave it out unless they name it — the command finds it."
     });
 
     let port = serde_json::json!({
         "type": "integer",
-        "description": "Vorgabe 9222. Nur aendern, wenn dort schon ein fremder Browser antwortet."
+        "description": "Default 9222. Change it only if someone else's browser already answers there."
     });
 
     vec![
         serde_json::json!({
             "name": "tunnel-start",
-            "description": "Oeffnet den Browser des Menschen und tunnelt ihn hierher. \
-                            Dafuer, dass DER MENSCH etwas sieht — zusehen, einloggen, Captcha. \
-                            Zum eigenen Pruefen und Testen genuegt agent-browser headless, \
-                            dafuer ist das hier nicht gedacht. Danach zeigt 127.0.0.1:<port> \
-                            auf jenen Browser (agent-browser --cdp, playwright-tunnel, \
-                            chrome-devtools-tunnel). Das Fenster ist geteilt: nur in einem \
-                            eigenen, selbst geoeffneten Tab arbeiten und nur ihn schliessen, \
-                            nie close --all, nie vorhandene Tabs navigieren.",
+            "description": "Opens the human's browser and tunnels it here. \
+                            For THE HUMAN to see something — watch, log in, captcha. \
+                            For your own checks and tests agent-browser headless is enough, \
+                            this is not meant for that. Afterwards 127.0.0.1:<port> points \
+                            to that browser (agent-browser --cdp, playwright-tunnel, \
+                            chrome-devtools-tunnel). The window is shared: work only in a \
+                            tab you opened yourself and close only that one, \
+                            never close --all, never navigate existing tabs.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "von": von, "port": port },
@@ -1159,8 +1170,8 @@ pub fn werkzeuge() -> Vec<serde_json::Value> {
         }),
         serde_json::json!({
             "name": "tunnel-status",
-            "description": "Steht der Tunnel? Nennt Browser, Tunnel und ob auf dem Port \
-                            ueberhaupt etwas antwortet — die drei koennen auseinandergehen.",
+            "description": "Is the tunnel up? Names browser, tunnel and whether anything answers \
+                            on the port at all — the three can disagree.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "port": port.clone() },
@@ -1169,9 +1180,9 @@ pub fn werkzeuge() -> Vec<serde_json::Value> {
         }),
         serde_json::json!({
             "name": "tunnel-stop",
-            "description": "Schliesst den Tunnel und den Browser wieder. Gehoert ans Ende \
-                            jedes Zeigens — ein offener Fernsteuerungs-Port gibt volle \
-                            Kontrolle ueber diesen Browser.",
+            "description": "Closes the tunnel and the browser again. Belongs at the end \
+                            of every showing — an open remote debugging port gives full \
+                            control over this browser.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "von": von.clone(), "port": port.clone() },
@@ -1266,7 +1277,7 @@ mod tests {
         let fehler =
             lesen(&["--port".to_string(), "neunzwei".to_string()]).expect_err("muss scheitern");
 
-        assert!(fehler.contains("keine Portnummer"), "{fehler}");
+        assert!(fehler.contains("not a port number"), "{fehler}");
     }
 
     #[test]
@@ -1275,7 +1286,7 @@ mod tests {
         // sonst ignoriert und der Tunnel landete woanders.
         let fehler = lesen(&["--vonn".to_string()]).expect_err("muss scheitern");
 
-        assert!(fehler.contains("Unbekannte Angabe"), "{fehler}");
+        assert!(fehler.contains("Unknown option"), "{fehler}");
     }
 
     #[test]
@@ -1424,16 +1435,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_outdated_remote_is_recognised_in_both_languages() {
+        assert!(kennt_befehl_nicht("Unbekannter Befehl: tunnel\n"));
+        assert!(kennt_befehl_nicht("Unknown command: tunnel\n"));
+        assert!(!kennt_befehl_nicht("ssh: connect to host laptop: refused"));
+    }
+
     // -- Als MCP-Werkzeuge ---------------------------------------------------
 
     #[test]
     fn wer_den_browser_bekommt_erfaehrt_dass_er_geteilt_ist() {
         let regel = geteilt(9222);
         assert!(regel.contains("--cdp 9222 --pin-tab tab new"));
-        assert!(regel.contains("Nie close --all"));
+        assert!(regel.contains("Never close --all"));
 
         let start = werkzeuge()[0]["description"].as_str().unwrap().to_string();
-        assert!(start.contains("eigenen, selbst geoeffneten Tab"));
+        assert!(start.contains("tab you opened yourself"));
     }
 
     #[test]
@@ -1509,7 +1527,7 @@ mod tests {
             .unwrap_or(false);
         if std::env::var("AI_BRAIN_TUNNEL_NACH").is_err() && !datei {
             let fehler = nach_vorgabe(None).expect_err("ohne Angabe kein Ziel");
-            assert!(fehler.contains("--nach"), "{fehler}");
+            assert!(fehler.contains("--to"), "{fehler}");
         }
     }
 

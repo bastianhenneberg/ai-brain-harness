@@ -54,9 +54,9 @@ pub fn sitzung() -> Option<String> {
 /// ein künftiger Hinweis davor nichts kaputt macht.
 pub fn pane_starten(verzeichnis: &Path, programm: &str, args: &[String]) -> Result<String, String> {
     let sitzung = sitzung().ok_or_else(|| {
-        "`--imkr` geht nur aus einer imkr-Sitzung heraus (IMKR_SESSION ist nicht gesetzt).\n\
-         `imkr new` startet keine Sitzung, es braucht eine laufende.\n\
-         Ohne `--imkr` läuft derselbe Auftrag als beaufsichtigter Lauf mit Protokoll."
+        "`--imkr` only works from inside an imkr session (IMKR_SESSION is not set).\n\
+         `imkr new` does not start a session, it needs a running one.\n\
+         Without `--imkr` the same job runs as a supervised run with a log."
             .to_string()
     })?;
 
@@ -73,18 +73,18 @@ pub fn pane_starten(verzeichnis: &Path, programm: &str, args: &[String]) -> Resu
 
     let ausgang = befehl
         .output()
-        .map_err(|e| format!("`imkr new` liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("Could not start `imkr new`: {e}"))?;
 
     if !ausgang.status.success() {
         return Err(format!(
-            "`imkr new` scheiterte: {}",
+            "`imkr new` failed: {}",
             String::from_utf8_lossy(&ausgang.stderr).trim()
         ));
     }
 
     let pane = pane_aus_ausgabe(&String::from_utf8_lossy(&ausgang.stdout)).ok_or_else(|| {
         format!(
-            "`imkr new` hat keine Pane-Nummer genannt: {}",
+            "`imkr new` named no pane number: {}",
             String::from_utf8_lossy(&ausgang.stdout).trim()
         )
     })?;
@@ -183,11 +183,11 @@ pub fn schirm(adresse: &str, zeilen: usize) -> Result<String, String> {
     let ausgang = Command::new("imkr")
         .args(["read", adresse, "--lines", &zeilen.to_string()])
         .output()
-        .map_err(|e| format!("`imkr read` liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("Could not start `imkr read`: {e}"))?;
 
     if !ausgang.status.success() {
         return Err(format!(
-            "`imkr read {adresse}` scheiterte: {}",
+            "`imkr read {adresse}` failed: {}",
             String::from_utf8_lossy(&ausgang.stderr).trim()
         ));
     }

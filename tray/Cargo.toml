@@ -48,7 +48,7 @@ fontdue = { version = "0.9", default-features = false, features = ["std"] }
 # davon nichts wissen muessen. Der Tray fuer Linux braucht es ohnehin nicht.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 tray-icon = { version = "0.26", default-features = false }
-tao = "0.37"
+tao = "0.38"
 
 [lints]
 workspace = true

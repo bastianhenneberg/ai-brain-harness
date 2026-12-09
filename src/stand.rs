@@ -40,13 +40,13 @@ use crate::tunnel;
 const FRIST: Duration = Duration::from_secs(3);
 
 const HILFE: &str = "\
-Zeigt, ob dieser Rechner an seiner AI-Brain-Instanz haengt.
+Shows whether this machine is attached to its AI Brain instance.
 
-  ai-brain-harness status            Verbindung, Erreichbarkeit, Leitung, Tunnel, Taktgeber
-  ai-brain-harness status --json     Dasselbe als JSON, fuer Anzeigen
+  ai-brain-harness status            Connection, reachability, relay, tunnel, scheduler
+  ai-brain-harness status --json     The same as JSON, for displays
 
-Geprueft wird echt: ein kurzer angemeldeter Aufruf gegen die Instanz
-(3 s Frist). Ein Token wird dafuer nicht erneuert.
+The check is real: one short authenticated call to the instance
+(3 s timeout). No token is refreshed for it.
 ";
 
 pub fn zeigen(args: &[String]) -> Result<(), String> {
@@ -60,7 +60,7 @@ pub fn zeigen(args: &[String]) -> Result<(), String> {
             print!("{HILFE}");
             Ok(())
         }
-        Some(anders) => Err(format!("Unbekannt: status {anders}\n\n{HILFE}")),
+        Some(anders) => Err(format!("Unknown: status {anders}\n\n{HILFE}")),
     }
 }
 
@@ -122,8 +122,7 @@ fn messen() -> (Option<Connection>, Erreichbar) {
             // steht trotzdem drin — ohne ihn ist „nicht gekoppelt" eine
             // Feststellung ohne Ausweg.
             Erreichbar::Abgemeldet(
-                "Dieser Rechner ist nicht gekoppelt — ai-brain-harness connect <domain>"
-                    .to_string(),
+                "This machine is not paired — ai-brain-harness connect <domain>".to_string(),
             ),
         ),
     }
@@ -134,17 +133,18 @@ fn text() -> Result<(), String> {
 
     match &verbindung {
         Some(c) => {
-            println!("Instanz       : {} ({})", c.instance_name, c.base_url);
-            println!("Gerät         : {}", c.device_name);
-            println!("Zugerechnet an: {}", c.owner);
-            println!("MCP-Endpunkt  : {}", c.mcp_url);
+            println!("Instance      : {} ({})", c.instance_name, c.base_url);
+            println!("Device        : {}", c.device_name);
+            println!("Owner         : {}", c.owner);
+            println!("MCP endpoint  : {}", c.mcp_url);
         }
-        None => println!("Instanz       : nicht gekoppelt"),
+        None => println!("Instance      : not paired"),
     }
 
     match &erreichbar {
-        Erreichbar::Ja => println!("Erreichbar    : ja"),
-        _ => println!("Erreichbar    : nein — {}", wort(&erreichbar)),
+        Erreichbar::Ja => println!("Reachable     : yes"),
+        Erreichbar::Abgemeldet(_) => println!("Reachable     : no — signed out"),
+        Erreichbar::Nicht(_) => println!("Reachable     : no — not reachable"),
     }
 
     // Der Grund unter die Zeile, eingerueckt, nicht in Klammern dahinter: Eine
@@ -158,31 +158,51 @@ fn text() -> Result<(), String> {
 
     let l = leitung::kurzstand();
     println!(
-        "Leitung       : {}{}",
-        l.grund,
+        "Relay         : {}{}",
+        englisch(l.grund),
         match &l.lage {
-            Some(lage) => format!(" — {}", lage.stand),
+            Some(lage) => format!(" — {}", englisch(&lage.stand)),
             None => String::new(),
         }
     );
 
     let t = tunnel::kurzstand();
-    println!("Tunnel        : {} (Port {})", t.grund, t.port);
+    println!("Tunnel        : {} (port {})", englisch(t.grund), t.port);
 
     let takt = taktgeber::kurzstand();
     println!(
-        "Taktgeber     : {}",
+        "Scheduler     : {}",
         match (&takt.eingerichtet, &takt.aktiv) {
-            (false, _) => "nicht eingerichtet".to_string(),
+            (false, _) => "not installed".to_string(),
             (true, Some(a)) => a.clone(),
-            (true, None) => "eingerichtet, keine Auskunft".to_string(),
+            (true, None) => "installed, no answer".to_string(),
         }
     );
 
     let (laeuft, wartet) = laeufe();
-    println!("Läufe         : {laeuft} laufen, {wartet} warten");
+    println!("Runs          : {laeuft} running, {wartet} waiting");
 
     Ok(())
+}
+
+/// The state words of relay and tunnel, for the text output.
+///
+/// The JSON keeps the German words: displays compare them.
+fn englisch(wort: &str) -> &str {
+    match wort {
+        "aus" => "off",
+        "abgeschaltet" => "switched off",
+        "von Hand" => "on by hand",
+        "automatisch" => "automatic",
+        "verbindet" => "connecting",
+        "verbunden" => "connected",
+        "getrennt" => "disconnected",
+        "aufgelegt" => "hung up",
+        "wartet" => "waiting",
+        "laeuft" => "running",
+        "halb" => "half up",
+        anders => anders,
+    }
 }
 
 fn json() -> Result<String, String> {
@@ -210,7 +230,7 @@ fn json() -> Result<String, String> {
         // Laeufe einzeln stehen.
         "laeufe": { "laeuft": laeuft, "wartet": wartet },
     }))
-    .map_err(|e| format!("Status laesst sich nicht als JSON schreiben: {e}"))
+    .map_err(|e| format!("Cannot write the status as JSON: {e}"))
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ fn schema_dienst_zustand() -> serde_json::Value {
             "dienste": {
                 "type": "array",
                 "items": { "type": "string" },
-                "description": "Unit-Namen, z. B. [\"ai-brain.service\", \"reverb.service\"]. Ohne Angabe: alle fehlgeschlagenen Units."
+                "description": "Unit names, e.g. [\"ai-brain.service\", \"reverb.service\"]. Without: all failed units."
             }
         }
     })
@@ -70,7 +70,7 @@ fn schema_dienst_steuern() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "dienst": { "type": "string", "description": "Unit-Name, z. B. \"reverb.service\"." },
+            "dienst": { "type": "string", "description": "Unit name, e.g. \"reverb.service\"." },
             "aktion": { "type": "string", "enum": ["start", "stop", "restart", "reload"] }
         },
         "required": ["dienst", "aktion"]
@@ -81,9 +81,9 @@ fn schema_befehl() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "befehl": { "type": "string", "description": "Shell-Befehl. Laeuft als der angemeldete Nutzer." },
-            "verzeichnis": { "type": "string", "description": "Arbeitsverzeichnis. Standard: das Heimatverzeichnis." },
-            "frist": { "type": "integer", "description": "Abbruch nach so vielen Sekunden. Standard 60, hoechstens 600." }
+            "befehl": { "type": "string", "description": "Shell command. Runs as the logged-in user." },
+            "verzeichnis": { "type": "string", "description": "Working directory. Default: the home directory." },
+            "frist": { "type": "integer", "description": "Stop after this many seconds. Default 60, at most 600." }
         },
         "required": ["befehl"]
     })
@@ -101,7 +101,7 @@ fn schema_tippen() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "text": { "type": "string", "description": "Was getippt wird — Zeichen fuer Zeichen in das Fenster mit dem Fokus." }
+            "text": { "type": "string", "description": "What is typed — character by character into the focused window." }
         },
         "required": ["text"]
     })
@@ -111,7 +111,7 @@ fn schema_taste() -> serde_json::Value {
     serde_json::json!({
         "type": "object",
         "properties": {
-            "taste": { "type": "string", "description": "Eine Taste oder Kombination in wtype-Schreibweise, z. B. \"Return\", \"ctrl+c\"." }
+            "taste": { "type": "string", "description": "A key or combination in wtype notation, e.g. \"Return\", \"ctrl+c\"." }
         },
         "required": ["taste"]
     })
@@ -120,62 +120,62 @@ fn schema_taste() -> serde_json::Value {
 const WERKZEUGE: &[Werkzeug] = &[
     Werkzeug {
         name: "rechner-dienste",
-        beschreibung: "Zustand von systemd-Units auf diesem Rechner. Ohne Argument alle fehlgeschlagenen \
-                       Units — das ist der schnellste Blick auf \"laeuft hier was nicht\".",
+        beschreibung: "State of systemd units on this machine. Without an argument all failed \
+                       units — the quickest look at \"is something not running here\".",
         aendernd: false,
         schema: schema_dienst_zustand,
     },
     Werkzeug {
         name: "rechner-dienst-steuern",
-        beschreibung: "Startet, stoppt oder startet eine systemd-Unit neu. Braucht steuernde Rechte.",
+        beschreibung: "Starts, stops or restarts a systemd unit. Needs control rights.",
         aendernd: true,
         schema: schema_dienst_steuern,
     },
     Werkzeug {
         name: "rechner-datentraeger",
-        beschreibung: "Belegung der Dateisysteme (df) und der Zustand gemounteter Netzlaufwerke. \
-                       Volle Platten sind die haeufigste Ursache stiller Ausfaelle.",
+        beschreibung: "File system usage (df) and the state of mounted network drives. \
+                       Full disks are the most common cause of silent failures.",
         aendernd: false,
         schema: ohne_argumente,
     },
     Werkzeug {
         name: "rechner-last",
-        beschreibung: "Laufzeit, Last, Speicher und die groessten Verbraucher. Dazu der Zustand der \
-                       Grafikkarte, soweit vorhanden — hier teilen sich mehrere Dienste den VRAM.",
+        beschreibung: "Uptime, load, memory and the biggest consumers. Plus the state of the \
+                       graphics card, if there is one — several services share its VRAM here.",
         aendernd: false,
         schema: ohne_argumente,
     },
     Werkzeug {
         name: "rechner-befehl",
-        beschreibung: "Fuehrt einen Shell-Befehl auf diesem Rechner aus, als der angemeldete Nutzer. \
-                       Braucht steuernde Rechte. Fuer alles, was kein eigenes Werkzeug hat.",
+        beschreibung: "Runs a shell command on this machine, as the logged-in user. \
+                       Needs control rights. For everything that has no tool of its own.",
         aendernd: true,
         schema: schema_befehl,
     },
     Werkzeug {
         name: "rechner-bildschirmfoto",
-        beschreibung: "Nimmt den Bildschirm auf (grim) und liefert den Pfad der Datei. Braucht eine \
-                       laufende grafische Sitzung — aus einer reinen Textsitzung heraus gibt es keinen Bildschirm.",
+        beschreibung: "Captures the screen (grim) and returns the file's path. Needs a \
+                       running graphical session — a text-only session has no screen.",
         aendernd: false,
         schema: schema_bildschirmfoto,
     },
     Werkzeug {
         name: "rechner-fenster",
-        beschreibung: "Die offenen Fenster der grafischen Sitzung (hyprctl): Titel, Anwendung, Arbeitsflaeche, Fokus.",
+        beschreibung: "The open windows of the graphical session (hyprctl): title, application, workspace, focus.",
         aendernd: false,
         schema: ohne_argumente,
     },
     Werkzeug {
         name: "rechner-tippen",
-        beschreibung: "Tippt Text in das Fenster mit dem Fokus (wtype). Braucht steuernde Rechte und eine \
-                       grafische Sitzung.",
+        beschreibung: "Types text into the focused window (wtype). Needs control rights and a \
+                       graphical session.",
         aendernd: true,
         schema: schema_tippen,
     },
     Werkzeug {
         name: "rechner-taste",
-        beschreibung: "Drueckt eine Taste oder Kombination (wtype). Braucht steuernde Rechte und eine \
-                       grafische Sitzung.",
+        beschreibung: "Presses a key or combination (wtype). Needs control rights and a \
+                       graphical session.",
         aendernd: true,
         schema: schema_taste,
     },
@@ -186,10 +186,10 @@ pub fn serve() -> Result<(), String> {
     let hoheit = Hoheit::aus_umgebung();
 
     eprintln!(
-        "ai-brain-harness: Rechner-Werkzeuge bereit ({})",
+        "ai-brain-harness: computer tools ready ({})",
         match hoheit {
-            Hoheit::Lesend => "nur lesend",
-            Hoheit::Steuernd => "steuernd",
+            Hoheit::Lesend => "read only",
+            Hoheit::Steuernd => "control",
         }
     );
 
@@ -197,7 +197,7 @@ pub fn serve() -> Result<(), String> {
     let mut stdout = std::io::stdout();
 
     for zeile in stdin.lock().lines() {
-        let zeile = zeile.map_err(|e| format!("stdin nicht lesbar: {e}"))?;
+        let zeile = zeile.map_err(|e| format!("cannot read stdin: {e}"))?;
         let roh = zeile.trim();
 
         if roh.is_empty() {
@@ -205,7 +205,7 @@ pub fn serve() -> Result<(), String> {
         }
 
         let Ok(nachricht) = serde_json::from_str::<serde_json::Value>(roh) else {
-            eprintln!("ai-brain-harness: ungueltiges JSON uebersprungen");
+            eprintln!("ai-brain-harness: invalid JSON skipped");
             continue;
         };
 
@@ -238,14 +238,14 @@ pub fn serve() -> Result<(), String> {
             sonst => fehler(
                 &id,
                 -32601,
-                &format!("Methode '{sonst}' kennt dieser Server nicht"),
+                &format!("This server does not know the method '{sonst}'"),
             ),
         };
 
-        writeln!(stdout, "{antwort}").map_err(|e| format!("stdout nicht beschreibbar: {e}"))?;
+        writeln!(stdout, "{antwort}").map_err(|e| format!("cannot write stdout: {e}"))?;
         stdout
             .flush()
-            .map_err(|e| format!("stdout nicht leerbar: {e}"))?;
+            .map_err(|e| format!("cannot flush stdout: {e}"))?;
     }
 
     Ok(())
@@ -279,7 +279,7 @@ fn rufen(id: &serde_json::Value, parameter: &serde_json::Value, hoheit: Hoheit) 
         .unwrap_or(serde_json::json!({}));
 
     let Some(werkzeug) = WERKZEUGE.iter().find(|w| w.name == name) else {
-        return fehler(id, -32602, &format!("Kein Werkzeug namens '{name}'"));
+        return fehler(id, -32602, &format!("No tool named '{name}'"));
     };
 
     if werkzeug.aendernd && hoheit != Hoheit::Steuernd {
@@ -287,8 +287,8 @@ fn rufen(id: &serde_json::Value, parameter: &serde_json::Value, hoheit: Hoheit) 
             id,
             true,
             &format!(
-                "'{name}' aendert etwas und das Gespraech laeuft nur lesend. \
-                 Mit steuernden Rechten starten:  brain --steuernd"
+                "'{name}' changes something and this conversation is read only. \
+                 Start it with control rights:  brain --steuernd"
             ),
         );
     }
@@ -313,12 +313,12 @@ pub fn fuer_maske(name: &str, args: &serde_json::Value) -> Result<String, String
 /// pruefbar ist.
 fn fuer_maske_mit(name: &str, args: &serde_json::Value, hoheit: Hoheit) -> Result<String, String> {
     let Some(werkzeug) = WERKZEUGE.iter().find(|w| w.name == name) else {
-        return Err(format!("Kein Werkzeug namens '{name}'"));
+        return Err(format!("No tool named '{name}'"));
     };
 
     if werkzeug.aendernd && hoheit != Hoheit::Steuernd {
         return Err(format!(
-            "'{name}' aendert etwas und dieser Lauf ist nur lesend."
+            "'{name}' changes something and this run is read only."
         ));
     }
 
@@ -371,7 +371,7 @@ fn ausfuehren(name: &str, args: &serde_json::Value) -> Result<String, String> {
         "rechner-fenster" => fenster(),
         "rechner-tippen" => tippen(args),
         "rechner-taste" => taste(args),
-        sonst => Err(format!("'{sonst}' ist aufgelistet, aber nicht zugeordnet.")),
+        sonst => Err(format!("'{sonst}' is listed but not mapped.")),
     }
 }
 
@@ -395,9 +395,9 @@ fn dienste(args: &serde_json::Value) -> Result<String, String> {
         )?;
 
         return Ok(if aus.trim().is_empty() {
-            "Keine fehlgeschlagene Unit.".to_string()
+            "No failed unit.".to_string()
         } else {
-            format!("Fehlgeschlagene Units:\n{aus}")
+            format!("Failed units:\n{aus}")
         });
     }
 
@@ -439,7 +439,7 @@ fn zustand_einer_unit(name: &str) -> String {
     );
 
     let Ok(roh) = roh else {
-        return format!("{name}: nicht abfragbar");
+        return format!("{name}: cannot be queried");
     };
 
     let werte: Vec<&str> = roh.lines().map(str::trim).collect();
@@ -451,11 +451,11 @@ fn zustand_einer_unit(name: &str) -> String {
     let seit = feld(3);
 
     if geladen == "not-found" {
-        return format!("{name}: gibt es auf diesem Rechner nicht");
+        return format!("{name}: does not exist on this machine");
     }
 
     if geladen == "masked" {
-        return format!("{name}: stillgelegt (masked)");
+        return format!("{name}: masked");
     }
 
     let mut zeile = format!("{name}: {zustand}");
@@ -467,7 +467,7 @@ fn zustand_einer_unit(name: &str) -> String {
     }
 
     if !seit.is_empty() && seit != "n/a" {
-        zeile.push_str(&format!("  seit {seit}"));
+        zeile.push_str(&format!("  since {seit}"));
     }
 
     zeile
@@ -479,7 +479,7 @@ fn dienst_steuern(args: &serde_json::Value) -> Result<String, String> {
 
     if !["start", "stop", "restart", "reload"].contains(&aktion.as_str()) {
         return Err(format!(
-            "Unbekannte Aktion '{aktion}'. Erlaubt: start, stop, restart, reload."
+            "Unknown action '{aktion}'. Allowed: start, stop, restart, reload."
         ));
     }
 
@@ -498,7 +498,7 @@ fn dienst_steuern(args: &serde_json::Value) -> Result<String, String> {
         .to_string();
 
     Ok(format!(
-        "{dienst}: {aktion} ausgefuehrt.\nVorher: {vorher}\nNachher: {nachher}{}",
+        "{dienst}: {aktion} done.\nBefore: {vorher}\nAfter: {nachher}{}",
         if aus.trim().is_empty() {
             String::new()
         } else {
@@ -527,9 +527,9 @@ fn datentraeger() -> Result<String, String> {
     .unwrap_or_default();
 
     Ok(format!(
-        "{platten}\nNetzlaufwerke:\n{}",
+        "{platten}\nNetwork drives:\n{}",
         if mounts.trim().is_empty() {
-            "  keine".to_string()
+            "  none".to_string()
         } else {
             mounts
         }
@@ -539,13 +539,13 @@ fn datentraeger() -> Result<String, String> {
 fn last() -> Result<String, String> {
     let mut teile = vec![
         format!(
-            "Laufzeit: {}",
+            "Uptime: {}",
             fahren("uptime", &["-p"], None, 10)
                 .unwrap_or_default()
                 .trim()
         ),
         format!(
-            "Last: {}",
+            "Load: {}",
             fahren("cat", &["/proc/loadavg"], None, 10)
                 .unwrap_or_default()
                 .trim()
@@ -562,7 +562,7 @@ fn last() -> Result<String, String> {
         None,
         20,
     ) {
-        teile.push(format!("Grafikkarte: {}", gpu.trim()));
+        teile.push(format!("Graphics card: {}", gpu.trim()));
     }
 
     Ok(teile.join("\n"))
@@ -598,12 +598,12 @@ fn bildschirmfoto() -> Result<String, String> {
 
     if groesse == 0 {
         return Err(format!(
-            "grim hat {ziel} angelegt, aber die Datei ist leer — meist bedeutet das, \
-             dass die Aufnahme keiner grafischen Sitzung zugeordnet werden konnte."
+            "grim created {ziel}, but the file is empty — usually this means \
+             the capture could not be tied to a graphical session."
         ));
     }
 
-    Ok(format!("Bildschirmfoto: {ziel} ({groesse} Bytes)"))
+    Ok(format!("Screenshot: {ziel} ({groesse} bytes)"))
 }
 
 /// Der eigene Ordner fuer Aufnahmen: `$XDG_RUNTIME_DIR/ai-brain-harness`,
@@ -650,7 +650,7 @@ fn bildschirm_ziel(ordner: &std::path::Path) -> Result<std::path::PathBuf, Strin
             Err(e) => return Err(format!("{}: {e}", ziel.display())),
         }
     }
-    Err(format!("Kein freier Dateiname in {}.", ordner.display()))
+    Err(format!("No free file name in {}.", ordner.display()))
 }
 
 fn fenster() -> Result<String, String> {
@@ -677,7 +677,7 @@ fn fenster() -> Result<String, String> {
     }
 
     Ok(if zeilen.is_empty() {
-        "Kein offenes Fenster.".to_string()
+        "No open window.".to_string()
     } else {
         zeilen.join("\n")
     })
@@ -691,7 +691,7 @@ fn tippen(args: &serde_json::Value) -> Result<String, String> {
     // `--`: Ein Text, der mit `-` beginnt, ist Text und keine Option.
     fahren("wtype", &["--", &text], None, 60)?;
 
-    Ok(format!("{} Zeichen getippt.", text.chars().count()))
+    Ok(format!("{} characters typed.", text.chars().count()))
 }
 
 fn taste(args: &serde_json::Value) -> Result<String, String> {
@@ -723,7 +723,7 @@ fn taste(args: &serde_json::Value) -> Result<String, String> {
 
     fahren("wtype", &verweise, None, 30)?;
 
-    Ok(format!("'{taste}' gedrueckt."))
+    Ok(format!("'{taste}' pressed."))
 }
 
 // ─── Handwerk ────────────────────────────────────────────────────────────────
@@ -742,10 +742,12 @@ fn grafisch() -> Result<(), String> {
         return Ok(());
     }
 
-    Err("Keine grafische Sitzung erreichbar: weder WAYLAND_DISPLAY noch HYPRLAND_INSTANCE_SIGNATURE \
-         ist gesetzt. Dieser Lauf haengt an einer Textsitzung — Bildschirm, Tastatur und Fenster \
-         gehoeren zu einer Wayland-Sitzung, die von hier aus nicht sichtbar ist."
-        .to_string())
+    Err(
+        "No graphical session reachable: neither WAYLAND_DISPLAY nor HYPRLAND_INSTANCE_SIGNATURE \
+         is set. This run is attached to a text session — screen, keyboard and windows \
+         belong to a Wayland session that cannot be seen from here."
+            .to_string(),
+    )
 }
 
 fn pflicht(args: &serde_json::Value, name: &str) -> Result<String, String> {
@@ -753,7 +755,7 @@ fn pflicht(args: &serde_json::Value, name: &str) -> Result<String, String> {
         .and_then(|w| w.as_str())
         .map(str::to_string)
         .filter(|w| !w.trim().is_empty())
-        .ok_or_else(|| format!("'{name}' fehlt."))
+        .ok_or_else(|| format!("'{name}' is missing."))
 }
 
 /// Ein Programm fahren und seine Ausgabe einsammeln.
@@ -777,7 +779,7 @@ fn fahren(
         // `spawn` mit „No such file or directory" scheitern — und die Meldung
         // zeigt dann auf das Programm, das in Wahrheit nie gesucht wurde.
         if !std::path::Path::new(dir).is_dir() {
-            return Err(format!("Arbeitsverzeichnis '{dir}' gibt es nicht."));
+            return Err(format!("Working directory '{dir}' does not exist."));
         }
 
         befehl.current_dir(dir);
@@ -785,7 +787,7 @@ fn fahren(
 
     let ausgabe = befehl
         .output()
-        .map_err(|e| format!("'{programm}' liess sich nicht starten: {e}"))?;
+        .map_err(|e| format!("Could not start '{programm}': {e}"))?;
 
     let aus = String::from_utf8_lossy(&ausgabe.stdout).to_string();
     let err = String::from_utf8_lossy(&ausgabe.stderr).to_string();
@@ -802,17 +804,17 @@ fn fahren(
     // den Fehler im Programm statt in der Frist.
     if ausgabe.status.code() == Some(124) {
         return Err(format!(
-            "'{programm}' lief laenger als {frist}s und wurde abgebrochen."
+            "'{programm}' ran longer than {frist}s and was stopped."
         ));
     }
 
     Err(format!(
-        "'{programm}' endete mit {}{}{}",
+        "'{programm}' exited with {}{}{}",
         ausgabe
             .status
             .code()
             .map(|c| c.to_string())
-            .unwrap_or_else(|| "Signal".to_string()),
+            .unwrap_or_else(|| "signal".to_string()),
         if err.trim().is_empty() { "" } else { ":\n" },
         err.trim()
     ))
@@ -852,7 +854,7 @@ mod tests {
             &serde_json::json!({ "befehl": "true" }),
             super::Hoheit::Lesend,
         );
-        assert!(antwort.unwrap_err().contains("nur lesend"));
+        assert!(antwort.unwrap_err().contains("read only"));
     }
 
     #[test]
@@ -918,7 +920,7 @@ mod tests {
         assert!(v["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
-            .contains("nur lesend"));
+            .contains("read only"));
     }
 
     #[test]
@@ -944,7 +946,7 @@ mod tests {
     fn eine_frist_ueberschreitung_wird_als_solche_gemeldet() {
         let fehler = fahren("sleep", &["5"], None, 1).unwrap_err();
 
-        assert!(fehler.contains("laenger als 1s"), "{fehler}");
+        assert!(fehler.contains("longer than 1s"), "{fehler}");
     }
 
     #[test]
@@ -967,7 +969,7 @@ mod tests {
         // nicht verschluckt werden.
         let fehler = fuer_dauerauftrag("exit 3", 10, "/tmp").unwrap_err();
 
-        assert!(fehler.contains("endete mit 3"), "{fehler}");
+        assert!(fehler.contains("exited with 3"), "{fehler}");
     }
 
     #[test]
@@ -987,12 +989,9 @@ mod tests {
     fn eine_unbekannte_unit_wird_benannt_statt_als_programmfehler_gemeldet() {
         let zeile = zustand_einer_unit("gibt-es-garantiert-nicht-7805.service");
 
-        assert!(
-            zeile.contains("gibt es auf diesem Rechner nicht"),
-            "{zeile}"
-        );
+        assert!(zeile.contains("does not exist on this machine"), "{zeile}");
         // Scharf: kein Rueckgabewert, kein Programmname.
-        assert!(!zeile.contains("endete mit"), "{zeile}");
+        assert!(!zeile.contains("exited with"), "{zeile}");
         assert!(!zeile.contains("systemctl"), "{zeile}");
     }
 
@@ -1002,7 +1001,7 @@ mod tests {
         let zeile = zustand_einer_unit("init.scope");
 
         assert!(zeile.contains("active"), "{zeile}");
-        assert!(zeile.contains("seit"), "{zeile}");
+        assert!(zeile.contains("since"), "{zeile}");
     }
 
     #[test]
@@ -1013,7 +1012,7 @@ mod tests {
         }))
         .unwrap_err();
 
-        assert!(fehler.contains("Arbeitsverzeichnis"), "{fehler}");
+        assert!(fehler.contains("Working directory"), "{fehler}");
         assert!(fehler.contains("/gibt/es/nicht"), "{fehler}");
     }
 
